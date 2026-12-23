@@ -211,7 +211,7 @@ priv fn trace(mut s: State) {
 
 priv fn repo_at(s: State, name: str) -> Option<u64> { atlas.scene.repo_at(s.repos, name) }
 
-/// Draws the open screen again after the choice changed. During a change of screen the other screen follows.
+/// Draws the open screen again after the choice changed. A screen being left loses its marks and gets the right ones if the reader turns back.
 priv fn redraw(mut s: State) {
     let (w, h) = (s.scene.w, s.scene.h)
     s.scene = atlas.scene.build(s.repos, s.cross, s.place)
@@ -221,9 +221,6 @@ priv fn redraw(mut s: State) {
     s.trip = .None
     if move trip is .Some(t) {
         atlas.reach.dim(mut t.scene)
-        if s.chosen is .Some(c) && c.lit && t.place is .Repo { repo } && repo == c.repo {
-            if repo_at(s, repo) is .Some(r) { atlas.reach.light(mut t.scene, s.repos[r], t.place, c.reach) }
-        }
         s.trip = .Some(move t)
     }
     if s.scene.w == w && s.scene.h == h { return }
@@ -274,6 +271,8 @@ priv fn turn_back(mut s: State) {
     s.glide = .None
     s.again = false
     s.moves += 1
+    s.picked = .None
+    trace(mut s)
     s.notes_open = noted(s)
 }
 

@@ -360,6 +360,19 @@ test "turning back on the way out of the repository keeps the file lit" {
         assert s.place is .Repo { .. } && lit(s) && s.scene.traced
     }
 }
+test "a choice made on the way out is right on the screen the reader turns back to" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let s = changing()?
+        tell(mut s, .Changes { path: "cart/low.ts" })
+        s.now += 400_000_000
+        tell(mut s, .Wheel { x: 600.0, y: 350.0, dx: 0.0, dy: 10.0, zoom: false, w: 1200.0, h: 700.0 })
+        assert s.place is .Repo { .. } && s.picked.is_none()
+        tell(mut s, .Changes { path: "app/main.ts" })
+        settle(mut s)
+        assert s.place is .Inside { .. } && chosen(s) == "app/main.ts" && s.picked.is_none()
+        for t in s.scene.tiles { assert (t.glow == .Near) == (t.id == "app") }
+    }
+}
 test "reading the code again finds the file at its new index, and lets go of it when it is gone" {
     provide { std.sys.MemFs, std.tasks.PoolTasks } {
         let s = changing()?
