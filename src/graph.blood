@@ -32,6 +32,8 @@ pub struct Repo {
     boxes: Vec<Component> = []
     links: Vec<Link> = []
     wires: Vec<FileWire> = []
+    /// Every outside service the code uses, hidden or not, so an agent can still name a hidden one.
+    services: Vec<str> = []
     packages: Vec<str> = []
     tests: u64 = 0
     lines: u64 = 0
@@ -210,12 +212,16 @@ priv fn link(mut repo: Repo, layout: atlas.target.Layout) {
         used.push(move services)
     }
     let i: u64 = 0
-    for u in move used { repo.files[i].services = move u; i += 1 }
+    for u in move used {
+        for s in u { if !repo.services.contains(s) { repo.services.push(s.clone()) } }
+        repo.files[i].services = move u
+        i += 1
+    }
     repo.links = move links
     repo.wires = move wires
 }
 
-/// Applies the names, icons, notes and links an agent wrote.
+/// Applies the names, icons, notes and links an agent wrote. What it hid is dropped here, so no view has to ask.
 priv fn dress(mut repo: Repo, over: atlas.notes.Notes) {
     for n in over.boxes {
         for i in 0..repo.boxes.len() {
@@ -236,6 +242,14 @@ priv fn dress(mut repo: Repo, over: atlas.notes.Notes) {
     for i in 0..repo.boxes.len() { if repo.boxes[i].files.is_empty() || over.hidden.contains(repo.boxes[i].id) { repo.boxes[i].hidden = true } }
     let gone = over.hidden
     repo.links.retain() { l => !gone.contains(l.from) && !gone.contains(l.to) }
+    let out_of_view: Set<u64> = Set.new()
+    for i in 0..repo.files.len() {
+        if repo.boxes[repo.files[i].box_ix].hidden { out_of_view.insert(i) }
+        let kept: Vec<str> = []
+        for x in repo.files[i].services { if !gone.contains(x) { kept.push(x.clone()) } }
+        repo.files[i].services = move kept
+    }
+    repo.wires.retain() { w => !out_of_view.contains(w.from) && !out_of_view.contains(w.to) }
 }
 
 /// Links from one repository to another: a request the other one serves, or a package it publishes.
@@ -244,6 +258,7 @@ pub fn across(repos: [Repo]) -> Vec<Link> {
     let seen: Map<str, u64> = Map.new()
     for a in 0..repos.len() {
         for f in repos[a].files {
+            if repos[a].boxes[f.box_ix].hidden { continue }
             let from = "${repos[a].name}:${repos[a].boxes[f.box_ix].id}"
             for m in f.facts.imports {
                 for b in 0..repos.len() {
@@ -253,12 +268,13 @@ pub fn across(repos: [Repo]) -> Vec<Link> {
             for c in f.facts.calls {
                 if atlas.target.abroad(repos, a, c) is .Some(hit) {
                     let (b, at) = hit
-                    add(mut links, mut seen, from, "${repos[b].name}:${repos[b].boxes[repos[b].files[at].box_ix].id}", .Request, [c.path.clone()])
+                    let serving = repos[b].boxes[repos[b].files[at].box_ix]
+                    if !serving.hidden { add(mut links, mut seen, from, "${repos[b].name}:${serving.id}", .Request, [c.path.clone()]) }
                 }
             }
         }
         for l in repos[a].links {
-            if l.kind == .Manual && l.to.contains(":") {
+            if l.kind == .Manual && l.to.contains(":") && !is_hidden(repos, "${repos[a].name}:${l.from}") && !is_hidden(repos, l.to) {
                 let before = links.len()
                 add(mut links, mut seen, "${repos[a].name}:${l.from}", l.to, .Manual, [])
                 if links.len() > before { links[before].label = l.label.clone() }
@@ -266,6 +282,12 @@ pub fn across(repos: [Repo]) -> Vec<Link> {
         }
     }
     links
+}
+
+/// True when `id`, written `repo:box`, names a box that is left out of every view.
+priv fn is_hidden(repos: [Repo], id: str) -> bool {
+    for r in repos { for b in r.boxes { if b.hidden && "${r.name}:${b.id}" == id { return true } } }
+    false
 }
 
 /// Boxes a reader sees.

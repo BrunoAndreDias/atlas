@@ -75,3 +75,11 @@ test "the answer names saved links that lose their box" {
         assert said("box db | Store") == "saved\n"
     }
 }
+test "a hidden service is still a name the map knows" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        shop()?
+        assert said("hide @Postgres") == "saved\n"
+        assert said("hide @Postgres") == "saved\n"
+        assert said("link cart > @postgres | x").contains("the map already has @Postgres")
+    }
+}

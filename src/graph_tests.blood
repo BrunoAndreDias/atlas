@@ -78,3 +78,20 @@ test "a front end behind a proxy links to the one repository that answers" {
         assert links.len() == 1 && links[0].uses.len() == 1 && links[0].uses[0] == "/api/orders/"
     }
 }
+test "a hidden box takes no part in links between repositories" {
+    provide { std.tasks.PoolTasks } {
+        let hide = atlas.notes.Notes {}
+        let _ = atlas.notes.apply(mut hide, "hide legacy\nlink page > feed:old | by hand")
+        let web = build("web", "/w", atlas.scan.Tree { sources: [
+            src("legacy/l.ts", "import '@acme/feed'\nfetch('/api/snapshot/now')"),
+            src("page/p.ts", "fetch('/api/old/thing')"),
+        ] }, hide)
+        let gone = atlas.notes.Notes {}
+        let _ = atlas.notes.apply(mut gone, "hide old")
+        let feed = build("feed", "/f", atlas.scan.Tree {
+            sources: [src("server/s.ts", "if (p === '/api/snapshot/now') {}"), src("old/o.ts", "if (p === '/api/old/thing') {}")]
+            packages: [atlas.scan.Alias { from: "@acme/feed", to: "" }]
+        }, gone)
+        assert show(across([web, feed])) == ""
+    }
+}
