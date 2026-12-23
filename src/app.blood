@@ -34,6 +34,8 @@ pub struct State {
     wheel_at: u64 = 0
     /// The wheel is moving between two screens right now.
     rolling: bool = false
+    /// The wheel, not Escape or a click, started the running change of screen.
+    wheeled: bool = false
     /// Escape was pressed on the way out, so the next level follows.
     again: bool = false
     /// The repository the reader came out of, ringed on the overview.
@@ -173,6 +175,7 @@ pub fn show(mut s: State, move place: atlas.scene.Place, via: Option<u64>) {
     })
     s.glide = .None
     s.rolling = false
+    s.wheeled = false
     s.again = false
     s.moves += 1
     s.hover = .None
@@ -200,6 +203,7 @@ priv fn turn_back(mut s: State) {
     s.place = move t.place
     s.trip = .Some(atlas.motion.Trip { scene: move scene, place: move place, cam, tile, inward, held, depth, origin: depth.at(s.now) })
     s.cam = next
+    s.came = .None
     s.glide = .None
     s.again = false
     s.moves += 1
@@ -363,8 +367,8 @@ priv fn roll(mut s: State, dy: f32, x: f32, y: f32, w: f32, h: f32) {
         let goal = t.goal()
         let wrong = t.inward != inward
         let there = (depth - goal).abs() < 0.01
-        // Only a wheel that is still leaving a screen, with that screen still in view, goes back into it.
-        let back = s.rolling && (!wrong || depth > 0.5)
+        // The wheel goes back into a screen only when it was leaving that screen and the screen is still in view.
+        let back = s.wheeled && (!wrong || depth > 0.5)
         if inward && !back {
             s.rolling = false
             if !there { drive(mut s, goal, WHEEL, s.now); return }
@@ -376,7 +380,7 @@ priv fn roll(mut s: State, dy: f32, x: f32, y: f32, w: f32, h: f32) {
         arrive(mut s)
         if s.trip.is_some() { return }
     }
-    if inward { zoom(mut s, 1.0 + by * 1.9, x, y, w, h); return }
+    if inward { s.came = .None; zoom(mut s, 1.0 + by * 1.9, x, y, w, h); return }
     if aim(s).z > 1.0 {
         zoom(mut s, 1.0 + by * 1.9, x, y, w, h)
         if aim(s).z == 1.0 { s.spent = true; s.came = .None }
@@ -391,6 +395,7 @@ priv fn push(mut s: State, by: f32) {
     let from: f32 = 0.0
     if s.trip is .Some(t) { from = if s.rolling { t.depth.goal } else if s.moves > 0 && t.depth.start == s.now && t.depth.speed == 0.0 { t.depth.from } else { t.depth.ahead(s.now) } }
     s.rolling = true
+    s.wheeled = true
     drive(mut s, atlas.motion.clamp(from + by, 0.0, 1.0), WHEEL, s.now)
 }
 
@@ -489,7 +494,8 @@ priv fn act(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, 
         .Pan { dx, dy } => { let base = aim(s); move_to(mut s, atlas.motion.Camera { x: base.x + dx, y: base.y + dy, z: base.z }, 260, .Quick) }
         .Fit => { s.came = .None; move_to(mut s, atlas.motion.rest(s.scene), 380, .Soft) }
         .Back => {
-let leaving = false
+            s.wheeled = false
+            let leaving = false
             let entering = false
             if s.trip is .Some(t) { if t.tile.is_some() { leaving = !t.inward; entering = t.inward } }
             if s.searching { s.searching = false } else if entering { turn_back(mut s); s.rolling = false; drive(mut s, 0.0, CLICK, s.now) }

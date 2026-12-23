@@ -698,7 +698,7 @@ priv fn corner(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.S
     let mono = type_of(mut v, 11.5, ui.FACE_TABULAR_MONO, l.ink)
     let key = v.style(ui.Style { hover_bg: .Some(l.hover), radius: 8.0 })
     v.row("corner", ui.Box { w: .Fill, h: .Hug, align: .Center, pad: ui.Insets { left: 32.0, top: h - 54.0, right: 32.0, bottom: 0.0 } }) { mut v =>
-        v.text("hint", if s.flow.is_some() { "Space to play or pause · ← → to step · Esc to go out" } else { "Scroll to go in and out · Click a tile to open it · Drag to pan" }, hint)
+        v.text("hint", if s.flow.is_some() { "Space to play or pause · ← → to step · Esc to go out" } else { "Scroll to zoom · Click a tile to open it · Drag to pan" }, hint)
         v.row("gap", ui.Box { w: .Fill }) { mut _v => }
         v.row("zoom", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center, pad: ui.Insets.all(4.0), style: shell }) { mut v =>
             for b in [("minus", 0.74f32), ("plus", 1.35f32), ("viewfinder", 0.0f32)] {

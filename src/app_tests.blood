@@ -103,6 +103,29 @@ test "scrolling in right after leaving a screen does not go back into it" {
         assert s.place is .Repo { .. } && s.cam.z > 1.0
     }
 }
+test "scrolling back in after a short pause returns to the screen, and rings no box on it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = opened()
+        s.repos.push(atlas.graph.build("till", "/till", atlas.scan.Tree { sources: [src("a/a.ts", "")] }, atlas.notes.Notes {}))
+        wheel(mut s, 600.0, 350.0, 40.0, 1)
+        assert s.came.is_some()
+        s.now += 200_000_000
+        wheel(mut s, 600.0, 350.0, -40.0, 1)
+        settle(mut s)
+        assert s.place is .Repo { .. } && s.came.is_none()
+    }
+}
+test "zooming in on the overview removes the ring" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = opened()
+        s.repos.push(atlas.graph.build("till", "/till", atlas.scan.Tree { sources: [src("a/a.ts", "")] }, atlas.notes.Notes {}))
+        tell(mut s, .Back)
+        settle(mut s)
+        assert s.came.is_some()
+        wheel(mut s, 600.0, 350.0, -40.0, 1)
+        assert s.place is .World && s.came.is_none()
+    }
+}
 test "a small scroll right after a click does not cancel it" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let s = opened()
