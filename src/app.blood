@@ -47,6 +47,8 @@ pub struct State {
     hover: Option<u64> = .None
     picked: Option<u64> = .None
     notes_open: bool = false
+    /// Whether the notes were open on the screen being left, for a reader who turns back.
+    notes_were: bool = false
     down: bool = false
     dragged: bool = false
     px: f32 = 0.0
@@ -126,7 +128,15 @@ priv fn holder(scene: atlas.scene.Scene, outer: atlas.scene.Place, inner: atlas.
         (.World, .Repo { repo }) => repo.clone()
         (.World, .Inside { repo, .. }) => repo.clone()
         (.Repo { repo: a }, .Inside { repo: b, box_id, .. }) => if a == b { box_id.clone() } else { return .None }
-        (.Inside { repo: a, box_id: c, prefix: p }, .Inside { repo: b, box_id: d, prefix: q }) => if a == b && c == d && p.is_empty() && !q.is_empty() { q.clone() } else { return .None }
+        (.Inside { repo: a, box_id: c, prefix: p }, .Inside { repo: b, box_id: d, prefix: q }) => {
+            if a != b || c != d || !p.is_empty() || q.is_empty() { return .None }
+            // A folder further down sits in the tile of the folder around it.
+            for i in 0..scene.tiles.len() {
+                let t = scene.tiles[i]
+                if t.role == .Main && t.file.is_none() && (t.id == q || q.starts_with("${t.id}/")) { return .Some(i) }
+            }
+            return .None
+        }
         _ => return .None
     }
     for i in 0..scene.tiles.len() { if scene.tiles[i].id == id { return .Some(i) } }
@@ -163,6 +173,7 @@ pub fn show(mut s: State, move place: atlas.scene.Place, via: Option<u64>) {
     s.moves += 1
     s.hover = .None
     s.picked = .None
+    s.notes_were = s.notes_open
     s.notes_open = s.place is .Inside { .. }
 }
 
@@ -187,7 +198,9 @@ priv fn turn_back(mut s: State) {
     s.glide = .None
     s.again = false
     s.moves += 1
-    s.notes_open = s.place is .Inside { .. }
+    let notes = s.notes_open
+    s.notes_open = s.notes_were
+    s.notes_were = notes
 }
 
 /// Pulls the running change of screen towards `goal`.
@@ -304,7 +317,8 @@ priv fn roll(mut s: State, dy: f32, x: f32, y: f32, w: f32, h: f32) {
     if s.spent && !quiet && !inward { return }
     s.spent = false
     if s.trip is .Some(t) {
-        if t.tile.is_none() { return }
+        // Without a tile there is nothing to pull, so the screen fades by itself and a wheel that keeps rolling out stops there.
+        if t.tile.is_none() { s.spent = !inward; return }
         let depth = t.depth.at(s.now)
         let goal = t.goal()
         let wrong = t.inward != inward
@@ -330,6 +344,7 @@ priv fn roll(mut s: State, dy: f32, x: f32, y: f32, w: f32, h: f32) {
     }
     if s.place is .World { return }
     up(mut s)
+    if s.trip is .Some(t) && t.tile.is_none() { s.spent = true; return }
     push(mut s, by)
 }
 
