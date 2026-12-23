@@ -82,6 +82,8 @@ pub enum Msg {
     Pan { dx: f32, dy: f32 }
     Fit
     Back
+    /// Back, but a lit file stays lit.
+    Out
     Open { repo: str, box_id: str }
     World
     Notes
@@ -610,6 +612,7 @@ priv fn act(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, 
             if s.searching { s.searching = false } else if lit(s) { unchoose(mut s) } else if entering { turn_back(mut s); s.rolling = false; drive(mut s, 0.0, CLICK, s.now) }
             else if leaving { s.rolling = false; drive(mut s, 0.0, 9.0, s.now); s.again = !(s.place is .World) } else if s.picked.is_some() || chose(s) { unchoose(mut s) } else { up(mut s) }
         }
+        .Out => { if lit(s) { s.searching = false; up(mut s) } else { act(mut s, .Back, mut c) } }
         .Open { repo, box_id } => {
             s.searching = false
             s.query = ""

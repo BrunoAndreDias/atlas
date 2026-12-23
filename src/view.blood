@@ -710,7 +710,7 @@ priv fn tabs(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.Sta
         if s.place is .Inside { box_id, prefix, .. } {
             let dark = type_of(mut v, 13.0, ui.FACE_SEMIBOLD, l.ink)
             v.row("crumb", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets.xy(13.0, 11.0), style: shell }) { mut v =>
-                v.on_click(.Back)
+                v.on_click(.Out)
                 v.icon("i", "arrow.up.left", ui.Size { w: 14.0, h: 14.0 }, ui.IconSpec { pt_size: 11.0, weight: 2u8, tint: .Color { color: l.deep } })
                 let name = atlas.graph.title(box_id)
                 if atlas.scene.repo_at(s.repos, here) is .Some(r) { for b in s.repos[r].boxes { if b.id == box_id { name = b.name.clone() } } }
