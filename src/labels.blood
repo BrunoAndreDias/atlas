@@ -1,0 +1,43 @@
+/// Finds a place on its own line for each link's words, clear of other words, tiles and lines.
+namespace atlas.labels
+
+/// A link is given as this many points, evenly spread from its start to its end.
+pub const POINTS: u64 = 33
+@derive(Copy)
+pub struct Area { x: f32, y: f32, w: f32, h: f32 }
+/// Words of one size for the line `run`. `lift` moves them up from the line.
+@derive(Copy)
+pub struct Words { run: u64, w: f32, h: f32, lift: f32 }
+
+priv fn less(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+priv fn more(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+/// The part of `a` that `b` covers, from 0 to 1.
+pub fn Area.covered(a: Area, b: Area) -> f32 {
+    let wide = less(a.x + a.w, b.x + b.w) - more(a.x, b.x)
+    let tall = less(a.y + a.h, b.y + b.h) - more(a.y, b.y)
+    if wide > 0.0 && tall > 0.0 { wide * tall / (a.w * a.h) } else { 0.0 }
+}
+
+/// Places the words in order. Each takes the clearest point of its line, and the one nearest the middle when several are as clear.
+pub fn place(runs: Vec<Vec<(f32, f32)>>, words: Vec<Words>, solid: Vec<Area>) -> Vec<Area> {
+    let out: Vec<Area> = []
+    for t in words {
+        let best = Area { x: 0.0, y: 0.0, w: t.w, h: t.h }
+        let low: f32 = 1.0e9
+        for i in 3..POINTS - 3 {
+            let (px, py) = runs[t.run][i]
+            let a = Area { x: px - t.w / 2.0, y: py - t.h / 2.0 - t.lift, w: t.w, h: t.h }
+            let bad = (i.to_f32() / (POINTS - 1).to_f32() - 0.5).abs()
+            for o in out { bad += 100.0 * a.covered(o) }
+            for o in solid { bad += 40.0 * a.covered(o) }
+            if bad >= low { continue }
+            for r in 0..runs.len() {
+                if r == t.run { continue }
+                for p in runs[r] { if p.0 > a.x && p.0 < a.x + a.w && p.1 > a.y && p.1 < a.y + a.h { bad += 1.0 } }
+            }
+            if bad < low { low = bad; best = a }
+        }
+        out.push(best)
+    }
+    out
+}
