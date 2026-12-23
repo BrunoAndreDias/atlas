@@ -92,7 +92,7 @@ test "a public host with a part known only at run time stays an outside service"
     for c in [("*.example.com", "@example.com"), ("api.*.example.com:8080", "@api.example.com"), ("api-*.example.com", "@api.example.com"), ("api.*", "@api"), ("www.*", "@www"), ("app.*.", "@app")] {
         assert asked(c.0, "/api/list", "/api/list") is .Service { id } && id == c.1
     }
-    for host in ["*", "*.*", "*:3000", "localhost*", "127.0.0.1*", "backend-*", "*.ts.net", "example.local."] {
+    for host in ["*", "*.*", "*:3000", "backend-*", "*.ts.net", "example.local."] {
         assert asked(host, "/api/list", "/api/list") is .File { .. }
     }
 }

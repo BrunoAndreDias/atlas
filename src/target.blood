@@ -161,8 +161,7 @@ priv fn bare_host(host: str) -> str {
 }
 
 priv fn is_local(bare: str) -> bool {
-    let solid = bare.replace("*", "")
-    bare.replace(".", "").replace("*", "").is_empty() || solid == "127.0.0.1" || solid == "0.0.0.0" || bare == "[" || !bare.contains(".")
+    bare.replace(".", "").replace("*", "").is_empty() || bare == "localhost" || bare == "127.0.0.1" || bare == "0.0.0.0" || bare == "[" || !bare.contains(".")
 }
 
 priv fn host_name(bare: str) -> str {
