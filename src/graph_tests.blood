@@ -105,3 +105,18 @@ test "a label stays on a link between repositories that the code already shows" 
         assert links.len() == 1 && links[0].kind == .Request && links[0].label == "reads snapshot"
     }
 }
+test "a subpath of another repository's package links the two" {
+    provide { std.tasks.PoolTasks } {
+        let none = atlas.notes.Notes {}
+        let web = build("web", "/w", atlas.scan.Tree { sources: [src("src/page/a.ts", "import { Button } from '@acme/ui/button'\nimport x from '@acme/ui-kit'")] }, none)
+        let ui = build("ui", "/u", atlas.scan.Tree { packages: [atlas.scan.Alias { from: "@acme/ui", to: "" }] }, none)
+        let links = across([web, ui])
+        assert show(links) == "web:page>ui Button" && links[0].count == 1
+    }
+}
+test "python submodules named by a from-import get their own wires" {
+    provide { std.tasks.PoolTasks } {
+        let r = build("a", "/a", atlas.scan.Tree { sources: [src("app/main.py", "from . import util, store"), src("app/store.py", ""), src("app/util.py", "")] }, atlas.notes.Notes {})
+        assert r.wires.len() == 2 && r.wires[0].uses.len() == 1 && r.wires[1].uses.len() == 1
+    }
+}

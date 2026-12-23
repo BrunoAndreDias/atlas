@@ -183,17 +183,19 @@ priv fn link(mut repo: Repo, layout: atlas.target.Layout) {
         let from = repo.boxes[f.box_ix].id.clone()
         let services: Vec<str> = []
         for m in f.facts.imports {
-            match layout.of_import(f.path, m.spec) {
-                .File { at } => {
-                    let other = repo.files[at].box_ix
-                    if at != k { wires.push(FileWire { from: k, to: at, kind: .Import, uses: m.names.clone() }) }
-                    if other != f.box_ix { add(mut links, mut seen, from, repo.boxes[other].id, .Import, m.names) }
+            for hit in layout.of_import(f.path, m) {
+                match hit.0 {
+                    .File { at } => {
+                        let other = repo.files[at].box_ix
+                        if at != k { wires.push(FileWire { from: k, to: at, kind: .Import, uses: hit.1.clone() }) }
+                        if other != f.box_ix { add(mut links, mut seen, from, repo.boxes[other].id, .Import, hit.1) }
+                    }
+                    .Service { id } => {
+                        add(mut links, mut seen, from, id, .Service, [])
+                        if !services.contains(id) { services.push(id.clone()) }
+                    }
+                    .Unknown => {}
                 }
-                .Service { id } => {
-                    add(mut links, mut seen, from, id, .Service, [])
-                    if !services.contains(id) { services.push(id.clone()) }
-                }
-                .Unknown => {}
             }
         }
         for c in f.facts.calls {
@@ -263,7 +265,7 @@ pub fn across(repos: [Repo]) -> Vec<Link> {
             let from = "${repos[a].name}:${repos[a].boxes[f.box_ix].id}"
             for m in f.facts.imports {
                 for b in 0..repos.len() {
-                    if b != a && repos[b].packages.contains(m.spec) { add(mut links, mut seen, from, repos[b].name, .Package, m.names) }
+                    if b != a && publishes(repos[b], m.spec) { add(mut links, mut seen, from, repos[b].name, .Package, m.names) }
                 }
             }
             for c in f.facts.calls {
@@ -282,6 +284,12 @@ pub fn across(repos: [Repo]) -> Vec<Link> {
         }
     }
     links
+}
+
+/// True when `spec` imports a package of `r`, or a path inside one.
+priv fn publishes(r: Repo, spec: str) -> bool {
+    for p in r.packages { if spec == p || spec.starts_with("$p/") { return true } }
+    false
 }
 
 /// True when `id`, written `repo:box`, names a box that is left out of every view.

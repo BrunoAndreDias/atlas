@@ -8,15 +8,30 @@ priv fn asked(host: str, path: str, route: str) -> Target {
 
 priv fn served(path: str, route: str) -> bool { asked("", path, route) is .File { .. } }
 
+/// The one target of a plain `import` of `spec`.
+priv fn only(l: Layout, from: str, spec: str) -> Target {
+    let hits = l.of_import(from, atlas.facts.Import { spec: spec.clone(), names: [], line: 1 })
+    assert hits.len() == 1
+    let out: Target = match hits[0].0 { .File { at } => .File { at }, .Service { id } => .Service { id: id.clone() }, .Unknown => .Unknown }
+    out
+}
+
+/// Each file a from-import reaches, with the names it takes from it.
+priv fn reached(l: Layout, from: str, spec: str, names: [str]) -> str {
+    let m = atlas.facts.Import { spec: spec.clone(), names: names.to_vec(), line: 1 }
+    let out = l.of_import(from, m).map() { hit => if hit.0 is .File { at } { "$at:${std.text.join(hit.1, "+")}" } else { "?:${std.text.join(hit.1, "+")}" } }
+    std.text.join(out, " ")
+}
+
 test "python imports resolve from the package and from the root" {
     let index: Map<str, u64> = Map.new()
     index.insert("app/store/__init__.py", 0)
     index.insert("app/util.py", 1)
     let l = Layout { index: move index }
-    assert l.of_import("app/api/main.py", "..store") is .File { at } && at == 0
-    assert l.of_import("app/api/main.py", "app.util") is .File { at } && at == 1
-    assert l.of_import("app/api/main.py", "os") is .Unknown
-    assert l.of_import("app/api/main.py", "redis") is .Service { id } && id == "@Redis"
+    assert only(l, "app/api/main.py", "..store") is .File { at } && at == 0
+    assert only(l, "app/api/main.py", "app.util") is .File { at } && at == 1
+    assert only(l, "app/api/main.py", "os") is .Unknown
+    assert only(l, "app/api/main.py", "redis") is .Service { id } && id == "@Redis"
 }
 test "request paths match served paths with parameters" {
     assert served("/api/item/*", "/api/item/:id")
@@ -45,4 +60,55 @@ test "a request that two other repositories answer links to neither" {
         repos.truncate(2)
         assert abroad(repos, 0, c) == .Some((1, 0))
     }
+}
+test "a subpath of a library is the library's service" {
+    let l = Layout { index: Map.new() }
+    for c in [("src/a.ts", "mysql2/promise", "@MySQL"), ("src/a.ts", "firebase/app", "@Firebase"), ("src/a.ts", "@slack/bolt/dist/x", "@Slack"), ("a.py", "redis.asyncio", "@Redis")] {
+        assert only(l, c.0, c.1) is .Service { id } && id == c.2
+    }
+    for spec in ["pg-format", "@slack/other", "./redis/client", "stripe.js"] { assert only(l, "src/a.ts", spec) is .Unknown }
+}
+test "the folder above can be the repository root" {
+    let index: Map<str, u64> = Map.new()
+    index.insert("index.ts", 0)
+    index.insert("__init__.py", 1)
+    let l = Layout { index: move index }
+    assert only(l, "lib/a.ts", "..") is .File { at } && at == 0
+    assert only(l, "main.ts", ".") is .File { at } && at == 0
+    assert only(l, "api/main.py", "..") is .File { at } && at == 1
+}
+test "a python from-import reaches each submodule it names" {
+    let index: Map<str, u64> = Map.new()
+    index.insert("app/__init__.py", 0)
+    index.insert("app/util.py", 1)
+    index.insert("app/store/__init__.py", 2)
+    index.insert("lone/util.py", 3)
+    let l = Layout { index: move index }
+    assert reached(l, "app/main.py", ".", ["util", "store", "VERSION"]) == "1:util 2:store 0:VERSION"
+    assert reached(l, "app/main.py", "app", ["util"]) == "1:util"
+    assert reached(l, "lone/main.py", ".", ["util"]) == "3:util"
+}
+test "a host with holes in it is named without the stray dots" {
+    for host in [".example.com", "api..example.com", "example.com.", ".example.com:8080"] {
+        assert asked(host, "/x", "/api/list") is .Service { id } && (id == "@example.com" || id == "@api.example.com")
+    }
+    assert asked(".", "/api/list", "/api/list") is .File { .. }
+}
+test "an address on your own network is not an outside service" {
+    for host in ["10.0.0.2", "172.16.0.1", "172.31.255.9:80", "192.168.1.20:3000", "100.64.0.1", "100.127.1.1"] {
+        assert asked(host, "/api/list", "/api/list") is .File { .. }
+    }
+    for host in ["172.32.0.1", "172.15.0.1", "100.128.0.1", "100.63.0.1", "192.169.0.1", "11.0.0.1", "10.example.com"] {
+        assert asked(host, "/api/list", "/api/list") is .Service { .. }
+    }
+}
+test "an exact route beats a parameter route, however long" {
+    let files: Vec<atlas.graph.File> = []
+    for route in ["/api/item/:itemId", "/api/item/new", "/api/item/:id/x"] {
+        let facts = atlas.facts.Facts { routes: [atlas.facts.Endpoint { host: "", path: route.clone(), line: 1 }] }
+        files.push(atlas.graph.File { path: "a.ts", box_ix: 0, facts: move facts })
+    }
+    assert of_call(files, atlas.facts.Endpoint { host: "", path: "/api/item/new", line: 1 }) is .File { at } && at == 1
+    assert of_call(files, atlas.facts.Endpoint { host: "", path: "/api/item/7", line: 1 }) is .File { at } && at == 0
+    assert of_call(files, atlas.facts.Endpoint { host: "", path: "/api/item/*", line: 1 }) is .File { at } && at == 0
 }
