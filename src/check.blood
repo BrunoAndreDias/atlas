@@ -1,8 +1,8 @@
 /// Finds the lines an agent wrote about boxes that are not there, so nothing is saved that the map cannot show.
 namespace atlas.check
 
-/// Ends outside this repository. `boxes` is every `repo:box` there is.
-pub struct Far { boxes: Vec<str> = [] }
+/// Ends outside this repository. `boxes` is every `repo:box` there is, and `repos` the other repositories.
+pub struct Far { boxes: Vec<str> = [], repos: Vec<str> = [] }
 /// Each stage judges its own lines against a map built without the lines refused before it.
 @derive(Copy, Eq)
 pub enum Stage { Paths, Boxes, Links }
@@ -74,7 +74,9 @@ priv fn link_problem(r: atlas.graph.Repo, far: Far, linked: [str], a: atlas.note
         return if same.is_some() || atlas.scan.has(linked, a.to) { same } else { twin(a.to, linked) }
     }
     if a.to.contains(":") { return if far.boxes.contains(a.to) { .None } else { .Some(missing("box", a.to, far.boxes)) } }
-    box_problem(r, a.to)
+    // A repository's name is where a package link ends. A box of this one with that name comes first.
+    for b in r.boxes { if b.id == a.to { return box_problem(r, a.to) } }
+    if far.repos.contains(a.to) { .None } else { box_problem(r, a.to) }
 }
 
 priv fn path_problem(r: atlas.graph.Repo, rest: str) -> Option<str> {

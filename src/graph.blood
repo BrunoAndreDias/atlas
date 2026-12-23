@@ -2,7 +2,16 @@
 namespace atlas.graph
 
 /// `services` are the outside services this file uses itself, as `@name`.
-pub struct File { path: str, box_ix: u64, facts: atlas.facts.Facts, services: Vec<str> = [] }
+pub struct File {
+    path: str
+    box_ix: u64
+    facts: atlas.facts.Facts
+    services: Vec<str> = []
+    /// Its box is left out of every view.
+    hidden: bool = false
+    /// The imports that lead to no file of this repository, which may name another repository's package.
+    outward: Vec<u64> = []
+}
 
 /// A link between two files, by index.
 pub struct FileWire { from: u64, to: u64, kind: LinkKind, uses: Vec<str> }
@@ -109,6 +118,7 @@ pub fn build(name: str, root: str, move tree: atlas.scan.Tree, over: atlas.notes
         i += 1
     }
     group(mut repo, over)
+    veil(mut repo, over)
     link(mut repo, atlas.target.Layout { index: move index, aliases: move aliases, packages: move packages })
     dress(mut repo, over)
     repo
@@ -173,19 +183,30 @@ pub fn add(mut links: Vec<Link>, mut seen: Map<str, u64>, from: str, to: str, ki
     at
 }
 
+/// Marks what is left out of every view. It comes before the links, so that a hidden file never answers a request.
+priv fn veil(mut repo: Repo, over: atlas.notes.Notes) {
+    for i in 0..repo.boxes.len() { if repo.boxes[i].files.is_empty() || over.hidden.contains(repo.boxes[i].id) { repo.boxes[i].hidden = true } }
+    for i in 0..repo.files.len() { repo.files[i].hidden = repo.boxes[repo.files[i].box_ix].hidden }
+}
+
 priv fn link(mut repo: Repo, layout: atlas.target.Layout) {
     let links: Vec<Link> = []
     let seen: Map<str, u64> = Map.new()
     let wires: Vec<FileWire> = []
     let used: Vec<Vec<str>> = []
+    let outward: Vec<Vec<u64>> = []
     for k in 0..repo.files.len() {
         let f = repo.files[k]
         let from = repo.boxes[f.box_ix].id.clone()
         let services: Vec<str> = []
-        for m in f.facts.imports {
-            for hit in layout.of_import(f.path, m) {
+        let away: Vec<u64> = []
+        for n in 0..f.facts.imports.len() {
+            let local = false
+            for hit in layout.of_import(f.path, f.facts.imports[n]) {
                 match hit.0 {
                     .File { at } => {
+                        local = true
+                        if f.hidden || repo.files[at].hidden { continue }
                         let other = repo.files[at].box_ix
                         if at != k { wires.push(FileWire { from: k, to: at, kind: .Import, uses: hit.1.clone() }) }
                         if other != f.box_ix { add(mut links, mut seen, from, repo.boxes[other].id, .Import, hit.1) }
@@ -197,10 +218,13 @@ priv fn link(mut repo: Repo, layout: atlas.target.Layout) {
                     .Unknown => {}
                 }
             }
+            if !local { away.push(n) }
         }
+        outward.push(move away)
         for c in f.facts.calls {
             match atlas.target.of_call(repo.files, c) {
                 .File { at } => {
+                    if f.hidden { continue }
                     let other = repo.files[at].box_ix
                     if at != k { wires.push(FileWire { from: k, to: at, kind: .Request, uses: [c.path.clone()] }) }
                     if other != f.box_ix { add(mut links, mut seen, from, repo.boxes[other].id, .Request, [c.path.clone()]) }
@@ -220,6 +244,8 @@ priv fn link(mut repo: Repo, layout: atlas.target.Layout) {
         repo.files[i].services = move u
         i += 1
     }
+    let j: u64 = 0
+    for away in move outward { repo.files[j].outward = move away; j += 1 }
     repo.links = move links
     repo.wires = move wires
 }
@@ -242,17 +268,13 @@ priv fn dress(mut repo: Repo, over: atlas.notes.Notes) {
         }
         if !found { repo.links.push(Link { from: l.from.clone(), to: l.to.clone(), kind: .Manual, label: l.text.clone(), uses: [], count: 1 }) }
     }
-    for i in 0..repo.boxes.len() { if repo.boxes[i].files.is_empty() || over.hidden.contains(repo.boxes[i].id) { repo.boxes[i].hidden = true } }
     let gone = over.hidden
     repo.links.retain() { l => !gone.contains(l.from) && !gone.contains(l.to) }
-    let out_of_view: Set<u64> = Set.new()
     for i in 0..repo.files.len() {
-        if repo.boxes[repo.files[i].box_ix].hidden { out_of_view.insert(i) }
         let kept: Vec<str> = []
         for x in repo.files[i].services { if !gone.contains(x) { kept.push(x.clone()) } }
         repo.files[i].services = move kept
     }
-    repo.wires.retain() { w => !out_of_view.contains(w.from) && !out_of_view.contains(w.to) }
 }
 
 /// Links from one repository to another: a request the other one serves, or a package it publishes.
@@ -261,9 +283,10 @@ pub fn across(repos: [Repo]) -> Vec<Link> {
     let seen: Map<str, u64> = Map.new()
     for a in 0..repos.len() {
         for f in repos[a].files {
-            if repos[a].boxes[f.box_ix].hidden { continue }
+            if f.hidden { continue }
             let from = "${repos[a].name}:${repos[a].boxes[f.box_ix].id}"
-            for m in f.facts.imports {
+            for n in f.outward {
+                let m = f.facts.imports[n]
                 for b in 0..repos.len() {
                     if b != a && publishes(repos[b], m.spec) { add(mut links, mut seen, from, repos[b].name, .Package, m.names) }
                 }
@@ -271,19 +294,26 @@ pub fn across(repos: [Repo]) -> Vec<Link> {
             for c in f.facts.calls {
                 if atlas.target.abroad(repos, a, c) is .Some(hit) {
                     let (b, at) = hit
-                    let serving = repos[b].boxes[repos[b].files[at].box_ix]
-                    if !serving.hidden { add(mut links, mut seen, from, "${repos[b].name}:${serving.id}", .Request, [c.path.clone()]) }
+                    add(mut links, mut seen, from, "${repos[b].name}:${repos[b].boxes[repos[b].files[at].box_ix].id}", .Request, [c.path.clone()])
                 }
             }
         }
         for l in repos[a].links {
-            if l.kind == .Manual && l.to.contains(":") && !is_hidden(repos, "${repos[a].name}:${l.from}") && !is_hidden(repos, l.to) {
+            if l.kind == .Manual && leaves(repos, a, l.to) && !is_hidden(repos, "${repos[a].name}:${l.from}") && !is_hidden(repos, l.to) {
                 let at = add(mut links, mut seen, "${repos[a].name}:${l.from}", l.to, .Manual, [])
                 links[at].label = l.label.clone()
             }
         }
     }
     links
+}
+
+/// True when `to`, the end of a link in repository `home`, is a box of another repository, or a whole one as a package link reaches it.
+priv fn leaves(repos: [Repo], home: u64, to: str) -> bool {
+    if to.contains(":") { return true }
+    for b in repos[home].boxes { if b.id == to { return false } }
+    for i in 0..repos.len() { if i != home && repos[i].name == to { return true } }
+    false
 }
 
 /// True when `spec` imports a package of `r`, or a path inside one.

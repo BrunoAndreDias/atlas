@@ -295,6 +295,7 @@ pub fn load(mut s: State) needs { std.sys.Fs, std.tasks.Tasks } {
 /// Reads the code again and keeps the reader where they are.
 priv fn refresh(mut s: State) needs { std.sys.Fs, std.tasks.Tasks } {
     load(mut s)
+    if atlas.scene.way_out(s.repos, s.place) is .Some(out) { show(mut s, out.clone(), .None); return }
     let scene = atlas.scene.build(s.repos, s.cross, s.place)
     if scene.tiles.is_empty() && !(s.place is .World) { show(mut s, .World, .None); return }
     let same = scene.tiles.len() == s.scene.tiles.len()

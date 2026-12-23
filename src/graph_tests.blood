@@ -120,6 +120,33 @@ test "python submodules named by a from-import get their own wires" {
         assert r.wires.len() == 2 && r.wires[0].uses.len() == 1 && r.wires[1].uses.len() == 1
     }
 }
+test "a hidden box answers no request, so the one that is shown does" {
+    provide { std.tasks.PoolTasks } {
+        let n = atlas.notes.Notes {}
+        let _ = atlas.notes.apply(mut n, "hide legacy")
+        let r = build("a", "/a", atlas.scan.Tree { sources: [
+            src("api/a.ts", "app.get('/api/item/:id', f)"), src("legacy/l.ts", "app.get('/api/item/new', f)"), src("web/w.ts", "fetch('/api/item/new')"),
+        ] }, n)
+        assert show(r.links) == "web>api /api/item/new" && r.wires.len() == 1
+        let web = build("web", "/w", atlas.scan.Tree { sources: [src("page/p.ts", "fetch('/api/item/new')")] }, atlas.notes.Notes {})
+        let feed = build("feed", "/f", atlas.scan.Tree { sources: [src("server/s.ts", "if (p === '/api/item/new') {}")] }, atlas.notes.Notes {})
+        let hide = atlas.notes.Notes {}
+        let _ = atlas.notes.apply(mut hide, "hide old")
+        let copy = build("copy", "/c", atlas.scan.Tree { sources: [src("old/o.ts", "if (p === '/api/item/new') {}")] }, hide)
+        assert show(across([web, feed, copy])) == "web:page>feed:server /api/item/new"
+    }
+}
+test "an import of a local file is not an import of another repository's package" {
+    provide { std.tasks.PoolTasks } {
+        let none = atlas.notes.Notes {}
+        let web = build("web", "/w", atlas.scan.Tree {
+            sources: [src("src/page/a.ts", "import x from 'shared/date'"), src("src/shared/date.ts", "")]
+            aliases: [atlas.scan.Alias { from: "shared/*", to: "src/shared/*" }]
+        }, none)
+        let other = build("shared", "/s", atlas.scan.Tree { packages: [atlas.scan.Alias { from: "shared", to: "" }] }, none)
+        assert across([web, other]).is_empty()
+    }
+}
 test "a host known only in part is not answered by a local route" {
     provide { std.tasks.PoolTasks } {
         let r = build("a", "/a", atlas.scan.Tree { sources: [

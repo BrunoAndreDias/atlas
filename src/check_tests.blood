@@ -83,3 +83,27 @@ test "a hidden service is still a name the map knows" {
         assert said("link cart > @postgres | x").contains("the map already has @Postgres")
     }
 }
+test "a saved link to a box another repository hides is listed nowhere" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        shop()?
+        assert said("link cart > feed:list | asks") == "saved\n"
+        assert write("/h", "feed", "hide list") is .Ok(_)
+        for p in atlas.work.places("/h") {
+            if p.name == "shop" { assert !atlas.report.repo(atlas.work.load("/h", p)).contains("feed:list") }
+        }
+        assert !atlas.report.repos(atlas.work.load_all("/h")).contains("feed:list")
+        assert kept().contains("link cart > feed:list | asks")
+    }
+}
+test "a package link can be labelled by the repository it reaches" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        shop()?
+        std.sys.write_text("/r/feed/package.json", "{\"name\": \"@acme/feed\"}")?
+        std.sys.write_text("/r/shop/src/cart/d.ts", "import x from '@acme/feed/list'")?
+        assert said("link cart > fed | x").contains("no box fed")
+        assert said("link cart > feed | buttons") == "saved\n"
+        let all = atlas.work.load_all("/h")
+        assert atlas.report.repos(all).contains("shop:cart > feed package \"buttons\"")
+        assert atlas.report.repo(all[0]).contains("cart > feed note \"buttons\"")
+    }
+}

@@ -228,6 +228,7 @@ priv fn answer(files: [atlas.graph.File], call: str) -> Option<u64> {
     let fewest: u64 = 0
     let size: u64 = 0
     for f in 0..files.len() {
+        if files[f].hidden { continue }
         for r in files[f].facts.routes {
             if r.path.len() <= 1 { continue }
             let .Some(found) = path_match(call, r.path) else { continue }

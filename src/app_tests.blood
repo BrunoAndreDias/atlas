@@ -398,3 +398,18 @@ test "a scroll out that starts right after a jump from search still leaves" {
         assert s.place is .Repo { .. }
     }
 }
+test "hiding the box the reader is in goes back to its repository" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/r/shop/src/cart")?
+        std.sys.write_text("/r/shop/src/cart/a.ts", "export const a = 1")?
+        std.sys.Fs.make_dir_all("/r/shop/src/db")?
+        std.sys.write_text("/r/shop/src/db/b.ts", "export const b = 1")?
+        assert atlas.mcp.write("/h", "", "repo /r/shop") is .Ok(_)
+        let s = State { home: "/h" }
+        load(mut s)
+        show(mut s, .Inside { repo: "shop", box_id: "cart", prefix: "" }, .None)
+        assert atlas.mcp.write("/h", "shop", "hide cart") is .Ok(_)
+        refresh(mut s)
+        assert s.place is .Repo { repo } && repo == "shop"
+    }
+}

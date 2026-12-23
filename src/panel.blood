@@ -54,7 +54,7 @@ pub fn build(s: atlas.app.State) -> Vec<Line> {
     for r in s.repos { rows.push((r.name.clone(), "${r.lines} lines")) }
     list(mut out, "On the map", rows, .Row, 30)
     let links: Vec<(str, str)> = []
-    for l in s.cross { links.push(("${l.from} → ${l.to}", "")) }
+    for l in s.cross { links.push(("${l.from} → ${l.to}", l.label.clone())) }
     list(mut out, "Links between them", links, .Row, 20)
     out
 }
