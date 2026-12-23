@@ -682,3 +682,19 @@ test "opening another repository's tile while a file is lit lets go of it" {
         assert s.place is .Repo { repo } && repo == "till" && chosen(s) == "" && !s.scene.traced
     }
 }
+test "hiding the only box of a repository goes to the overview, which does not open it" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/r/one/src/cart")?
+        std.sys.write_text("/r/one/src/cart/a.ts", "export const a = 1")?
+        assert atlas.mcp.write("/h", "", "repo /r/one") is .Ok(_)
+        let s = State { home: "/h" }
+        load(mut s)
+        show(mut s, .Inside { repo: "one", box_id: "cart", prefix: "" }, .None)
+        assert atlas.mcp.write("/h", "one", "hide cart") is .Ok(_)
+        refresh(mut s)
+        assert s.place is .World && s.trip.is_none()
+        assert s.scene.tiles.len() == 1 && target(s, 0).is_none()
+        show(mut s, .Repo { repo: "one" }, .None)
+        assert s.place is .World
+    }
+}

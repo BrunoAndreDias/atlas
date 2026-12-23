@@ -159,6 +159,7 @@ priv fn holder(scene: atlas.scene.Scene, outer: atlas.scene.Place, inner: atlas.
 
 /// Opens a screen. It grows out of its tile, shrinks back into it, or fades in when neither screen holds the other.
 pub fn show(mut s: State, move place: atlas.scene.Place, via: Option<u64>) {
+    let place = atlas.scene.landing(s.repos, move place)
     let next = atlas.scene.build(s.repos, s.cross, place)
     let into = if via.is_some() { via } else { holder(s.scene, s.place, place) }
     let out: Option<u64> = if into.is_some() { .None } else { holder(next, place, s.place) }
@@ -309,6 +310,7 @@ priv fn arrive(mut s: State) {
 pub fn target(s: State, i: u64) -> Option<atlas.scene.Place> {
     let t = s.scene.tiles[i]
     if t.id.starts_with("@") || t.file.is_some() { return .None }
+    if (s.place is .World || (t.role == .Neighbour && atlas.scene.is_other_repo(s.repos, repo_of(s), t.id))) && atlas.scene.blank(s.repos, t.id) { return .None }
     let cut = t.id.find(":") ?? t.id.len()
     if cut < t.id.len() { return .Some(.Inside { repo: t.id[0..cut].clone(), box_id: t.id[cut + 1..t.id.len()].clone(), prefix: "" }) }
     if t.role == .Neighbour && atlas.scene.is_other_repo(s.repos, repo_of(s), t.id) { return .Some(.Repo { repo: t.id.clone() }) }

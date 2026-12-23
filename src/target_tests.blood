@@ -12,7 +12,7 @@ priv fn served(path: str, route: str) -> bool { asked("", path, route) is .File 
 priv fn only(l: Layout, from: str, spec: str) -> Target {
     let hits = l.of_import(from, atlas.facts.Import { spec: spec.clone(), names: [], line: 1 })
     assert hits.len() == 1
-    let out: Target = match hits[0].0 { .File { at } => .File { at }, .Service { id } => .Service { id: id.clone() }, .Unknown => .Unknown }
+    let out: Target = match hits[0].0 { .File { at } => .File { at }, .Hidden { at } => .Hidden { at }, .Service { id } => .Service { id: id.clone() }, .Unknown => .Unknown }
     out
 }
 

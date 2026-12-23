@@ -107,3 +107,21 @@ test "a package link can be labelled by the repository it reaches" {
         assert atlas.report.repo(all[0]).contains("cart > feed note \"buttons\"")
     }
 }
+test "a hidden box is not listed by id or folder, and a box line shows it again" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        shop()?
+        assert said("hide odd") == "saved\n"
+        for p in atlas.work.places("/h") {
+            if p.name != "shop" { continue }
+            let r = atlas.work.load("/h", p)
+            for id in ["odd", "src/odd"] { assert atlas.report.detail(r, id) == "No box $id in shop.\n" }
+            let all = atlas.report.detail(r, "src")
+            assert all.starts_with("src 2 files\n") && !all.contains("odd")
+        }
+        assert said("box odd | Odd") == "saved\n"
+        for p in atlas.work.places("/h") {
+            if p.name == "shop" { assert atlas.report.detail(atlas.work.load("/h", p), "odd").contains("src/odd/c.ts") }
+        }
+        assert (answer("/h", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}") ?? "").contains("a later box line with that ID shows it again")
+    }
+}

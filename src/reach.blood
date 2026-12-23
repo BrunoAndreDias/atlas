@@ -82,9 +82,13 @@ pub fn light(mut s: atlas.scene.Scene, r: atlas.graph.Repo, at: atlas.scene.Plac
     s.traced = true
     let known: Map<str, u64> = Map.new()
     for k in 0..s.wires.len() { known.insert("${s.wires[k].from}>${s.wires[k].to}", k) }
-    for w in r.wires {
-        let last = w.to == x.file
-        if !x.holds(w.from) || !(last || x.holds(w.to)) { continue }
+    let joins = bridges(r, x)
+    for n in 0..r.wires.len() + joins.len() {
+        let bridge = n >= r.wires.len()
+        let w = if bridge { joins[n - r.wires.len()] } else { r.wires[n] }
+        // A line that steps over hidden files is dashed, also when it ends at the chosen file.
+        let last = !bridge && w.to == x.file
+        if !x.holds(w.from) || !(w.to == x.file || x.holds(w.to)) { continue }
         let .Some(a) = tiles[w.from] else { continue }
         let .Some(b) = tiles[w.to] else { continue }
         if a == b { continue }
@@ -98,6 +102,37 @@ pub fn light(mut s: atlas.scene.Scene, r: atlas.graph.Repo, at: atlas.scene.Plac
         }
         if last { s.wires[k].glow = .Near } else if s.wires[k].glow == .Off { s.wires[k].glow = .Far }
     }
+}
+
+/// From each file that leads to the chosen one only through hidden files, a wire to each file that shows next on a shortest way there.
+priv fn bridges(r: atlas.graph.Repo, x: Reach) -> Vec<atlas.graph.FileWire> {
+    let next: Vec<Vec<u64>> = []
+    let kinds: Vec<atlas.graph.LinkKind> = []
+    let seen_near: Vec<bool> = []
+    for _ in r.files { next.push([]); kinds.push(.Import); seen_near.push(false) }
+    for w in r.wires { if nearer(x, w.from, w.to) { seen_near[w.from] = true; next[w.from].push(w.to) } }
+    for w in r.unseen { if nearer(x, w.from, w.to) { next[w.from].push(w.to); kinds[w.from] = w.kind } }
+    let out: Vec<atlas.graph.FileWire> = []
+    for f in 0..r.files.len() {
+        // A shown file one step nearer already has its line.
+        if r.files[f].hidden || seen_near[f] { continue }
+        let queue: Vec<u64> = next[f].clone()
+        let met: Set<u64> = Set.new()
+        let at: u64 = 0
+        while at < queue.len() {
+            let g = queue[at]
+            at += 1
+            if !met.insert(g) { continue }
+            if !r.files[g].hidden { out.push(atlas.graph.FileWire { from: f, to: g, kind: kinds[f], uses: [] }); continue }
+            for h in next[g] { queue.push(h) }
+        }
+    }
+    out
+}
+
+/// Whether `to` is the step after `from` on a shortest way to the chosen file.
+priv fn nearer(x: Reach, from: u64, to: u64) -> bool {
+    x.holds(from) && (to == x.file || x.holds(to)) && x.steps[to] + 1 == x.steps[from]
 }
 
 priv fn size(r: atlas.graph.Repo, id: str) -> u64 {
