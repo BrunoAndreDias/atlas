@@ -9,6 +9,8 @@ A Mac app that draws how your repositories work and how they call each other. It
 Blood 0.0.20 is a pre-alpha release, so a newer version may not compile this code.
 
 ```sh
+git clone https://github.com/BrunoAndreDias/atlas.git
+cd atlas
 blood build atlas.main --release -o ./atlas
 ```
 
@@ -59,3 +61,11 @@ A link between two repositories needs a route or package name written in the cod
 ```sh
 blood test
 ```
+
+## Contributing
+
+This is a personal project. Only the owner can open issues and pull requests. You are free to fork it.
+
+## License
+
+[MIT](LICENSE)
