@@ -6,9 +6,9 @@ priv fn spec(light: bool) -> ui.app.WindowSpec {
 }
 
 /// Runs until the window closes. With a `picture` path it saves one image of the window and stops.
-pub fn open(home: str, start: atlas.scene.Place, picture: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.tasks.Tasks } {
+pub fn open(home: str, start: atlas.scene.Place, picture: str, move first: Vec<atlas.app.Msg>) -> u8 needs { ui.WindowHost, std.sys.Fs, std.tasks.Tasks } {
     let s = atlas.app.State { home: home.clone(), stamp: atlas.work.stamp(home), light: atlas.work.light_theme(home) }
-    s.nav.set_now(std.perf.now_ns())
+    s.nav.now = std.perf.now_ns()
     atlas.app.load(mut s)
     let r = ui.app.Runner.open<ui.app.Main, atlas.app.Msg>()
     defer r.close()
@@ -16,18 +16,19 @@ pub fn open(home: str, start: atlas.scene.Place, picture: str) -> u8 needs { ui.
     let _ = r.next(mut s,
         |s, mut sh| sh.window_with(ui.app.MAIN, "Atlas", spec(s.light)),
         |_id, s, mut v| atlas.view.draw(s, mut v),
-        |mut s, move m, mut c| { s.nav.set_now(std.perf.now_ns()); atlas.app.on(mut s, move m, mut c) })
+        |mut s, move m, mut c| { s.nav.now = std.perf.now_ns(); atlas.app.on(mut s, move m, mut c) })
     // The first frame is on screen, so the opening movement is drawn from its start.
-    s.nav.set_now(std.perf.now_ns())
+    s.nav.now = std.perf.now_ns()
     atlas.app.show(mut s, start.clone(), .None)
-    let _ = r.send(mut s, ui.app.MAIN, atlas.app.Msg.Watch, |mut s, move m, mut c| { s.nav.set_now(std.perf.now_ns()); atlas.app.on(mut s, move m, mut c) })
-    let _ = r.send(mut s, ui.app.MAIN, atlas.app.Msg.Tick, |mut s, move m, mut c| { s.nav.set_now(std.perf.now_ns()); atlas.app.on(mut s, move m, mut c) })
+    for m in move first { let _ = r.send(mut s, ui.app.MAIN, move m, |mut s, move m, mut c| { s.nav.now = std.perf.now_ns(); atlas.app.on(mut s, move m, mut c) }) }
+    let _ = r.send(mut s, ui.app.MAIN, atlas.app.Msg.Watch, |mut s, move m, mut c| { s.nav.now = std.perf.now_ns(); atlas.app.on(mut s, move m, mut c) })
+    let _ = r.send(mut s, ui.app.MAIN, atlas.app.Msg.Tick, |mut s, move m, mut c| { s.nav.now = std.perf.now_ns(); atlas.app.on(mut s, move m, mut c) })
     while r.next(mut s,
         |s, mut sh| sh.window_with(ui.app.MAIN, "Atlas", spec(s.light)),
         |_id, s, mut v| atlas.view.draw(s, mut v),
-        |mut s, move m, mut c| { s.nav.set_now(std.perf.now_ns()); atlas.app.on(mut s, move m, mut c) }) {
+        |mut s, move m, mut c| { s.nav.now = std.perf.now_ns(); atlas.app.on(mut s, move m, mut c) }) {
         if picture.is_empty() { continue }
-        turns = if s.nav.moving() { 0 } else { turns + 1 }
+        turns = if s.nav.wait_ms().is_some() { 0 } else { turns + 1 }
         if turns > 20 {
             let ok = false
             let _ = r.with_window(ui.app.MAIN) { mut sh => ok = sh.screenshot(picture) }

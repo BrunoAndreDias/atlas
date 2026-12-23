@@ -70,8 +70,11 @@ pub fn address(text: str) -> Option<Endpoint> {
     if has_scheme {
         let cut = rest.find("/") ?? rest.len()
         let named = rest[0..cut].clone()
-        host = named.replace("*", "")
-        if host.is_empty() { host = "*" }
+        // A `*` stays where a part is only known at run time. A host made of nothing else is just `*`.
+        // One stuck to the end of a whole name, as in `api.github.com${path}`, is a path or a port and is dropped.
+        let end = named.len()
+        while end > 1 && named.byte(end - 1) == '*' && named.byte(end - 2) != '.' { end -= 1 }
+        host = if named.replace("*", "").is_empty() { "*" } else { named[0..end].clone() }
         rest = rest[cut..rest.len()].clone()
         if host.is_empty() || host.contains(" ") || host.contains("w3.org") || host.contains("schema.org") { return .None }
     } else if text.starts_with("*/") {

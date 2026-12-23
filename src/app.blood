@@ -1,15 +1,19 @@
-/// What the window shows and how it reacts to each message: search, picking, notes and reading the code again. Moving around is in `atlas.nav`.
+/// What the window shows and how it reacts to each message: search, the chosen file, notes and reading the code again. Moving around is in `atlas.nav`.
 namespace atlas.app
 
 pub struct Hit { repo: str, box_id: str, name: str, sub: str }
 
+/// The file the reader chose. `lit` when the map shows what depends on it.
+pub struct Choice { repo: str, path: str, reach: atlas.reach.Reach, lit: bool }
+
 pub struct State {
     home: str = ""
     stamp: str = ""
-    nav: atlas.nav.Nav = atlas.nav.Nav.new([])
+    nav: atlas.nav.Nav = atlas.nav.Nav.new()
     light: bool = false
     hover: Option<u64> = .None
     picked: Option<u64> = .None
+    chosen: Option<Choice> = .None
     notes_open: bool = false
     /// Whether the notes were open on the screen being left, for a reader who turns back.
     notes_were: bool = false
@@ -37,6 +41,8 @@ pub enum Msg {
     Pan { dx: f32, dy: f32 }
     Fit
     Back
+    /// Back, but a lit file stays lit.
+    Out
     Open { repo: str, box_id: str }
     World
     Notes
@@ -45,6 +51,10 @@ pub enum Msg {
     Tick
     Watch
     Rescan
+    /// What the file is.
+    About
+    /// What depends on the file at `path`, if `repo` is still open.
+    Changes { repo: str, path: str }
     Find
     Query { text: str }
     First
@@ -53,29 +63,93 @@ pub enum Msg {
 /// Moving dots redraw the window all the time, so they rest when nobody is using it.
 pub fn lively(s: State) -> bool { s.idle < 15 }
 
+/// Whether the chosen file belongs to the open repository.
+pub fn chose(s: State) -> bool { if s.chosen is .Some(c) { c.repo == repo_of(s) } else { false } }
+
+/// Whether the map shows what depends on a file.
+pub fn lit(s: State) -> bool { chose(s) && held(s) }
+
+/// Whether a screen may carry marks, also when it is the one being left.
+priv fn held(s: State) -> bool { if s.chosen is .Some(c) { c.lit } else { false } }
+
+/// Whether the notes open by themselves on a screen.
+priv fn noted(s: State, on: atlas.nav.Screen) -> bool { on.inside || (!on.repo.is_empty() && if s.chosen is .Some(c) { c.lit && c.repo == on.repo } else { false }) }
+
+pub fn repo_of(s: State) -> str {
+    match s.nav.place() { .World => "", .Repo { repo } => repo.clone(), .Inside { repo, .. } => repo.clone() }
+}
+
+priv fn repo_at(s: State, name: str) -> Option<u64> { atlas.scene.repo_at(s.nav.repos, name) }
+
+/// What the map has to light for the chosen file.
+priv fn glow(s: State) -> Option<atlas.nav.Light> {
+    let .Some(c) = s.chosen else { return .None }
+    if !c.lit { return .None }
+    .Some(atlas.nav.Light { repo: c.repo.clone(), reach: c.reach.clone() })
+}
+
+/// Picks the tile of the chosen file on a screen that shows it.
+priv fn mark(mut s: State, on: atlas.nav.Screen) {
+    let .Some(c) = s.chosen else { return }
+    if c.repo != on.repo { return }
+    for i in 0..on.files.len() { if on.files[i] == .Some(c.reach.file) { s.picked = .Some(i) } }
+}
+
+/// Chooses the file at `path` in repository `repo`, which is open. It counts the files that depend on it once, here.
+priv fn choose(mut s: State, repo: str, path: str, light: bool) {
+    let .Some(r) = repo_at(s, repo) else { return }
+    let .Some(f) = s.nav.repos[r].file_at(path) else { return }
+    let was = held(s)
+    s.chosen = .Some(Choice { repo: repo.clone(), path: path.clone(), reach: atlas.reach.walk(s.nav.repos[r], f), lit: light })
+    s.notes_open = true
+    if light || was { s.nav.light(glow(s)); return }
+    // Without light the screen stays as it is and only the file's tile is picked.
+    for i in 0..s.nav.scene().tiles.len() { if s.nav.scene().tiles[i].file == .Some(f) { s.picked = .Some(i) } }
+}
+
+priv fn unchoose(mut s: State) {
+    let was = held(s)
+    s.picked = .None
+    s.chosen = .None
+    if was {
+        s.nav.light(.None)
+        s.notes_open = s.nav.place() is .Inside { .. }
+    }
+}
+
 /// Keeps the reader's own marks in step with what happened to the screen.
 priv fn follow(mut s: State) {
     for c in s.nav.changes() {
         match c {
-            .Opened { inside } => {
+            .Opened { screen } => {
                 s.hover = .None
                 s.picked_was = s.picked
                 s.picked = .None
+                // Inside the repository the lit map follows the reader. On the way out the choice waits unseen until they arrive, because they may turn back.
+                if !held(s) { s.chosen = .None }
+                mark(mut s, screen)
                 s.notes_were = s.notes_open
-                s.notes_open = inside
+                s.notes_open = noted(s, screen)
             }
-            // Turning back gives the screen its marks again.
-            .Turned => {
+            // Turning back gives the screen its marks again. `stale` when the choice changed on the way.
+            .Turned { screen, stale } => {
                 let notes = s.notes_open
-                s.notes_open = s.notes_were
-                s.notes_were = notes
                 let picked = s.picked
-                s.picked = s.picked_was
+                s.picked = if stale { .None } else { s.picked_was }
                 s.picked_was = picked
+                if !held(s) { s.chosen = .None }
+                // The screen being left lets go of a file without light, so a reader who turns back gets it again from its tile.
+                if s.chosen.is_none() && s.picked is .Some(i) { if screen.files[i] is .Some(f) { if repo_at(s, screen.repo) is .Some(r) { let path = s.nav.repos[r].files[f].path.clone(); choose(mut s, screen.repo.clone(), path, false) } } }
+                mark(mut s, screen)
+                s.notes_open = if stale { noted(s, screen) } else { s.notes_were }
+                s.notes_were = notes
             }
-            .Rebuilt { same } => {
+            .Arrived { repo } => { if s.chosen is .Some(file) && file.repo != repo { s.chosen = .None } }
+            .Redrawn { screen } => { s.hover = .None; mark(mut s, screen) }
+            .Reread { screen, kept } => {
                 s.hover = .None
-                if !same { s.picked = .None }
+                s.picked = kept.clone()
+                mark(mut s, screen)
             }
         }
     }
@@ -92,6 +166,9 @@ pub fn land(mut s: State) {
     s.nav.land()
     follow(mut s)
 }
+
+/// The tile under a point of a window of this size, right now.
+priv fn under(s: State, x: f32, y: f32, w: f32, h: f32) -> Option<u64> { s.nav.tile_at(s.nav.frame(s.nav.now, w, h).sight, x, y) }
 
 /// Boxes and repositories whose name or id holds every word of the query.
 pub fn search(s: State) -> Vec<Hit> {
@@ -116,23 +193,40 @@ pub fn search(s: State) -> Vec<Hit> {
 
 pub fn load(mut s: State) needs { std.sys.Fs, std.tasks.Tasks } { s.nav.load(atlas.work.load_all(s.home)) }
 
+/// Reads the code again and keeps the reader where they are.
+priv fn refresh(mut s: State) needs { std.sys.Fs, std.tasks.Tasks } {
+    load(mut s)
+    // Every index may mean something else now, so the file is found again by its path.
+    let was = lit(s)
+    let chosen = move s.chosen
+    s.chosen = .None
+    if move chosen is .Some(c) {
+        if repo_at(s, c.repo) is .Some(r) {
+            if s.nav.repos[r].file_at(c.path) is .Some(f) { s.chosen = .Some(Choice { repo: c.repo, path: c.path, reach: atlas.reach.walk(s.nav.repos[r], f), lit: c.lit }) }
+        }
+    }
+    s.nav.reread(glow(s), s.picked)
+    follow(mut s)
+    if was && !lit(s) { s.notes_open = s.nav.place() is .Inside { .. } }
+}
+
 pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, std.tasks.Tasks } {
     let moves = s.nav.moves()
     land(mut s)
     match move m {
-        .Tick => { if s.nav.moving() && s.nav.moves() == moves { c.after(std.time.millis(s.nav.wait_ms()), .Tick) } }
+        .Tick => { if s.nav.wait_ms() is .Some(ms) && s.nav.moves() == moves { c.after(std.time.millis(ms), .Tick) } }
         .Watch => {
             c.after(std.time.millis(1000), .Watch)
             s.idle += 1
             s.age += 1
             let stamp = atlas.work.stamp(s.home)
             // Reading the code takes longer than a frame, so it waits for the camera.
-            if !s.nav.moving() && (stamp != s.stamp || s.age >= 30) { s.stamp = move stamp; s.age = 0; s.nav.reload(atlas.work.load_all(s.home)) }
+            if s.nav.wait_ms().is_none() && (stamp != s.stamp || s.age >= 30) { s.stamp = move stamp; s.age = 0; refresh(mut s) }
         }
         other => { s.idle = 0; act(mut s, move other, mut c) }
     }
     follow(mut s)
-    if s.nav.moves() != moves { c.after(std.time.millis(s.nav.wait_ms()), .Tick) }
+    if s.nav.moves() != moves { c.after(std.time.millis(s.nav.wait_ms() ?? 1), .Tick) }
 }
 
 priv fn act(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, std.tasks.Tasks } {
@@ -145,17 +239,23 @@ priv fn act(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, 
                 s.nav.drag(x - s.px, y - s.py, w, h)
                 s.px = x
                 s.py = y
-            } else { s.hover = s.nav.under(x, y, w, h) }
+            } else { s.hover = under(s, x, y, w, h) }
         }
         .Up { x, y, w, h } => {
             let click = s.down && !s.dragged
             s.down = false
             if !click { return }
             s.searching = false
-            let hit = s.nav.under(x, y, w, h)
+            let hit = under(s, x, y, w, h)
             if hit is .Some(i) {
-                if !s.nav.enter(i) { s.picked = .Some(i); s.notes_open = true }
-            } else { s.picked = .None }
+                if !s.nav.enter(i) {
+                    if s.nav.scene().tiles[i].file is .Some(f) {
+                        // The next file opens on the same side of the switch.
+                        let repo = repo_of(s)
+                        if repo_at(s, repo) is .Some(r) { let path = s.nav.repos[r].files[f].path.clone(); choose(mut s, repo, path, lit(s)) }
+                    } else { unchoose(mut s); s.picked = .Some(i); s.notes_open = true }
+                }
+            } else if s.nav.frame(s.nav.now, w, h).depth.is_none() { unchoose(mut s) }
         }
         .Leave => { if !s.down { s.hover = .None } }
         .Wheel { x, y, dx, dy, zoom: _, w, h } => s.nav.wheel(dx, dy, x, y, w, h)
@@ -163,12 +263,14 @@ priv fn act(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, 
         .Pan { dx, dy } => s.nav.pan(dx, dy)
         .Fit => s.nav.fit()
         .Back => {
-            match s.nav.back(s.searching, s.picked.is_some()) {
-                .Search => s.searching = false
-                .Pick => s.picked = .None
+            // A lit file and the search close before a change of screen turns back, any choice before going up.
+            match s.nav.back(s.searching || lit(s), s.picked.is_some() || chose(s)) {
+                .Over => if s.searching { s.searching = false } else { unchoose(mut s) }
+                .Under => unchoose(mut s)
                 .Moved => {}
             }
         }
+        .Out => { if lit(s) { s.searching = false; s.nav.up() } else { act(mut s, .Back, mut c) } }
         .Open { repo, box_id } => {
             s.searching = false
             s.query = ""
@@ -177,7 +279,10 @@ priv fn act(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, 
         .World => s.nav.show(.World, .None)
         .Notes => s.notes_open = !s.notes_open
         .Theme => { s.light = !s.light; atlas.work.keep_theme(s.home, s.light) }
-        .Rescan => s.nav.reload(atlas.work.load_all(s.home))
+        // While the map moves this waits, as `Watch` does.
+        .Rescan => { if s.nav.wait_ms().is_some() { s.stamp = "" } else { refresh(mut s) } }
+        .About => { if s.chosen is .Some(file) && chose(s) { let path = file.path.clone(); choose(mut s, repo_of(s), path, false) } }
+        .Changes { repo, path } => { if repo == repo_of(s) { choose(mut s, repo, path, true) } }
         .Find => { s.searching = true; s.query = ""; c.focus(ui.key("root").child("find-layer").child("find-box").child("find")) }
         .Query { text } => s.query = move text
         .First => {

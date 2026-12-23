@@ -1,0 +1,153 @@
+namespace atlas.target
+
+/// What a request for `path` on `host` reaches when one file serves `route`.
+priv fn asked(host: str, path: str, route: str) -> Target {
+    let facts = atlas.facts.Facts { routes: [atlas.facts.Endpoint { host: "", path: route.clone(), line: 1 }] }
+    of_call([atlas.graph.File { path: "serve.ts", box_ix: 0, facts: move facts }], atlas.facts.Endpoint { host: host.clone(), path: path.clone(), line: 1 })
+}
+
+priv fn served(path: str, route: str) -> bool { asked("", path, route) is .File { .. } }
+
+/// The one target of a plain `import` of `spec`.
+priv fn only(l: Layout, from: str, spec: str) -> Target {
+    let hits = l.of_import(from, atlas.facts.Import { spec: spec.clone(), names: [], line: 1 })
+    assert hits.len() == 1
+    let out: Target = match hits[0].0 { .File { at } => .File { at }, .Service { id } => .Service { id: id.clone() }, .Unknown => .Unknown }
+    out
+}
+
+/// Each file a from-import reaches, with the names it takes from it.
+priv fn reached(l: Layout, from: str, spec: str, names: [str]) -> str {
+    let m = atlas.facts.Import { spec: spec.clone(), names: names.to_vec(), line: 1 }
+    let out = l.of_import(from, m).map() { hit => if hit.0 is .File { at } { "$at:${std.text.join(hit.1, "+")}" } else { "?:${std.text.join(hit.1, "+")}" } }
+    std.text.join(out, " ")
+}
+
+test "python imports resolve from the package and from the root" {
+    let index: Map<str, u64> = Map.new()
+    index.insert("app/store/__init__.py", 0)
+    index.insert("app/util.py", 1)
+    let l = Layout { index: move index }
+    assert only(l, "app/api/main.py", "..store") is .File { at } && at == 0
+    assert only(l, "app/api/main.py", "app.util") is .File { at } && at == 1
+    assert only(l, "app/api/main.py", "os") is .Unknown
+    assert only(l, "app/api/main.py", "redis") is .Service { id } && id == "@Redis"
+}
+test "request paths match served paths with parameters" {
+    assert served("/api/item/*", "/api/item/:id")
+    assert served("/api/item/4/x", "/api/item/*")
+    assert !served("/api/items", "/api/item/*")
+    assert !served("/api", "/api/item")
+}
+test "a wildcard says nothing about who was asked" {
+    assert !served("/in/someone", "/*")
+    assert !served("/*/x", "/api/x")
+}
+test "a public host is a service even when a file serves the same path" {
+    assert asked("api.github.com", "/api/list", "/api/list") is .Service { id } && id == "@GitHub"
+    assert asked("www.example.org", "/api/list", "/api/list") is .Service { id } && id == "@example.org"
+    assert asked("box.ts.net:9444", "/api/list", "/api/list") is .File { .. }
+    assert asked("localhost:3000", "/other", "/api/list") is .Unknown
+}
+test "a request that two other repositories answer links to neither" {
+    provide { std.tasks.PoolTasks } {
+        let repos: Vec<atlas.graph.Repo> = []
+        for r in [("web", "fetch('/api/orders')"), ("api", "if (p === '/api/orders') {}"), ("old", "if (p === '/api/orders') {}")] {
+            repos.push(atlas.graph.build(r.0, "/", atlas.scan.Tree { sources: [atlas.scan.Source { path: "src/a.ts", bytes: std.bytes.of_str(r.1) }] }, atlas.notes.Notes {}))
+        }
+        let c = atlas.facts.Endpoint { host: "", path: "/api/orders", line: 1 }
+        assert abroad(repos, 0, c).is_none()
+        repos.truncate(2)
+        assert abroad(repos, 0, c) == .Some((1, 0))
+    }
+}
+test "a subpath of a library is the library's service" {
+    let l = Layout { index: Map.new() }
+    for c in [("src/a.ts", "mysql2/promise", "@MySQL"), ("src/a.ts", "firebase/app", "@Firebase"), ("src/a.ts", "@slack/bolt/dist/x", "@Slack"), ("a.py", "redis.asyncio", "@Redis")] {
+        assert only(l, c.0, c.1) is .Service { id } && id == c.2
+    }
+    for spec in ["pg-format", "@slack/other", "./redis/client", "stripe.js"] { assert only(l, "src/a.ts", spec) is .Unknown }
+}
+test "the folder above can be the repository root" {
+    let index: Map<str, u64> = Map.new()
+    index.insert("index.ts", 0)
+    index.insert("__init__.py", 1)
+    let l = Layout { index: move index }
+    assert only(l, "lib/a.ts", "..") is .File { at } && at == 0
+    assert only(l, "main.ts", ".") is .File { at } && at == 0
+    assert only(l, "api/main.py", "..") is .File { at } && at == 1
+}
+test "a python from-import reaches each submodule it names" {
+    let index: Map<str, u64> = Map.new()
+    index.insert("app/__init__.py", 0)
+    index.insert("app/util.py", 1)
+    index.insert("app/store/__init__.py", 2)
+    index.insert("lone/util.py", 3)
+    let l = Layout { index: move index }
+    assert reached(l, "app/main.py", ".", ["util", "store", "VERSION"]) == "1:util 2:store 0:VERSION"
+    assert reached(l, "app/main.py", "app", ["util"]) == "1:util"
+    assert reached(l, "lone/main.py", ".", ["util"]) == "3:util"
+}
+test "a public host with a part known only at run time stays an outside service" {
+    for c in [("*.example.com", "@example.com"), ("api.*.example.com:8080", "@api.example.com"), ("api-*.example.com", "@api.example.com"), ("api.*", "@api"), ("www.*", "@www"), ("app.*.", "@app")] {
+        assert asked(c.0, "/api/list", "/api/list") is .Service { id } && id == c.1
+    }
+    for host in ["*", "*.*", "*:3000", "backend-*", "*.ts.net", "example.local."] {
+        assert asked(host, "/api/list", "/api/list") is .File { .. }
+    }
+}
+test "a private address with a part known only at run time is private" {
+    for host in ["192.168.1.*:3000", "192.168.*", "10.*.*.*", "172.16.*.4", "100.64.1.2*"] { assert asked(host, "/api/list", "/api/list") is .File { .. } }
+    for host in ["192.*.1.1", "172.32.0.*", "8.8.8.*", "10.*.example.com"] { assert asked(host, "/api/list", "/api/list") is .Service { .. } }
+}
+test "an address on your own network is not an outside service" {
+    for host in ["10.0.0.2", "172.16.0.1", "172.31.255.9:80", "192.168.1.20:3000", "100.64.0.1", "100.127.1.1"] {
+        assert asked(host, "/api/list", "/api/list") is .File { .. }
+    }
+    for host in ["172.32.0.1", "172.15.0.1", "100.128.0.1", "100.63.0.1", "192.169.0.1", "11.0.0.1", "10.example.com"] {
+        assert asked(host, "/api/list", "/api/list") is .Service { .. }
+    }
+}
+test "an exact route beats a parameter route, however long" {
+    let files: Vec<atlas.graph.File> = []
+    for route in ["/api/item/:itemId", "/api/item/new", "/api/item/:id/x"] {
+        let facts = atlas.facts.Facts { routes: [atlas.facts.Endpoint { host: "", path: route.clone(), line: 1 }] }
+        files.push(atlas.graph.File { path: "a.ts", box_ix: 0, facts: move facts })
+    }
+    assert of_call(files, atlas.facts.Endpoint { host: "", path: "/api/item/new", line: 1 }) is .File { at } && at == 1
+    assert of_call(files, atlas.facts.Endpoint { host: "", path: "/api/item/7", line: 1 }) is .File { at } && at == 0
+    assert of_call(files, atlas.facts.Endpoint { host: "", path: "/api/item/*", line: 1 }) is .File { at } && at == 0
+}
+test "an id known only at run time goes to the parameter route, not a fixed word beside it" {
+    let files: Vec<atlas.graph.File> = []
+    for route in ["/api/item/:id", "/api/item/export"] {
+        let facts = atlas.facts.Facts { routes: [atlas.facts.Endpoint { host: "", path: route.clone(), line: 1 }] }
+        files.push(atlas.graph.File { path: "a.ts", box_ix: 0, facts: move facts })
+    }
+    assert of_call(files, atlas.facts.Endpoint { host: "", path: "/api/item/*", line: 1 }) is .File { at } && at == 0
+    assert of_call(files, atlas.facts.Endpoint { host: "", path: "/api/item/export", line: 1 }) is .File { at } && at == 1
+}
+/// The route that answers `call` when each of `routes` is served by its own file, or nothing.
+priv fn winner(routes: [str], call: str) -> str {
+    let files: Vec<atlas.graph.File> = []
+    for route in routes {
+        let facts = atlas.facts.Facts { routes: [atlas.facts.Endpoint { host: "", path: route.clone(), line: 1 }] }
+        files.push(atlas.graph.File { path: "a.ts", box_ix: 0, facts: move facts })
+    }
+    if of_call(files, atlas.facts.Endpoint { host: "", path: call.clone(), line: 1 }) is .File { at } { routes[at].clone() } else { "" }
+}
+test "which route wins: words spelled the same, then no guessed word, then length" {
+    for c in [
+        ("/api/users", "/api/users/:x", "/api/*", "/api/*"),
+        ("/api/item/new", "/api/item/:itemId", "/api/item/new", "/api/item/new"),
+        ("/api/item/*", "/api/item/:id", "/api/item/export", "/api/item/:id"),
+        ("/api/users*", "/api/*", "/api/users", "/api/users"),
+        ("/api/users*", "/api/:name", "/api/users", "/api/users"),
+        ("/api/users*", "/api/*", "/api/orders", "/api/*"),
+        ("/api/users*.json", "/api/*", "/api/users", "/api/*"),
+        ("/api/item/*", "/api/item/", "/api/item/:id", "/api/item/:id"),
+    ] {
+        assert winner([c.1.clone(), c.2.clone()], c.0) == c.3
+        assert winner([c.2.clone(), c.1.clone()], c.0) == c.3
+    }
+}

@@ -131,3 +131,40 @@ test "a line that passes a column stays level across the tiles there" {
 test "a nutrition tracker gets food and not the music of a track" {
     assert icon_for("nutrition-tracker") == "fork.knife" && icon_for("track") == "music.note"
 }
+test "a hidden box does not come back inside the boxes that used it" {
+    provide { std.tasks.PoolTasks } {
+        let n = atlas.notes.Notes {}
+        let _ = atlas.notes.apply(mut n, "hide legacy")
+        let r = atlas.graph.build("x", "/x", atlas.scan.Tree { sources: [
+            src("app/a.ts", "import '../legacy/l'"),
+            src("legacy/l.ts", "import '../job/j'"),
+            src("job/j.ts", ""),
+        ] }, n)
+        let all = [r]
+        for id in ["app", "job"] {
+            let s = build(all, [], .Inside { repo: "x", box_id: id.clone(), prefix: "" })
+            assert s.tiles.len() == 1 && s.wires.is_empty()
+        }
+    }
+}
+test "a hidden service does not come back inside the box that uses it" {
+    provide { std.tasks.PoolTasks } {
+        let n = atlas.notes.Notes {}
+        let _ = atlas.notes.apply(mut n, "hide @Redis")
+        let r = atlas.graph.build("x", "/x", atlas.scan.Tree { sources: [src("app/a.ts", "import r from 'redis'")] }, n)
+        let s = build([r], [], .Inside { repo: "x", box_id: "app", prefix: "" })
+        assert s.tiles.len() == 1 && s.wires.is_empty()
+    }
+}
+test "the overview keeps a label that any of the merged links has" {
+    provide { std.tasks.PoolTasks } {
+        let repos: Vec<atlas.graph.Repo> = []
+        for name in ["web", "feed"] { repos.push(atlas.graph.build(name, "/", atlas.scan.Tree {}, atlas.notes.Notes {})) }
+        let cross: Vec<atlas.graph.Link> = []
+        for l in [("web:admin", ""), ("web:page", "reads snapshot")] {
+            cross.push(atlas.graph.Link { from: l.0.clone(), to: "feed:server", kind: .Request, label: l.1.clone(), uses: [], count: 1 })
+        }
+        let s = build(repos, cross, .World)
+        assert s.links.len() == 1 && s.links[0].label == "reads snapshot"
+    }
+}

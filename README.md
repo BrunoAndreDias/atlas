@@ -25,6 +25,8 @@ Click a tile to go from all repositories to one, then to a box and its files. Sc
 
 In a repository, each box sits left of the boxes it uses. An amber line joins two boxes that call each other. Links that a longer path already shows are hidden until you point at a box.
 
+Click a file and choose "If this changes" to light every file that imports or requests it, directly or through other files. The file stays lit when you go out to the repository. Esc clears it. Atlas does not read test files and can miss a link, so a box without light may still depend on the file.
+
 The window is dark. The button at the top right switches to light, and Atlas remembers the choice.
 
 | Key | Does |
@@ -34,7 +36,7 @@ The window is dark. The button at the top right switches to light, and Atlas rem
 | Shift + arrows | Pan |
 | `r` | Read the code again |
 
-`./atlas map [REPO [BOX]]` prints the map as text. `./atlas picture FILE [REPO [BOX]]` saves an image of it.
+`./atlas map [REPO [BOX]]` prints the map as text. `./atlas picture FILE [REPO [BOX]]` saves an image of it. `./atlas map REPO PATH` lists what depends on one file, and `changes:PATH` at the end of `picture` draws it.
 
 ## Let an agent improve the map
 

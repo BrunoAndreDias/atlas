@@ -72,13 +72,14 @@ priv fn stage(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.St
     let full = w
     let open = v.spring("notes-open", if s.notes_open { 1.0 } else { 0.0 }, ui.motion.REFLOW)
     let w = full - (SIDE + 40.0) * open
-    let (now, before) = s.nav.sights(v.now_ns, w, h)
+    let shown = s.nav.frame(v.now_ns, w, h)
+    let now = shown.sight
     v.stack("stage", ui.Box { w: .Fixed { pt: full }, h: .Fixed { pt: h }, style: bed }) { mut v =>
-        if before is .Some(old) { dots(mut v, "dots-old", l, old, full, h, 1.0 - now.alpha) }
-        dots(mut v, "dots", l, now, full, h, if before.is_some() { now.alpha } else { 1.0 })
-        for b in s.nav.boards(v.now_ns, w, h) { board(mut v, if b.current { "map" } else { "old" }, l, s, b.scene, b.place, b.sight, full, h, b.open, b.current) }
+        if shown.left is .Some(old) { dots(mut v, "dots-old", l, old, full, h, 1.0 - now.alpha) }
+        dots(mut v, "dots", l, now, full, h, if shown.left.is_some() { now.alpha } else { 1.0 })
+        for b in shown.boards { board(mut v, if b.current { "map" } else { "old" }, l, s, shown, b, full, h) }
         tabs(mut v, l, s, w)
-        corner(mut v, l, s, h)
+        corner(mut v, l, s, shown.camera.z, w, h)
         if open > 0.01 { notes(mut v, l, s, full + (SIDE + 40.0) * (1.0 - open), h) }
         if s.nav.repos.is_empty() { empty(mut v, l) }
     }
@@ -103,12 +104,17 @@ priv fn stage(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.St
 priv struct Parts { wires: f32, tiles: f32, fixed: f32 }
 
 /// One screen of the map. `open` is the tile the reader is going into or coming out of.
-priv fn board(mut v: ui.View<atlas.app.Msg>, key: str, l: atlas.look.Look, s: atlas.app.State, sc: atlas.scene.Scene, at: atlas.scene.Place, g: atlas.motion.Sight, w: f32, h: f32, open: Option<u64>, main: bool) {
+priv fn board(mut v: ui.View<atlas.app.Msg>, key: str, l: atlas.look.Look, s: atlas.app.State, shown: atlas.nav.Frame, b: atlas.nav.Board, w: f32, h: f32) {
+    let sc = b.scene
+    let at = b.place
+    let g = b.sight
+    let open = b.open
+    let main = b.current
     let nested = open.is_some()
     let much = if g.grow > 1.0 { std.f32.ln(g.grow) } else { 0.0 }
     let show = if nested { Parts { wires: 1.0 - atlas.motion.ramp(much, 0.5, 1.4), tiles: g.alpha, fixed: 1.0 - atlas.motion.ramp(much, 0.9, 1.7) } } else { Parts { wires: g.alpha, tiles: g.alpha, fixed: g.alpha } }
-    let focus: Option<u64> = if main && !nested { s.hover } else { .None }
-    let live = atlas.app.lively(s)
+    let focus: Option<u64> = if main && !nested && !sc.traced { s.hover } else { .None }
+    let live = atlas.app.lively(s) && !sc.traced
     if show.wires > 0.0 {
         v.stack("$key-w", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { opacity: show.wires }) }) { mut v =>
             if at is .Repo { repo } { frame(mut v, l, sc, g, atlas.scene.tint_for(repo), focus.is_some()) }
@@ -120,9 +126,9 @@ priv fn board(mut v: ui.View<atlas.app.Msg>, key: str, l: atlas.look.Look, s: at
     if nested && at is .World {
         // The neighbours open too, so the reader passes over one map and not over closed doors.
         let part = 1.0 - g.alpha
-        for i in 0..s.nav.insides.len() {
-            if open == .Some(i) || part <= 0.0 || s.nav.insides[i].tiles.is_empty() { continue }
-            let inn = s.nav.insides[i]
+        for i in 0..shown.insides.len() {
+            if open == .Some(i) || part <= 0.0 || shown.insides[i].tiles.is_empty() { continue }
+            let inn = shown.insides[i]
             let d = atlas.motion.within(sc, g, i, inn, atlas.motion.fit(inn, w, h), part * 0.8)
             if d.x > w || d.y > h || d.x + inn.w * d.k < 0.0 || d.y + inn.h * d.k < 0.0 { continue }
             v.stack_at("$key-in", i, ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { opacity: d.alpha }) }) { mut v =>
@@ -137,10 +143,10 @@ priv fn board(mut v: ui.View<atlas.app.Msg>, key: str, l: atlas.look.Look, s: at
         v.stack("$key-${part.0}", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { opacity: part.2 }) }) { mut v =>
             for i in 0..sc.tiles.len() {
                 if (sc.tiles[i].role == .Main) != part.1 { continue }
-                let quiet = if focus is .Some(f) { f != i && !joined(sc, f, i) } else { false }
-                let ringed = main && sc.tiles.len() > i && s.nav.came() == .Some(i)
-                if ringed { ring(mut v, l, sc, g, i, if nested { 1.0 } else { atlas.motion.ramp(s.nav.camera(v.now_ns).z, 1.05, 1.4) }) }
-                tile(mut v, l, sc, g, i, w, h, quiet, focus == .Some(i) || (main && s.picked == .Some(i)))
+                let quiet = if focus is .Some(f) { f != i && !joined(sc, f, i) } else { sc.traced && sc.tiles[i].glow == .Off }
+                let ringed = main && sc.tiles.len() > i && shown.came == .Some(i)
+                if ringed { ring(mut v, l, sc, g, i, if nested { 1.0 } else { atlas.motion.ramp(shown.camera.z, 1.05, 1.4) }) }
+                tile(mut v, l, sc, g, i, w, h, quiet, (main && !nested && s.hover == .Some(i)) || (main && s.picked == .Some(i)))
             }
         }
     }
@@ -199,6 +205,12 @@ priv fn bows(sc: atlas.scene.Scene, i: u64, g: atlas.motion.Sight) -> Vec<Bow> {
         let far = std.f32.sqrt(dx * dx + dy * dy)
         if far < 120.0 { return out }
         let (ux, uy) = (dx / far * 56.0, dy / far * 56.0)
+        if sc.traced {
+            // The lit tiles need their names readable, so this one goes over the tiles in between.
+            let over = atlas.motion.clamp(dx.abs() * 0.34, 60.0, 260.0)
+            out.push(Bow { a: pt(g, a.x + ux, a.y + uy), b: pt(g, (a.x + b.x) / 2.0, (a.y + b.y) / 2.0 - over), c: pt(g, b.x - ux, b.y - uy) })
+            return out
+        }
         out.push(Bow { a: pt(g, a.x + ux, a.y + uy), b: pt(g, (a.x + b.x) / 2.0 - dy * 0.12, (a.y + b.y) / 2.0 + dx * 0.12), c: pt(g, b.x - ux, b.y - uy) })
         return out
     }
@@ -276,7 +288,7 @@ priv fn path_of(sc: atlas.scene.Scene, e: atlas.scene.Wire, g: atlas.motion.Sigh
     let right: f32 = if bx > ax { 1.0 } else { -1.0 }
     // The way back between the same two tiles runs a little lower, so both stay visible.
     let twin = false
-    for o in sc.wires { if o.from == e.to && o.to == e.from && o.drawn { twin = true } }
+    for o in sc.wires { if o.from == e.to && o.to == e.from && (if sc.traced { o.glow != .Off } else { o.drawn }) { twin = true } }
     let shift: f32 = if twin { if e.from < e.to { -7.0 * k } else { 7.0 * k } } else { 0.0 }
     let across = if p.col > q.col { p.col - q.col } else { q.col - p.col }
     if p.row == q.row && across == 1 {
@@ -305,7 +317,8 @@ priv fn path_of(sc: atlas.scene.Scene, e: atlas.scene.Wire, g: atlas.motion.Sigh
     Path { a, b: ui.canvas.Pt.new(x, a.y), c: ui.canvas.Pt.new(x, (a.y + z.y) / 2.0), d: ui.canvas.Pt.new(x, z.y), e: z, straight: false }
 }
 
-priv fn lit(e: atlas.scene.Wire, focus: Option<u64>) -> f32 {
+priv fn lit(sc: atlas.scene.Scene, e: atlas.scene.Wire, focus: Option<u64>) -> f32 {
+    if sc.traced { return if e.glow == .Off { 0.0 } else { 1.0 } }
     if focus is .Some(f) { return if e.from == f || e.to == f { 1.0 } else if e.drawn { 0.08 } else { 0.0 } }
     if e.drawn { 0.85 } else { 0.0 }
 }
@@ -320,7 +333,7 @@ priv fn routed(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, sc: atlas.scen
         let used: u64 = 0
         let start = at
         while at < sc.wires.len() && used < 200 {
-            let run = if lit(sc.wires[at], focus) > 0.0 { bows(sc, at, g) } else { [] }
+            let run = if lit(sc, sc.wires[at], focus) > 0.0 { bows(sc, at, g) } else { [] }
             used += run.len() + 4
             all.push(move run)
             at += 1
@@ -329,13 +342,19 @@ priv fn routed(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, sc: atlas.scen
             for i in 0..all.len() {
                 if all[i].is_empty() { continue }
                 let e = sc.wires[start + i]
-                let a = lit(e, focus)
-                let hue = if e.two || e.back { atlas.look.MUTUAL } else { atlas.look.LINK }
-                let line = ui.canvas.StrokeStyle { width: atlas.motion.clamp((if a >= 1.0 { 2.0 } else { 1.6 }) * k, 0.8, 2.6), ink: l.tint(hue, a), caps: ui.CAP_ROUND }
-                for b in all[i] { c.quad_bezier(b.a, b.b, b.c, line) }
+                let a = lit(sc, e, focus)
+                let hue = if sc.traced { sc.tiles[e.from].tint } else if e.two || e.back { atlas.look.MUTUAL } else { atlas.look.LINK }
+                let wide = match e.glow {
+                    .Near => atlas.motion.clamp(3.6 * k, 2.8, 3.6)
+                    .Far => atlas.motion.clamp(2.0 * k, 1.5, 2.6)
+                    .Off => atlas.motion.clamp((if a >= 1.0 { 2.0 } else { 1.6 }) * k, 0.8, 2.6)
+                }
+                let line = ui.canvas.StrokeStyle { width: wide, ink: l.tint(hue, a), caps: ui.CAP_ROUND }
+                let run = if e.glow == .Far { ui.canvas.StrokeStyle { dash_period: 9.0, dash_duty: 0.72, caps: ui.CAP_DASH, ..line } } else { line }
+                for b in all[i] { c.quad_bezier(b.a, b.b, b.c, run) }
                 let z = 6.0 * (if k < 0.6 { 0.6 } else { k })
                 head(mut c, all[i][all[i].len() - 1], false, z, line)
-                if e.two { head(mut c, all[i][0], true, z, line) }
+                if e.two && !sc.traced { head(mut c, all[i][0], true, z, line) }
             }
         })
     }
@@ -351,13 +370,14 @@ priv fn wires(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, sc: atlas.scene
         v.canvas("w$at", ui.Size { w, h }, |mut c, _t| {
             for i in at..end {
                 let e = sc.wires[i]
-                let a = lit(e, focus)
+                let a = lit(sc, e, focus)
                 if a <= 0.0 { continue }
                 let p = path_of(sc, e, g)
                 let ti = sc.tiles[e.from].tint
                 let tj = sc.tiles[e.to].tint
-                let wide: f32 = if a >= 1.0 { 2.0 } else { 1.5 }
-                let one = ui.canvas.StrokeStyle { width: wide, ink: l.mixed(ti, 0.3, a), dash_period: 9.0, dash_duty: 0.72, caps: ui.CAP_DASH }
+                let near = e.glow == .Near
+                let wide: f32 = if near { 3.2 } else if a >= 1.0 { 2.0 } else { 1.5 }
+                let one = ui.canvas.StrokeStyle { width: wide, ink: l.mixed(ti, 0.3, a), dash_period: if near { 0.0 } else { 9.0 }, dash_duty: if near { 1.0 } else { 0.72 }, caps: if near { ui.CAP_ROUND } else { ui.CAP_DASH } }
                 let two = ui.canvas.StrokeStyle { ink: l.mixed(tj, 0.3, a), ..one }
                 let far = ui.canvas.Pt.dist(p.a, p.c)
                 if !(far > 1.0) { continue }
@@ -421,13 +441,13 @@ priv fn solids(mut v: ui.View<atlas.app.Msg>, sc: atlas.scene.Scene, g: atlas.mo
     let k = g.k
     let out: Vec<atlas.labels.Area> = []
     let (big, small) = sizes(g)
-    let room = (sc.step - 10.0) * k - 6.0
     for t in sc.tiles {
+        let (line, face, room) = below(sc, t, k)
         let (x, y) = g.to(t.x, t.y)
         out.push(atlas.labels.Area { x: x - 24.0 * k, y: y - 56.0 * k, w: 48.0 * k, h: 48.0 * k })
         out.push(atlas.labels.Area { x: x - 48.0 * k, y: y - 12.0 * k, w: 96.0 * k, h: 40.0 * k })
         let name = v.measure_text(t.name, ui.Font.aligned(big, ui.FACE_BOLD, .Center))
-        let sub = v.measure_text(t.sub, ui.Font.aligned(small, ui.FACE_REGULAR, .Center))
+        let sub = v.measure_text(line, ui.Font.aligned(small, face, .Center))
         let wide = (if name > sub { name } else { sub }) + 6.0
         if wide > room { wide = room }
         out.push(atlas.labels.Area { x: x - wide / 2.0, y: y + 46.0 * k, w: wide, h: big * 1.3 + small * 1.4 })
@@ -437,7 +457,7 @@ priv fn solids(mut v: ui.View<atlas.app.Msg>, sc: atlas.scene.Scene, g: atlas.mo
 
 priv fn labels(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, sc: atlas.scene.Scene, g: atlas.motion.Sight, focus: Option<u64>) {
     let k = g.k
-    if called(g) <= 0.0 || (k / g.grow < 0.45 && focus.is_none()) { return }
+    if sc.traced || called(g) <= 0.0 || (k / g.grow < 0.45 && focus.is_none()) { return }
     let exact = atlas.motion.clamp(k * 12.0, 10.0 * g.grow, 13.0 * g.grow)
     let size = letters(exact)
     let font = ui.Font.aligned(size, ui.FACE_MONO, .Center)
@@ -447,7 +467,7 @@ priv fn labels(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, sc: atlas.scen
     let words: Vec<atlas.labels.Words> = []
     for i in 0..sc.wires.len() {
         let e = sc.wires[i]
-        let a = lit(e, focus)
+        let a = lit(sc, e, focus)
         if a < 0.5 { continue }
         let straight = false
         let run = if own { points(bows(sc, i, g)) } else {
@@ -476,6 +496,13 @@ priv fn labels(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, sc: atlas.scen
     }
 }
 
+/// The line under a tile's name with its face, and the room for both.
+priv fn below(sc: atlas.scene.Scene, t: atlas.scene.Tile, k: f32) -> (str, u8, f32) {
+    let room = (sc.step - 10.0) * k - 6.0
+    // What lies beside a lit tile is mostly faded, so its words may be wider than its column.
+    if t.glow != .Off { (t.say.clone(), ui.FACE_BOLD, room * 1.6) } else { (t.sub.clone(), ui.FACE_REGULAR, room) }
+}
+
 /// Letter sizes of a tile's name and of the line under it.
 priv fn sizes(g: atlas.motion.Sight) -> (f32, f32) {
     let k = g.k
@@ -498,9 +525,11 @@ priv fn tile(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, sc: atlas.scene.
     let (mx, my) = atlas.motion.spot(t)
     let (x, y) = g.to(mx, my)
     if x < -120.0 * k || x > w + 120.0 * k || y < -110.0 * k || y > h + 80.0 * k { return }
-    let a: f32 = if quiet { 0.28 } else { 1.0 }
+    let a: f32 = if !quiet { 1.0 } else if sc.traced { 0.16 } else { 0.28 }
     let up: f32 = if raised { 3.0 * k } else { 0.0 }
     let n = t.tint
+    // The file the reader changes, or what holds it.
+    let source = t.glow == .Near
     let o = Spot { x, y, k }
     v.canvas("t$i", ui.Size { w, h }, |mut c, _t| {
         for part in 0..24u64 {
@@ -542,18 +571,23 @@ priv fn tile(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, sc: atlas.scene.
         let q = 46.0 * k
         let top = y - 56.0 * k - up
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - q / 2.0 + 2.0 * k, top + 2.0 * k, q, q), fill: l.mixed(n, 0.55, a), radius: 11.0 * k })
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - q / 2.0, top, q, q), fill: if quiet { l.mixed(n, 0.65, 1.0) } else { l.tint(n, 1.0) }, radius: 11.0 * k, border_w: 1.2 * k, border_color: l.mixed(n, 0.35, a) })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - q / 2.0, top, q, q), fill: if quiet { l.mixed(n, if sc.traced { 0.8 } else { 0.65 }, 1.0) } else { l.tint(n, 1.0) }, radius: 11.0 * k, border_w: 1.2 * k, border_color: l.mixed(n, 0.35, a) })
+        if source {
+            let far = 7.0 * k
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - q / 2.0 - far, top - far, q + far * 2.0, q + far * 2.0), fill: ui.Color.clear(), radius: 17.0 * k, border_w: atlas.motion.clamp(3.0 * k, 1.5, 4.0), border_color: l.ink })
+        }
         if named > 0.0 {
             let font = ui.Font.aligned(big, ui.FACE_BOLD, .Center)
-            let room = (sc.step - 10.0) * k - 6.0
+            let glows = t.glow != .Off
+            let (line, face, room) = below(sc, t, k)
             let name = fitted(mut v, t.name, font, room)
-            let nw = v.measure_text(name, font) + 8.0
+            let under = ui.Font.aligned(small, face, .Center)
+            let sub = fitted(mut v, line, under, room)
+            let nw = std.num.max(v.measure_text(name, font), if glows { v.measure_text(sub, under) } else { 0.0 }) + 8.0
             let ny = y + 46.0 * k
-            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - nw / 2.0, ny + 2.0, nw, big * 1.2 + small * 1.2), fill: l.ground.with_alpha((if l.dark { 0.45 } else { 0.8 }) * called(g)), radius: 6.0 })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - nw / 2.0, ny + 2.0, nw, big * 1.2 + small * 1.2), fill: l.ground.with_alpha((if glows { 0.88 } else if l.dark { 0.45 } else { 0.8 }) * called(g)), radius: 6.0 })
             let _ = v.paint_text(name, ui.PaintText { at: ui.Rect.new(x - room / 2.0, ny, room, big * 1.35), color: l.ink.with_alpha(named), font })
-            let under = ui.Font.aligned(small, ui.FACE_REGULAR, .Center)
-            let sub = fitted(mut v, t.sub, under, room)
-            let _ = v.paint_text(sub, ui.PaintText { at: ui.Rect.new(x - room / 2.0, ny + big * 1.3, room, small * 1.4), color: l.soft.with_alpha(named), font: under })
+            let _ = v.paint_text(sub, ui.PaintText { at: ui.Rect.new(x - room / 2.0, ny + big * 1.3, room, small * 1.4), color: (if source { l.ink } else if glows { l.tint(n, 1.0) } else { l.soft }).with_alpha(named), font: under })
         }
         // Padding places the icon and cannot be negative. A tile that crosses the left or top edge gets a smaller box around the same middle, until the icon itself would cross.
         let left = x - q / 2.0
@@ -598,7 +632,7 @@ priv fn tabs(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.Sta
     let on_text = type_of(mut v, 13.0, ui.FACE_SEMIBOLD, l.deep)
     let off_text = type_of(mut v, 13.0, ui.FACE_SEMIBOLD, l.soft)
     let font = ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
-    let here = s.nav.repo()
+    let here = atlas.app.repo_of(s)
     v.row("tabs-layer", ui.Box { w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets { left: 32.0, top: 12.0, right: 0.0, bottom: 0.0 } }) { mut v =>
         v.row("tabs", ui.Box { w: .Hug, h: .Hug, gap: 2.0, pad: ui.Insets.all(4.0), style: shell }) { mut v =>
             let used: f32 = 150.0
@@ -621,7 +655,7 @@ priv fn tabs(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.Sta
         if place is .Inside { box_id, prefix, .. } {
             let dark = type_of(mut v, 13.0, ui.FACE_SEMIBOLD, l.ink)
             v.row("crumb", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets.xy(13.0, 11.0), style: shell }) { mut v =>
-                v.on_click(.Back)
+                v.on_click(.Out)
                 v.icon("i", "arrow.up.left", ui.Size { w: 14.0, h: 14.0 }, ui.IconSpec { pt_size: 11.0, weight: 2u8, tint: .Color { color: l.deep } })
                 let name = atlas.graph.title(box_id)
                 if atlas.scene.repo_at(s.nav.repos, here) is .Some(r) { for b in s.nav.repos[r].boxes { if b.id == box_id { name = b.name.clone() } } }
@@ -631,17 +665,24 @@ priv fn tabs(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.Sta
     }
 }
 
-priv fn corner(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.State, h: f32) {
+priv fn corner(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.State, zoom: f32, w: f32, h: f32) {
     let shell = pill(mut v, l)
     let hint = type_of(mut v, 12.5, ui.FACE_REGULAR, l.soft)
     let mono = type_of(mut v, 11.5, ui.FACE_TABULAR_MONO, l.ink)
     let key = v.style(ui.Style { hover_bg: .Some(l.hover), radius: 8.0 })
     v.row("corner", ui.Box { w: .Fill, h: .Hug, align: .Center, pad: ui.Insets { left: 32.0, top: h - 54.0, right: 32.0, bottom: 0.0 } }) { mut v =>
-        v.text("hint", "Scroll to zoom · Click a tile to open it · Drag to pan", hint)
+        v.text("hint", if s.chosen is .Some(c) && atlas.app.lit(s) {
+            let what = if c.reach.total == 0 { "Nothing found that depends on ${atlas.reach.short(c.path)}" } else { "Showing what depends on ${atlas.reach.short(c.path)}" }
+            let key = if c.reach.total > 0 && s.nav.place() is .Inside { .. } { " · Solid line: directly · Dashed line: through other files" } else { "" }
+            let font = ui.Font.sized(12.5, ui.FACE_REGULAR)
+            let whole = "$what · Esc to clear$key"
+            // The zoom buttons sit on the right when the notes are closed.
+            if v.measure_text(whole, font) < w - 64.0 { whole } else { "$what · Esc to clear" }
+        } else { "Scroll to zoom · Click a tile to open it · Drag to pan" }, hint)
         v.row("gap", ui.Box { w: .Fill }) { mut _v => }
         v.row("zoom", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center, pad: ui.Insets.all(4.0), style: shell }) { mut v =>
             for b in [("minus", 0.74f32), ("plus", 1.35f32), ("viewfinder", 0.0f32)] {
-                if b.0 == "plus" { v.row("pct", ui.Box { w: .Fixed { pt: 48.0 }, h: .Hug, justify: .Center }) { mut v => v.text("t", "${(s.nav.camera(v.now_ns).z * 100.0 + 0.5).to_u64()}%", mono) } }
+                if b.0 == "plus" { v.row("pct", ui.Box { w: .Fixed { pt: 48.0 }, h: .Hug, justify: .Center }) { mut v => v.text("t", "${(zoom * 100.0 + 0.5).to_u64()}%", mono) } }
                 v.row(b.0, ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 30.0 }, align: .Center, justify: .Center, style: key }) { mut v =>
                     v.on_click(if b.1 == 0.0 { atlas.app.Msg.Fit } else { atlas.app.Msg.Zoom { by: b.1 } })
                     v.icon("i", b.0, ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { pt_size: 13.0, weight: 2u8, tint: .Color { color: l.ink } })
@@ -659,6 +700,8 @@ priv fn notes(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.St
     let row = type_of(mut v, 13.0, ui.FACE_REGULAR, l.ink)
     let code = type_of(mut v, 11.5, ui.FACE_MONO, l.ink)
     let side = type_of(mut v, 11.5, ui.FACE_REGULAR, l.soft)
+    let total = type_of(mut v, 32.0, ui.FACE_BOLD, l.ink)
+    let strong = type_of(mut v, 14.0, ui.FACE_SEMIBOLD, l.ink)
     let inner = SIDE - 36.0
     v.row("notes-layer", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: w - SIDE - 32.0, top: 12.0, right: 32.0, bottom: 0.0 } }) { mut v =>
         v.col("notes", ui.Box { w: .Fixed { pt: SIDE }, h: .Fixed { pt: h - 80.0 }, style: shell }) { mut v =>
@@ -669,8 +712,14 @@ priv fn notes(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.St
                     let (style, font) = match n.kind {
                         .Title => (title, ui.Font.sized(18.0, ui.FACE_BOLD)), .Sub => (sub, ui.Font.sized(12.5, ui.FACE_REGULAR)), .Note => (row, ui.Font.sized(13.0, ui.FACE_REGULAR))
                         .Head => (head, ui.Font.sized(11.0, ui.FACE_BOLD)), .Row => (row, ui.Font.sized(13.0, ui.FACE_REGULAR)), .Code => (code, ui.Font.sized(11.5, ui.FACE_MONO))
+                        .Bar => (row, ui.Font.sized(13.0, ui.FACE_REGULAR)), .Total => (total, ui.Font.sized(32.0, ui.FACE_BOLD)), .Switch => (sub, ui.Font.sized(12.5, ui.FACE_REGULAR))
                     }
                     if n.kind == .Note { v.text_box("note$i", n.text, .Fixed { pt: inner }, .Hug, style); continue }
+                    if n.kind == .Switch { switch(mut v, l, s, inner); continue }
+                    if n.kind == .Total {
+                        v.row("total", ui.Box { w: .Fixed { pt: inner }, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { left: 0.0, top: 10.0, right: 0.0, bottom: 0.0 } }) { mut v => v.text("a", n.text, total); v.text("b", n.side, strong) }
+                        continue
+                    }
                     let above: f32 = if n.kind == .Head { 13.0 } else { 0.0 }
                     v.row_at("line", i, ui.Box { w: .Fixed { pt: inner }, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { left: 0.0, top: above, right: 0.0, bottom: 1.0 } }) { mut v =>
                         let share = if n.side.is_empty() { inner } else { inner * 0.62 }
@@ -680,13 +729,43 @@ priv fn notes(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.St
                         if !n.side.is_empty() {
                             v.row("gap", ui.Box { w: .Fill }) { mut _v => }
                             let small = ui.Font.sized(11.5, ui.FACE_REGULAR)
-                            v.text("b", fitted(mut v, n.side, small, inner - taken - 24.0), side)
+                            v.text("b", fitted(mut v, n.side, small, inner - taken - (if atlas.app.lit(s) { 18.0 } else { 24.0 })), side)
+                        }
+                    }
+                    if n.kind == .Bar {
+                        v.row_at("bar", i, ui.Box { w: .Fixed { pt: inner }, h: .Fixed { pt: 9.0 } }) { mut v =>
+                            let full = v.style(ui.Style { bg: .Some(l.line), radius: 2.0 })
+                            let part = v.style(ui.Style { bg: .Some(l.tint(n.tint, 1.0)), radius: 2.0 })
+                            v.row("full", ui.Box { w: .Fill, h: .Fixed { pt: 4.0 }, style: full }) { mut v =>
+                                v.row("part", ui.Box { w: .Fixed { pt: atlas.motion.clamp(inner * n.part, 4.0, inner) }, h: .Fixed { pt: 4.0 }, style: part }) { mut _v => }
+                            }
                         }
                     }
                 }
             }
         }
         v.on_input(|move ev| match ev.kind { .Down { .. } => .Take, .Move => .Take, .Up { .. } => .Take, _ => .Pass })
+    }
+}
+
+/// Chooses between what a file is and what depends on it.
+priv fn switch(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.State, w: f32) {
+    let .Some(c) = s.chosen else { return }
+    let shell = v.style(ui.Style { bg: .Some(l.ground), radius: 10.0 })
+    let on_tab = v.style(ui.Style { bg: .Some(l.mint), radius: 8.0 })
+    let off_tab = v.style(ui.Style { hover_bg: .Some(l.hover), radius: 8.0 })
+    let on_text = type_of(mut v, 13.0, ui.FACE_SEMIBOLD, l.deep)
+    let off_text = type_of(mut v, 13.0, ui.FACE_SEMIBOLD, l.soft)
+    v.row("switch-gap", ui.Box { w: .Fixed { pt: w }, h: .Hug, pad: ui.Insets { left: 0.0, top: 9.0, right: 0.0, bottom: 2.0 } }) { mut v =>
+        v.row("switch", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(3.0), style: shell }) { mut v =>
+            for changes in [false, true] {
+                let on = c.lit == changes
+                v.row(if changes { "changes" } else { "about" }, ui.Box { w: .Fill, h: .Hug, justify: .Center, pad: ui.Insets.xy(8.0, 6.0), style: if on { on_tab } else { off_tab } }) { mut v =>
+                    v.on_click(if changes { atlas.app.Msg.Changes { repo: c.repo.clone(), path: c.path.clone() } } else { atlas.app.Msg.About })
+                    v.text("t", if changes { "If this changes" } else { "About" }, if on { on_text } else { off_text })
+                }
+            }
+        }
     }
 }
 
@@ -714,6 +793,11 @@ priv fn footer(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.S
         let first = "Each box sits left of the boxes it uses."
         let second = "An amber line joins two boxes that call each other. Point at a box to see all its links."
         if s.hover is .Some(i) && i < s.nav.scene().tiles.len() { first = ties(s.nav.scene(), i); second = s.nav.scene().tiles[i].sub.clone() }
+        else if s.chosen is .Some(c) && atlas.app.lit(s) {
+            let n = c.reach.total
+            first = if n == 0 { "No file imports or requests ${atlas.reach.short(c.path)}." } else if n == 1 { "1 file depends on ${atlas.reach.short(c.path)}." } else { "$n files depend on ${atlas.reach.short(c.path)}." }
+            second = if n == 0 { "The map cannot see every link." } else { "A solid line uses it directly. A dashed line goes through other files." }
+        }
         v.text("a", first, strong)
         v.text("b", second, small)
     }

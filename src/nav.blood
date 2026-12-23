@@ -13,16 +13,16 @@ priv const STILL: u64 = 110_000_000
 /// A wheel that keeps rolling out once the map fits does nothing until it has been still this long.
 priv const CALM: u64 = 150_000_000
 
-/// The map, and where the reader is on it. Call `set_now` before anything that moves.
+/// The map, and where the reader is on it. Set `now` before anything that moves.
 pub struct Nav {
     repos: Vec<atlas.graph.Repo> = []
     cross: Vec<atlas.graph.Link> = []
+    /// Nanoseconds.
+    now: u64 = 0
     /// The map of each repository, drawn inside its tile on the way in and out.
-    insides: Vec<atlas.scene.Scene> = []
+    priv insides: Vec<atlas.scene.Scene> = []
     priv place: atlas.scene.Place = .World
     priv scene: atlas.scene.Scene = atlas.scene.Scene {}
-    /// Nanoseconds.
-    priv now: u64 = 0
     /// The camera at rest. While `glide` runs, `camera` tells where it is.
     priv cam: atlas.motion.Camera = atlas.motion.Camera {}
     priv glide: Option<atlas.motion.Glide> = .None
@@ -40,23 +40,37 @@ pub struct Nav {
     priv came: Option<u64> = .None
     /// The wheel zoomed out until the map fitted and is still rolling.
     priv spent: bool = false
+    /// The file whose dependents the screens of its repository light up.
+    priv light: Option<Light> = .None
+    /// The light changed during a change of screen, so tiles added for the old one may be left.
+    priv untidy: bool = false
     /// What happened to the screen since `changes` was last asked, in order.
     priv log: Vec<Change> = []
 }
 
+/// A file to light on the screens of repository `repo`.
+pub struct Light { repo: str, reach: atlas.reach.Reach }
+
+/// A screen as it was when something happened to it: its repository (none on the overview), whether it shows the files of a box, and the file each tile stands for.
+pub struct Screen { repo: str, inside: bool, files: Vec<Option<u64>> }
+
 /// What a reader's own marks on a screen have to follow.
 pub enum Change {
-    /// Another screen opened. `inside` when it shows the files of a box.
-    Opened { inside: bool }
-    /// The change of screen turned around, back to the screen it was leaving.
-    Turned
-    /// The code was read again under the open screen. `same` when it still has as many tiles.
-    Rebuilt { same: bool }
+    /// Another screen opened.
+    Opened { screen: Screen }
+    /// The change of screen turned around. `stale` when the light changed on the way.
+    Turned { screen: Screen, stale: bool }
+    /// A change of screen ended in repository `repo`.
+    Arrived { repo: str }
+    /// The open screen was drawn again for another light.
+    Redrawn { screen: Screen }
+    /// The code was read again under the open screen. `kept` is where the tile to keep is now.
+    Reread { screen: Screen, kept: Option<u64> }
 }
 
-/// What Escape was used for. `Search` and `Pick` are for the caller to close.
+/// What Escape was used for. `Over` and `Under` are for the caller to close.
 @derive(Copy, Eq)
-pub enum Back { Search, Pick, Moved }
+pub enum Back { Over, Under, Moved }
 
 /// One screen to draw. `open` is the tile the reader is going into or coming out of, and `current` is false for the screen being left.
 pub struct Board {
@@ -67,55 +81,53 @@ pub struct Board {
     current: bool
 }
 
-pub fn Nav.new(move repos: Vec<atlas.graph.Repo>) -> Nav { Nav { repos: move repos } }
+/// Everything there is to draw at one time.
+pub struct Frame {
+    /// The screens, the lower one first.
+    boards: Vec<Board>
+    /// Where the open screen is drawn.
+    sight: atlas.motion.Sight
+    /// Where the screen being left is drawn.
+    left: Option<atlas.motion.Sight>
+    camera: atlas.motion.Camera
+    /// The tile to ring, the one the reader came out of.
+    came: Option<u64>
+    /// How far the running change of screen is, from 0 on the outer screen to 1 on the inner one.
+    depth: Option<f32>
+    /// The map of each repository, to draw inside its tile.
+    insides: view Vec<atlas.scene.Scene>
+}
 
-pub fn Nav.set_now(mut n: Nav, now: u64) { n.now = now }
-pub fn Nav.now(n: Nav) -> u64 { n.now }
+pub fn Nav.new() -> Nav { Nav {} }
 
 pub fn Nav.place(n: Nav) -> view atlas.scene.Place from { n } { n.place }
 pub fn Nav.scene(n: Nav) -> view atlas.scene.Scene from { n } { n.scene }
-pub fn Nav.came(n: Nav) -> Option<u64> { n.came }
 pub fn Nav.moves(n: Nav) -> u64 { n.moves }
-pub fn Nav.moving(n: Nav) -> bool { n.glide.is_some() || n.trip.is_some() }
 
-pub fn Nav.repo(n: Nav) -> str {
-    match n.place { .World => "", .Repo { repo } => repo.clone(), .Inside { repo, .. } => repo.clone() }
-}
-
-pub fn Nav.camera(n: Nav, now: u64) -> atlas.motion.Camera { if n.glide is .Some(g) { g.at(now) } else { n.cam } }
-
-/// Where the open screen is drawn, and the one being left when there is one.
-pub fn Nav.sights(n: Nav, now: u64, w: f32, h: f32) -> (atlas.motion.Sight, Option<atlas.motion.Sight>) {
-    let cam = n.camera(now)
+/// What to draw at `now` in a window of this size.
+pub fn Nav.frame(n: Nav, now: u64, w: f32, h: f32) -> Frame from { n } {
+    let camera = if n.glide is .Some(g) { g.at(now) } else { n.cam }
+    let boards: Vec<Board> = []
+    let sight = atlas.motion.sight(n.scene, camera, w, h)
+    let left: Option<atlas.motion.Sight> = .None
+    let depth: Option<f32> = .None
     if n.trip is .Some(t) {
-        let (old, new) = atlas.motion.pair(t, now, n.scene, cam, w, h)
-        return (new, .Some(old))
-    }
-    (atlas.motion.sight(n.scene, cam, w, h), .None)
-}
-
-/// The screens to draw, the lower one first.
-pub fn Nav.boards(n: Nav, now: u64, w: f32, h: f32) -> Vec<Board> from { n } {
-    let (new, before) = n.sights(now, w, h)
-    let out: Vec<Board> = []
-    if n.trip is .Some(t) {
+        let (old, new) = atlas.motion.pair(t, now, n.scene, camera, w, h)
+        sight = new
+        left = .Some(old)
+        depth = .Some(t.depth.at(now))
         let open: Option<u64> = if t.tile is .Some(i) { .Some(i) } else { .None }
-        if before is .Some(old) {
-            // The inner screen lies on top of the outer one, whichever of them is being left.
-            if t.inward || open.is_none() {
-                out.push(Board { scene: t.scene, place: t.place, sight: old, open, current: false })
-                out.push(Board { scene: n.scene, place: n.place, sight: new, open: .None, current: true })
-            } else {
-                out.push(Board { scene: n.scene, place: n.place, sight: new, open, current: true })
-                out.push(Board { scene: t.scene, place: t.place, sight: old, open: .None, current: false })
-            }
+        // The inner screen lies on top of the outer one, whichever of them is being left.
+        if t.inward || open.is_none() {
+            boards.push(Board { scene: t.scene, place: t.place, sight: old, open, current: false })
+            boards.push(Board { scene: n.scene, place: n.place, sight: new, open: .None, current: true })
+        } else {
+            boards.push(Board { scene: n.scene, place: n.place, sight: new, open, current: true })
+            boards.push(Board { scene: t.scene, place: t.place, sight: old, open: .None, current: false })
         }
-    } else { out.push(Board { scene: n.scene, place: n.place, sight: new, open: .None, current: true }) }
-    out
+    } else { boards.push(Board { scene: n.scene, place: n.place, sight, open: .None, current: true }) }
+    Frame { boards: move boards, sight, left, camera, came: n.came.clone(), depth, insides: n.insides }
 }
-
-/// How far the running change of screen is, from 0 on the outer screen to 1 on the inner one. `.None` when none runs.
-pub fn Nav.depth(n: Nav) -> Option<f32> { if n.trip is .Some(t) { .Some(t.depth.at(n.now)) } else { .None } }
 
 /// The tile drawn at a point of the window, when the open screen is drawn as `v`. None during a change of screen.
 pub fn Nav.tile_at(n: Nav, v: atlas.motion.Sight, x: f32, y: f32) -> Option<u64> {
@@ -129,15 +141,13 @@ pub fn Nav.tile_at(n: Nav, v: atlas.motion.Sight, x: f32, y: f32) -> Option<u64>
     .None
 }
 
-/// The tile under a point of a window of this size, right now.
-pub fn Nav.under(n: Nav, x: f32, y: f32, w: f32, h: f32) -> Option<u64> { n.tile_at(n.sights(n.now, w, h).0, x, y) }
-
-/// Milliseconds until every movement has ended.
-pub fn Nav.wait_ms(n: Nav) -> i64 {
+/// Milliseconds until every movement has ended. `.None` when nothing moves.
+pub fn Nav.wait_ms(n: Nav) -> Option<i64> {
+    if n.glide.is_none() && n.trip.is_none() { return .None }
     let end = n.now
     if n.glide is .Some(g) { end = std.num.max(end, g.clock.end()) }
     if n.trip is .Some(t) { end = std.num.max(end, if n.rolling { n.wheel_at + STILL } else { t.depth.end(n.now) }) }
-    ((end - n.now) / 1_000_000).to_i64() + 1
+    .Some(((end - n.now) / 1_000_000).to_i64() + 1)
 }
 
 /// Hands over what happened to the screen, and forgets it.
@@ -152,15 +162,31 @@ pub fn Nav.load(mut n: Nav, move repos: Vec<atlas.graph.Repo>) {
     n.cross = move cross
 }
 
-/// Takes the code as read again and keeps the reader where they are.
-pub fn Nav.reload(mut n: Nav, move repos: Vec<atlas.graph.Repo>) {
-    n.load(move repos)
+/// Takes the screen again after the code was read, with the light counted anew. It keeps the reader where they are, and finds tile `keep` again.
+pub fn Nav.reread(mut n: Nav, move light: Option<Light>, keep: Option<u64>) {
+    n.light = move light
     let scene = atlas.scene.build(n.repos, n.cross, n.place)
-    if scene.tiles.is_empty() && !(n.place is .World) { n.show(.World, .None); return }
-    let same = scene.tiles.len() == n.scene.tiles.len()
+    let out: Option<atlas.scene.Place> = atlas.scene.way_out(n.repos, n.place)
+    if out.is_none() && scene.tiles.is_empty() && !(n.place is .World) { out = .Some(.World) }
+    if out is .Some(to) {
+        n.show(to.clone(), .None)
+        // The screen being left shows code that is gone, so there is no way back to it.
+        n.arrive()
+        return
+    }
+    let before = n.scene.tiles.len()
+    let id = if keep is .Some(i) && i < before { n.scene.tiles[i].id.clone() } else { "" }
     n.scene = move scene
-    n.log.push(.Rebuilt { same })
-    if !same { n.move_to(atlas.motion.rest(n.scene), 450, .Soft) }
+    let kept: Option<u64> = if id.is_empty() { .None } else { atlas.scene.index_of(n.scene, id) }
+    n.trace()
+    n.log.push(.Reread { screen: n.screen(), kept })
+    if before != n.scene.tiles.len() { n.move_to(atlas.motion.rest(n.scene), 450, .Soft) }
+}
+
+/// Changes which file the screens light. During a change of screen the tiles keep their places in the list until it ends.
+pub fn Nav.light(mut n: Nav, move light: Option<Light>) {
+    n.light = move light
+    n.redraw()
 }
 
 /// Opens a screen. It grows out of its tile (`via`, or the one that holds it), shrinks back into it, or fades in when neither screen holds the other.
@@ -173,6 +199,7 @@ pub fn Nav.show(mut n: Nav, move place: atlas.scene.Place, via: Option<u64>) {
     n.scene = move next
     let left = move n.place
     n.place = move place
+    n.trace()
     let start: f32 = if out.is_some() { 1.0 } else { 0.0 }
     let near = false
     n.cam = atlas.motion.rest(n.scene)
@@ -191,7 +218,7 @@ pub fn Nav.show(mut n: Nav, move place: atlas.scene.Place, via: Option<u64>) {
     n.wheeled = false
     n.again = false
     n.moves += 1
-    n.log.push(.Opened { inside: n.place is .Inside { .. } })
+    n.log.push(.Opened { screen: n.screen() })
 }
 
 /// Opens what tile `i` holds. False when it holds nothing.
@@ -202,13 +229,13 @@ pub fn Nav.enter(mut n: Nav, i: u64) -> bool {
     true
 }
 
-/// Escape. It takes back a running change of screen first, and goes up a level when the caller has nothing open either.
-pub fn Nav.back(mut n: Nav, searching: bool, picked: bool) -> Back {
+/// Escape. It closes what the caller has `over` the map first, then takes back a running change of screen, then closes what the caller has open `under` it, and then goes up a level.
+pub fn Nav.back(mut n: Nav, over: bool, under: bool) -> Back {
     n.wheeled = false
     let leaving = false
     let entering = false
     if n.trip is .Some(t) { if t.tile.is_some() { leaving = !t.inward; entering = t.inward } }
-    if searching { return .Search }
+    if over { return .Over }
     if entering {
         n.turn_back()
         n.rolling = false
@@ -217,7 +244,7 @@ pub fn Nav.back(mut n: Nav, searching: bool, picked: bool) -> Back {
         n.rolling = false
         n.drive(0.0, 9.0, n.now)
         n.again = !(n.place is .World)
-    } else if picked { return .Pick } else { n.up() }
+    } else if under { return .Under } else { n.up() }
     .Moved
 }
 
@@ -267,6 +294,42 @@ pub fn Nav.land(mut n: Nav) {
     if over { n.arrive() }
 }
 
+priv fn Nav.camera(n: Nav, now: u64) -> atlas.motion.Camera { if n.glide is .Some(g) { g.at(now) } else { n.cam } }
+
+priv fn Nav.repo(n: Nav) -> str {
+    match n.place { .World => "", .Repo { repo } => repo.clone(), .Inside { repo, .. } => repo.clone() }
+}
+
+priv fn Nav.screen(n: Nav) -> Screen {
+    let files: Vec<Option<u64>> = []
+    for t in n.scene.tiles { files.push(if t.file is .Some(f) { .Some(f) } else { .None }) }
+    Screen { repo: n.repo(), inside: n.place is .Inside { .. }, files: move files }
+}
+
+/// Lights the open screen, when it belongs to the repository of the light.
+priv fn Nav.trace(mut n: Nav) {
+    let .Some(l) = n.light else { return }
+    if l.repo != n.repo() { return }
+    if atlas.scene.repo_at(n.repos, l.repo) is .Some(r) { atlas.reach.light(mut n.scene, n.repos[r], n.place, l.reach) }
+}
+
+/// Draws the open screen again after the light changed.
+priv fn Nav.redraw(mut n: Nav) {
+    let (w, h) = (n.scene.w, n.scene.h)
+    let trip = move n.trip
+    n.trip = .None
+    n.untidy = trip.is_some()
+    if move trip is .Some(t) {
+        atlas.reach.dim(mut t.scene)
+        atlas.reach.dim(mut n.scene)
+        n.trip = .Some(move t)
+    } else { n.scene = atlas.scene.build(n.repos, n.cross, n.place) }
+    n.trace()
+    n.log.push(.Redrawn { screen: n.screen() })
+    if n.scene.w == w && n.scene.h == h { return }
+    if n.trip.is_some() { n.cam = atlas.motion.rest(n.scene) } else { n.move_to(atlas.motion.rest(n.scene), 380, .Soft) }
+}
+
 priv fn Nav.move_to(mut n: Nav, to: atlas.motion.Camera, ms: u64, ease: atlas.motion.Ease) {
     n.glide = .Some(atlas.motion.Glide { from: n.camera(n.now), to, clock: atlas.motion.Clock { start: n.now, ms, ease } })
     n.moves += 1
@@ -306,18 +369,19 @@ priv fn Nav.turn_back(mut n: Nav) {
     let place = move n.place
     let next = t.cam
     let tile = t.tile
-    let held = t.held
+    let stay = t.held
     let inward = !t.inward
     let depth = t.depth
     n.scene = move t.scene
     n.place = move t.place
-    n.trip = .Some(atlas.motion.Trip { scene: move scene, place: move place, cam, tile, inward, held, depth, origin: depth.at(n.now) })
+    n.trip = .Some(atlas.motion.Trip { scene: move scene, place: move place, cam, tile, inward, held: stay, depth, origin: depth.at(n.now) })
     n.cam = next
     n.came = .None
     n.glide = .None
     n.again = false
     n.moves += 1
-    n.log.push(.Turned)
+    n.trace()
+    n.log.push(.Turned { screen: n.screen(), stale: n.untidy })
 }
 
 /// Pulls the running change of screen towards `goal`.
@@ -334,6 +398,10 @@ priv fn Nav.drive(mut n: Nav, goal: f32, pull: f32, at: u64) {
 priv fn Nav.arrive(mut n: Nav) {
     n.trip = .None
     n.rolling = false
+    // Arriving in another repository lets go of the light.
+    if n.light is .Some(l) && l.repo != n.repo() { n.light = .None }
+    n.log.push(.Arrived { repo: n.repo() })
+    if n.untidy { n.redraw() }
     if n.again { n.again = false; n.up() }
 }
 
@@ -343,6 +411,7 @@ priv fn Nav.target(n: Nav, i: u64) -> Option<atlas.scene.Place> {
     if t.id.starts_with("@") || t.file.is_some() { return .None }
     let cut = t.id.find(":") ?? t.id.len()
     if cut < t.id.len() { return .Some(.Inside { repo: t.id[0..cut].clone(), box_id: t.id[cut + 1..t.id.len()].clone(), prefix: "" }) }
+    if t.role == .Neighbour && atlas.scene.is_other_repo(n.repos, n.repo(), t.id) { return .Some(.Repo { repo: t.id.clone() }) }
     match n.place {
         .World => .Some(.Repo { repo: t.id.clone() })
         .Repo { repo } => .Some(.Inside { repo: repo.clone(), box_id: t.id.clone(), prefix: "" })
@@ -354,7 +423,7 @@ priv fn Nav.target(n: Nav, i: u64) -> Option<atlas.scene.Place> {
 }
 
 /// One step out: to the whole map when the reader is close to a part of it, otherwise to the level above.
-priv fn Nav.up(mut n: Nav) {
+pub fn Nav.up(mut n: Nav) {
     let place: atlas.scene.Place = match n.place {
         .World => { n.came = .None; n.move_to(atlas.motion.rest(n.scene), 650, .Soft); return }
         .Repo { .. } => .World

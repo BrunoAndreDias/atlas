@@ -25,14 +25,6 @@ test "imports, aliases, packages and services become links between boxes" {
         assert show(r.links) == "app>kit ui|app>server /api/list|app>store save|app>track Track|store>@SQLite "
     }
 }
-test "python imports resolve from the package and from the root" {
-    let ix: Map<str, u64> = Map.new()
-    ix.insert("app/store/__init__.py", 0)
-    ix.insert("app/util.py", 1)
-    assert resolve("app/api/main.py", "..store", ix, [], []) == .Some(0)
-    assert resolve("app/api/main.py", "app.util", ix, [], []) == .Some(1)
-    assert resolve("app/api/main.py", "os", ix, [], []) == .None
-}
 test "a request to another repository links the two boxes" {
     provide { std.tasks.PoolTasks } {
         let none = atlas.notes.Notes {}
@@ -62,16 +54,8 @@ test "stories saved by an older version are left out" {
 test "a tsconfig with comments and trailing commas still parses" {
     assert atlas.scan.plain_json(std.bytes.of_str("{ // hi\n\"a//b\": [1,] /* x */ }")) == "{ \n\"a//b\": [1]  }"
 }
-test "request paths match served paths with parameters" {
-    assert path_match("/api/item/*", "/api/item/:id")
-    assert path_match("/api/item/4/x", "/api/item/*")
-    assert !path_match("/api/items", "/api/item/*")
-    assert !path_match("/api", "/api/item")
-}
 test "a wildcard route or a public site never links two repositories" {
     provide { std.tasks.PoolTasks } {
-        assert !path_match("/in/someone", "/*")
-        assert !path_match("/*/x", "/api/x")
         let none = atlas.notes.Notes {}
         let a = build("web", "/w", atlas.scan.Tree { sources: [src("src/page/a.ts", "fetch('https://example.org/api/list')\nconst x = <a href=\"https://linkedin.com/in/me\"/>")] }, none)
         let b = build("feed", "/f", atlas.scan.Tree { sources: [src("server/s.ts", "if (path === '/api/list') {}")] }, none)
@@ -92,5 +76,92 @@ test "a front end behind a proxy links to the one repository that answers" {
         let api = build("api", "/api", atlas.scan.Tree { sources: [atlas.scan.Source { path: "routes/o.py", bytes: std.bytes.of_str("@router.get('/api/orders/{id}')\ndef order(id): return 1\n@router.get('/settings')\ndef s(): return 1") }] }, atlas.notes.Notes {})
         let links = across([web, api])
         assert links.len() == 1 && links[0].uses.len() == 1 && links[0].uses[0] == "/api/orders/"
+    }
+}
+test "a hidden box takes no part in links between repositories" {
+    provide { std.tasks.PoolTasks } {
+        let hide = atlas.notes.Notes {}
+        let _ = atlas.notes.apply(mut hide, "hide legacy\nlink page > feed:old | by hand")
+        let web = build("web", "/w", atlas.scan.Tree { sources: [
+            src("legacy/l.ts", "import '@acme/feed'\nfetch('/api/snapshot/now')"),
+            src("page/p.ts", "fetch('/api/old/thing')"),
+        ] }, hide)
+        let gone = atlas.notes.Notes {}
+        let _ = atlas.notes.apply(mut gone, "hide old")
+        let feed = build("feed", "/f", atlas.scan.Tree {
+            sources: [src("server/s.ts", "if (p === '/api/snapshot/now') {}"), src("old/o.ts", "if (p === '/api/old/thing') {}")]
+            packages: [atlas.scan.Alias { from: "@acme/feed", to: "" }]
+        }, gone)
+        assert show(across([web, feed])) == ""
+    }
+}
+test "a label stays on a link between repositories that the code already shows" {
+    provide { std.tasks.PoolTasks } {
+        let n = atlas.notes.Notes {}
+        let _ = atlas.notes.apply(mut n, "link page > feed:server | reads snapshot")
+        let web = build("web", "/w", atlas.scan.Tree { sources: [src("src/page/a.ts", "fetch('/api/snapshot')")] }, n)
+        let feed = build("feed", "/f", atlas.scan.Tree { sources: [src("server/s.ts", "if (p === '/api/snapshot') {}")] }, atlas.notes.Notes {})
+        let links = across([web, feed])
+        assert links.len() == 1 && links[0].kind == .Request && links[0].label == "reads snapshot"
+    }
+}
+test "a subpath of another repository's package links the two" {
+    provide { std.tasks.PoolTasks } {
+        let none = atlas.notes.Notes {}
+        let web = build("web", "/w", atlas.scan.Tree { sources: [src("src/page/a.ts", "import { Button } from '@acme/ui/button'\nimport x from '@acme/ui-kit'")] }, none)
+        let ui = build("ui", "/u", atlas.scan.Tree { packages: [atlas.scan.Alias { from: "@acme/ui", to: "" }] }, none)
+        let links = across([web, ui])
+        assert show(links) == "web:page>ui Button" && links[0].count == 1
+    }
+}
+test "python submodules named by a from-import get their own wires" {
+    provide { std.tasks.PoolTasks } {
+        let r = build("a", "/a", atlas.scan.Tree { sources: [src("app/main.py", "from . import util, store"), src("app/store.py", ""), src("app/util.py", "")] }, atlas.notes.Notes {})
+        assert r.wires.len() == 2 && r.wires[0].uses.len() == 1 && r.wires[1].uses.len() == 1
+    }
+}
+test "a hidden box answers no request, so the one that is shown does" {
+    provide { std.tasks.PoolTasks } {
+        let n = atlas.notes.Notes {}
+        let _ = atlas.notes.apply(mut n, "hide legacy")
+        let r = build("a", "/a", atlas.scan.Tree { sources: [
+            src("api/a.ts", "app.get('/api/item/:id', f)"), src("legacy/l.ts", "app.get('/api/item/new', f)"), src("web/w.ts", "fetch('/api/item/new')"),
+        ] }, n)
+        assert show(r.links) == "web>api /api/item/new" && r.wires.len() == 1
+        let web = build("web", "/w", atlas.scan.Tree { sources: [src("page/p.ts", "fetch('/api/item/new')")] }, atlas.notes.Notes {})
+        let feed = build("feed", "/f", atlas.scan.Tree { sources: [src("server/s.ts", "if (p === '/api/item/new') {}")] }, atlas.notes.Notes {})
+        let hide = atlas.notes.Notes {}
+        let _ = atlas.notes.apply(mut hide, "hide old")
+        let copy = build("copy", "/c", atlas.scan.Tree { sources: [src("old/o.ts", "if (p === '/api/item/new') {}")] }, hide)
+        assert show(across([web, feed, copy])) == "web:page>feed:server /api/item/new"
+    }
+}
+test "an import of a local file is not an import of another repository's package" {
+    provide { std.tasks.PoolTasks } {
+        let none = atlas.notes.Notes {}
+        let web = build("web", "/w", atlas.scan.Tree {
+            sources: [src("src/page/a.ts", "import x from 'shared/date'"), src("src/shared/date.ts", "")]
+            aliases: [atlas.scan.Alias { from: "shared/*", to: "src/shared/*" }]
+        }, none)
+        let other = build("shared", "/s", atlas.scan.Tree { packages: [atlas.scan.Alias { from: "shared", to: "" }] }, none)
+        assert across([web, other]).is_empty()
+    }
+}
+test "a host known only in part is not answered by a local route" {
+    provide { std.tasks.PoolTasks } {
+        let r = build("a", "/a", atlas.scan.Tree { sources: [
+            src("web/w.ts", "fetch(`https://api.$${DOMAIN}/api/users`)\nfetch(`http://192.168.1.$${n}:3000/api/users`)"),
+            src("api/a.ts", "app.get('/api/users', f)"),
+        ] }, atlas.notes.Notes {})
+        assert show(r.links) == "web>@api /api/users|web>api /api/users"
+    }
+}
+test "a path only a hidden box serves at home is not asked of another repository" {
+    provide { std.tasks.PoolTasks } {
+        let n = atlas.notes.Notes {}
+        let _ = atlas.notes.apply(mut n, "hide api")
+        let web = build("web", "/w", atlas.scan.Tree { sources: [src("api/a.ts", "app.get('/api/users', f)"), src("page/p.ts", "fetch('/api/users')")] }, n)
+        let other = build("other", "/o", atlas.scan.Tree { sources: [src("server/s.ts", "if (p === '/api/users') {}")] }, atlas.notes.Notes {})
+        assert across([web, other]).is_empty()
     }
 }
