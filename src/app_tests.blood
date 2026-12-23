@@ -429,3 +429,256 @@ test "the tile of another repository opens that repository" {
         assert seen == 1
     }
 }
+/// A repository on disk with `cart` open: `app` uses `cart`, and in it `cart.ts` uses `low.ts`.
+priv fn changing() -> State needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    for d in ["/h", "/r/shop/app", "/r/shop/cart", "/r/till/a"] { std.sys.Fs.make_dir_all(d)? }
+    std.sys.write_text("/h/repos", "/r/shop\n/r/till\n")?
+    std.sys.write_text("/r/shop/app/main.ts", "import { pay } from '../cart/cart'")?
+    std.sys.write_text("/r/shop/cart/cart.ts", "import { low } from './low'\nexport const pay = 1")?
+    std.sys.write_text("/r/shop/cart/low.ts", "export const low = 1")?
+    std.sys.write_text("/r/till/a/a.ts", "")?
+    let s = State { home: "/h" }
+    load(mut s)
+    show(mut s, .Inside { repo: "shop", box_id: "cart", prefix: "" }, .None)
+    settle(mut s)
+    s
+}
+priv fn click(mut s: State, id: str) needs { std.sys.Fs, std.tasks.Tasks } {
+    let (x, y) = middle(s, id)
+    tell(mut s, .Down { x, y })
+    tell(mut s, .Up { x, y, w: 1200.0, h: 700.0 })
+}
+priv fn leave(mut s: State) needs { std.sys.Fs, std.tasks.Tasks } {
+    wheel(mut s, 600.0, 350.0, 60.0, 8)
+    settle(mut s)
+}
+priv fn chosen(s: State) -> str { if s.chosen is .Some(c) { c.path.clone() } else { "" } }
+
+test "a chosen file stays lit out to the repository, and Escape clears it before it goes back" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let s = changing()?
+        click(mut s, "cart/low.ts")
+        assert chosen(s) == "cart/low.ts" && !lit(s) && !s.scene.traced
+        tell(mut s, .Changes { repo: "shop", path: "cart/low.ts" })
+        assert lit(s) && s.scene.traced
+        leave(mut s)
+        assert s.place is .Repo { .. } && lit(s) && s.scene.traced && s.notes_open
+        tell(mut s, .Back)
+        settle(mut s)
+        assert s.place is .Repo { .. } && chosen(s) == "" && !s.scene.traced && !s.notes_open
+        tell(mut s, .Back)
+        settle(mut s)
+        assert s.place is .World
+    }
+}
+test "another file keeps the switch where it is, and the other side takes the light away" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let s = changing()?
+        tell(mut s, .Changes { repo: "shop", path: "cart/low.ts" })
+        click(mut s, "cart/cart.ts")
+        assert chosen(s) == "cart/cart.ts" && lit(s)
+        tell(mut s, .About)
+        assert chosen(s) == "cart/cart.ts" && !lit(s) && !s.scene.traced
+        tell(mut s, .Back)
+        assert s.place is .Inside { .. } && chosen(s) == "" && s.picked.is_none()
+    }
+}
+test "leaving the repository lets go of the file" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let s = changing()?
+        tell(mut s, .Changes { repo: "shop", path: "cart/low.ts" })
+        leave(mut s)
+        assert s.place is .Repo { .. } && lit(s)
+        leave(mut s)
+        assert s.place is .World && chosen(s) == ""
+        tell(mut s, .Open { repo: "till", box_id: "" })
+        settle(mut s)
+        assert !s.scene.traced
+    }
+}
+test "turning back on the way out of the repository keeps the file lit" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let s = changing()?
+        tell(mut s, .Changes { repo: "shop", path: "cart/low.ts" })
+        leave(mut s)
+        s.now += 16_000_000
+        tell(mut s, .Wheel { x: 600.0, y: 350.0, dx: 0.0, dy: 10.0, zoom: false, w: 1200.0, h: 700.0 })
+        assert s.place is .World
+        settle(mut s)
+        assert s.place is .Repo { .. } && lit(s) && s.scene.traced
+    }
+}
+test "a choice made on the way out is right on the screen the reader turns back to" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let s = changing()?
+        tell(mut s, .Changes { repo: "shop", path: "cart/low.ts" })
+        s.now += 400_000_000
+        tell(mut s, .Wheel { x: 600.0, y: 350.0, dx: 0.0, dy: 10.0, zoom: false, w: 1200.0, h: 700.0 })
+        assert s.place is .Repo { .. } && s.picked.is_none()
+        tell(mut s, .Changes { repo: "shop", path: "app/main.ts" })
+        settle(mut s)
+        assert s.place is .Inside { .. } && chosen(s) == "app/main.ts" && s.picked.is_none()
+        for t in s.scene.tiles { assert (t.glow == .Near) == (t.id == "app") }
+    }
+}
+test "reading the code again finds the file at its new index, and lets go of it when it is gone" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let s = changing()?
+        tell(mut s, .Changes { repo: "shop", path: "cart/low.ts" })
+        settle(mut s)
+        std.sys.write_text("/r/shop/app/again.ts", "import { low } from '../cart/low'")?
+        std.sys.write_text("/r/shop/cart/a.ts", "")?
+        tell(mut s, .Rescan)
+        settle(mut s)
+        let .Some(c) = s.chosen else { assert false; return }
+        assert s.repos[0].files[c.reach.file].path == "cart/low.ts" && c.reach.total == 3 && c.reach.direct == 2
+        let .Some(i) = s.picked else { assert false; return }
+        assert s.scene.tiles[i].id == "cart/low.ts" && s.scene.tiles[i].glow == .Near
+        std.sys.Fs.remove_tree("/r/shop/cart/low.ts")?
+        tell(mut s, .Rescan)
+        settle(mut s)
+        assert chosen(s) == "" && s.picked.is_none() && !s.scene.traced && s.place is .Inside { .. }
+    }
+}
+/// `changing` with a third box: `ui` uses `app`, so in `cart` it only has a tile while `low.ts` is lit.
+priv fn chained() -> State needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    let s = changing()?
+    std.sys.Fs.make_dir_all("/r/shop/ui")?
+    std.sys.write_text("/r/shop/ui/u.ts", "import { m } from '../app/main'")?
+    tell(mut s, .Rescan)
+    settle(mut s)
+    assert atlas.scene.index_of(s.scene, "ui").is_none()
+    tell(mut s, .Changes { repo: "shop", path: "cart/low.ts" })
+    settle(mut s)
+    assert atlas.scene.index_of(s.scene, "ui").is_some()
+    s
+}
+/// Goes into `ui` and turns back with the wheel before it opens.
+priv fn touched() -> State needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    let s = chained()?
+    click(mut s, "ui")
+    s.now += 100_000_000
+    wheel(mut s, 600.0, 350.0, 10.0, 1)
+    assert s.place is .Inside { box_id, .. } && box_id == "cart" && s.trip.is_some()
+    s
+}
+
+test "clearing the light on the way back from an added tile keeps that tile until the map is still" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        for about in [false, true] {
+            let s = touched()?
+            tell(mut s, if about { .About } else { .Back })
+            assert !lit(s) && !s.scene.traced
+            let _ = sights(s, s.now, 1200.0, 700.0)
+            settle(mut s)
+            assert s.place is .Inside { .. } && atlas.scene.index_of(s.scene, "ui").is_none()
+        }
+    }
+}
+test "an added tile the reader went into is gone after Escape clears the light and turns back" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let s = chained()?
+        click(mut s, "ui")
+        s.now += 100_000_000
+        tell(mut s, .Back)
+        assert !lit(s)
+        s.now += 50_000_000
+        tell(mut s, .Back)
+        settle(mut s)
+        assert s.place is .Inside { box_id, .. } && box_id == "cart"
+        assert atlas.scene.index_of(s.scene, "ui").is_none() && s.scene.wires.len() == atlas.scene.build(s.repos, s.cross, s.place).wires.len()
+    }
+}
+test "another repository never shows the file of the one before" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let s = chained()?
+        leave(mut s)
+        assert s.place is .Repo { .. } && lit(s)
+        tell(mut s, .Open { repo: "till", box_id: "" })
+        assert s.trip.is_some() && !lit(s) && !s.notes_open && atlas.panel.build(s)[0].text == "till"
+        // The switch was on screen a moment ago.
+        std.sys.Fs.make_dir_all("/r/till/cart")?
+        std.sys.write_text("/r/till/cart/low.ts", "")?
+        load(mut s)
+        tell(mut s, .About)
+        tell(mut s, .Changes { repo: "shop", path: "cart/low.ts" })
+        assert !chose(s) && !s.scene.traced
+        settle(mut s)
+        assert s.place is .Repo { repo } && repo == "till" && chosen(s) == "" && !s.notes_open
+    }
+}
+test "turning back from another repository lights the file again" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let s = chained()?
+        std.sys.write_text("/h/shop.map", "link cart > till:a | asks")?
+        tell(mut s, .Rescan)
+        leave(mut s)
+        assert s.place is .Repo { .. } && lit(s)
+        click(mut s, "till:a")
+        assert repo_of(s) == "till" && !lit(s)
+        s.now += 100_000_000
+        tell(mut s, .Back)
+        assert repo_of(s) == "shop" && lit(s) && s.scene.traced
+        settle(mut s)
+        assert lit(s) && s.scene.traced && s.notes_open
+    }
+}
+test "a box that is gone after reading the code again cannot be turned back to" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let s = chained()?
+        std.sys.write_text("/h/shop.map", "box all | All | | | app cart ui")?
+        tell(mut s, .Rescan)
+        assert s.place is .World && s.trip.is_none() && chosen(s) == ""
+    }
+}
+test "hiding the box of the lit file, from inside it, leaves for the repository with no way back" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let s = changing()?
+        tell(mut s, .Changes { repo: "shop", path: "cart/low.ts" })
+        settle(mut s)
+        std.sys.write_text("/r/shop/app/again.ts", "")?
+        std.sys.write_text("/h/shop.map", "hide cart")?
+        tell(mut s, .Rescan)
+        assert s.place is .Repo { .. } && s.trip.is_none() && chosen(s) == "" && !s.scene.traced && !s.notes_open
+    }
+}
+test "a lit file that stays keeps its numbers when the box the reader is in is hidden" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let s = chained()?
+        click(mut s, "app")
+        settle(mut s)
+        assert s.place is .Inside { box_id, .. } && box_id == "app" && lit(s)
+        std.sys.write_text("/r/shop/app/again.ts", "import { low } from '../cart/low'")?
+        std.sys.write_text("/h/shop.map", "hide app")?
+        tell(mut s, .Rescan)
+        settle(mut s)
+        let .Some(c) = s.chosen else { assert false; return }
+        assert s.place is .Repo { .. } && lit(s) && s.repos[0].files[c.reach.file].path == "cart/low.ts"
+        assert c.reach.steps.len() == s.repos[0].files.len() && s.notes_open
+    }
+}
+test "hiding the lit file's box from the repository screen lets go of the file" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let s = changing()?
+        tell(mut s, .Changes { repo: "shop", path: "cart/low.ts" })
+        leave(mut s)
+        std.sys.write_text("/h/shop.map", "hide cart")?
+        tell(mut s, .Rescan)
+        settle(mut s)
+        assert s.place is .Repo { .. } && chosen(s) == "" && !s.scene.traced && !s.notes_open
+        tell(mut s, .Changes { repo: "shop", path: "cart/low.ts" })
+        assert chosen(s) == ""
+    }
+}
+test "opening another repository's tile while a file is lit lets go of it" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let s = changing()?
+        std.sys.write_text("/h/shop.map", "link cart > till | asks")?
+        tell(mut s, .Rescan)
+        tell(mut s, .Changes { repo: "shop", path: "cart/low.ts" })
+        leave(mut s)
+        click(mut s, "till")
+        settle(mut s)
+        assert s.place is .Repo { repo } && repo == "till" && chosen(s) == "" && !s.scene.traced
+    }
+}

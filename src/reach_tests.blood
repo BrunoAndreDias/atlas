@@ -1,0 +1,139 @@
+namespace atlas.reach
+
+priv fn src(path: str, text: str) -> atlas.scan.Source { atlas.scan.Source { path: path.clone(), bytes: std.bytes.of_str(text) } }
+
+/// `app` uses `ui`, `ui` uses `cart`, and `log` uses nothing. In `cart`, `low` and `cart` use each other.
+priv fn shop(notes: str) -> atlas.graph.Repo needs { std.tasks.Tasks } {
+    let n = atlas.notes.Notes {}
+    let _ = atlas.notes.apply(mut n, notes)
+    atlas.graph.build("shop", "/shop", atlas.scan.Tree { sources: [
+        src("app/main.ts", "import { page } from '../ui/page'\nimport { log } from '../log/log'"),
+        src("ui/page.ts", "import { pay } from '../cart/cart'\nimport { log } from '../log/log'\nexport const page = 1"),
+        src("ui/other.ts", "export const other = 1"),
+        src("cart/cart.ts", "import { low } from './low'\nexport const pay = 1"),
+        src("cart/low.ts", "import { pay } from './cart'\nexport const low = 1"),
+        src("cart/free.ts", "import { log } from '../log/log'"),
+        src("log/log.ts", "export const log = 1"),
+    ] }, n)
+}
+priv fn at(r: atlas.graph.Repo, path: str) -> u64 {
+    for f in 0..r.files.len() { if r.files[f].path == path { return f } }
+    99
+}
+priv fn tiles(s: atlas.scene.Scene) -> str {
+    let out: Vec<str> = []
+    for t in s.tiles { if t.glow != .Off { out.push("${t.name}: ${t.say}") } }
+    out.sort()
+    std.text.join(out, " | ")
+}
+priv fn lines(s: atlas.scene.Scene) -> str {
+    let out: Vec<str> = []
+    for w in s.wires { if w.glow != .Off { out.push("${s.tiles[w.from].name}${if w.glow == .Near { "=" } else { "-" }}${s.tiles[w.to].name}") } }
+    out.sort()
+    std.text.join(out, " ")
+}
+
+test "a chain of files is followed to its end, and a loop does not count the file itself" {
+    provide { std.tasks.PoolTasks } {
+        let r = shop("")
+        let x = walk(r, at(r, "cart/low.ts"))
+        assert x.total == 3 && x.direct == 1
+        assert x.steps[at(r, "cart/cart.ts")] == 1 && x.steps[at(r, "ui/page.ts")] == 2 && x.steps[at(r, "app/main.ts")] == 3
+        assert !x.holds(at(r, "cart/low.ts")) && !x.holds(at(r, "log/log.ts"))
+    }
+}
+test "a file that uses it directly and through another file is direct, and counts once" {
+    provide { std.tasks.PoolTasks } {
+        let r = shop("")
+        let x = walk(r, at(r, "log/log.ts"))
+        assert x.total == 3 && x.direct == 3 && x.steps[at(r, "app/main.ts")] == 1
+    }
+}
+test "each box counts its own files" {
+    provide { std.tasks.PoolTasks } {
+        let r = shop("")
+        let x = walk(r, at(r, "cart/low.ts"))
+        for i in 0..r.boxes.len() { assert x.boxes[i] == (if r.boxes[i].id == "log" { 0 } else { 1 }) }
+    }
+}
+test "a request counts as much as an import" {
+    provide { std.tasks.PoolTasks } {
+        let r = atlas.graph.build("a", "/a", atlas.scan.Tree { sources: [src("web/a.ts", "fetch('/api/list')"), src("server/s.ts", "if (p === '/api/list') {}")] }, atlas.notes.Notes {})
+        assert walk(r, 1).direct == 1
+    }
+}
+test "inside a box a neighbour of a neighbour gets a tile and a line, and the others keep their places" {
+    provide { std.tasks.PoolTasks } {
+        let all = [shop("")]
+        let place: atlas.scene.Place = .Inside { repo: "shop", box_id: "cart", prefix: "" }
+        let s = atlas.scene.build(all, [], place)
+        let before = s.tiles.clone()
+        light(mut s, all[0], place, walk(all[0], at(all[0], "cart/low.ts")))
+        assert tiles(s) == "App: 1 file | Ui: 1 file | cart.ts: uses it directly | low.ts: you change this"
+        assert lines(s) == "App-Ui Ui-cart.ts cart.ts=low.ts"
+        assert s.traced && s.tiles.len() == before.len() + 1
+        for i in 0..before.len() { assert s.tiles[i].x == before[i].x && s.tiles[i].y == before[i].y }
+        for i in 0..s.tiles.len() { for k in i + 1..s.tiles.len() { assert s.tiles[i].col != s.tiles[k].col || s.tiles[i].row != s.tiles[k].row } }
+    }
+}
+test "in the repository boxes say how many of their files depend on it" {
+    provide { std.tasks.PoolTasks } {
+        let all = [shop("")]
+        let s = atlas.scene.build(all, [], .Repo { repo: "shop" })
+        light(mut s, all[0], .Repo { repo: "shop" }, walk(all[0], at(all[0], "cart/low.ts")))
+        assert tiles(s) == "App: 1 of 1 file | Cart: you change low.ts | Ui: 1 of 2 files"
+        assert lines(s) == "App-Ui Ui-Cart" && s.bends.len() == s.wires.len()
+        dim(mut s)
+        assert tiles(s) == "" && lines(s) == "" && !s.traced
+    }
+}
+test "nothing fades when nothing depends on the file" {
+    provide { std.tasks.PoolTasks } {
+        let all = [shop("")]
+        let s = atlas.scene.build(all, [], .Repo { repo: "shop" })
+        let x = walk(all[0], at(all[0], "cart/free.ts"))
+        light(mut s, all[0], .Repo { repo: "shop" }, x)
+        assert x.total == 0 && !s.traced && tiles(s) == "Cart: you change free.ts"
+    }
+}
+test "a hidden box stays off the map" {
+    provide { std.tasks.PoolTasks } {
+        let all = [shop("hide app")]
+        let s = atlas.scene.build(all, [], .Repo { repo: "shop" })
+        let x = walk(all[0], at(all[0], "cart/low.ts"))
+        light(mut s, all[0], .Repo { repo: "shop" }, x)
+        assert x.total == 3 && tiles(s) == "Cart: you change low.ts | Ui: 1 of 2 files"
+    }
+}
+test "an agent reads the same answer as text" {
+    provide { std.tasks.PoolTasks } {
+        assert atlas.report.detail(shop(""), "cart/low.ts") == "cart/low.ts: 3 dependents, 1 direct\ncart/cart.ts\napp 1 of 1\nui 1 of 2\ncart 1 of 3\n"
+    }
+}
+test "a dependent in a hidden box is counted, and neither listed nor lit" {
+    provide { std.tasks.PoolTasks } {
+        let all = [shop("hide app")]
+        assert atlas.report.detail(all[0], "cart/low.ts") == "cart/low.ts: 3 dependents, 1 direct\ncart/cart.ts\nui 1 of 2\ncart 1 of 3\n1 in hidden boxes\n"
+        assert atlas.report.detail(all[0], "log/log.ts") == "log/log.ts: 3 dependents, 3 direct\nui/page.ts\ncart/free.ts\nui 1 of 2\ncart 1 of 3\n1 in hidden boxes\n"
+        assert atlas.report.detail(all[0], "app/main.ts") == "No box app/main.ts in shop.\n"
+        for w in all[0].wires { assert !all[0].files[w.from].hidden && !all[0].files[w.to].hidden }
+    }
+}
+test "a file behind a hidden one still depends on the file" {
+    provide { std.tasks.PoolTasks } {
+        let all = [shop("hide ui")]
+        let x = walk(all[0], at(all[0], "cart/cart.ts"))
+        assert x.holds(at(all[0], "app/main.ts")) && x.steps[at(all[0], "app/main.ts")] == 2
+    }
+}
+test "what depends on a file is what the links say: each submodule, and the route that wins" {
+    provide { std.tasks.PoolTasks } {
+        let r = atlas.graph.build("a", "/a", atlas.scan.Tree { sources: [
+            src("api/all.ts", "app.all('/api/*', f)"), src("api/users.ts", "app.get('/api/users', f)"),
+            src("py/main.py", "from . import a, b"), src("py/a.py", ""), src("py/b.py", ""),
+            src("web/w.ts", "fetch(`/api/users$${qs}`)\nfetch(`https://api.$${host}/api/users`)"),
+        ] }, atlas.notes.Notes {})
+        assert walk(r, at(r, "api/users.ts")).total == 1 && walk(r, at(r, "api/all.ts")).total == 0
+        assert walk(r, at(r, "py/a.py")).direct == 1 && walk(r, at(r, "py/b.py")).direct == 1
+    }
+}

@@ -41,6 +41,8 @@ pub struct Repo {
     boxes: Vec<Component> = []
     links: Vec<Link> = []
     wires: Vec<FileWire> = []
+    /// Wires that start or end in a hidden file. No view draws them, and `reach` follows them so that its count stays whole.
+    unseen: Vec<FileWire> = []
     /// Every outside service the code uses, hidden or not, so an agent can still name a hidden one.
     services: Vec<str> = []
     packages: Vec<str> = []
@@ -193,6 +195,7 @@ priv fn link(mut repo: Repo, layout: atlas.target.Layout) {
     let links: Vec<Link> = []
     let seen: Map<str, u64> = Map.new()
     let wires: Vec<FileWire> = []
+    let unseen: Vec<FileWire> = []
     let used: Vec<Vec<str>> = []
     let outward: Vec<Vec<u64>> = []
     for k in 0..repo.files.len() {
@@ -206,7 +209,10 @@ priv fn link(mut repo: Repo, layout: atlas.target.Layout) {
                 match hit.0 {
                     .File { at } => {
                         local = true
-                        if f.hidden || repo.files[at].hidden { continue }
+                        if f.hidden || repo.files[at].hidden {
+                            if at != k { unseen.push(FileWire { from: k, to: at, kind: .Import, uses: hit.1.clone() }) }
+                            continue
+                        }
                         let other = repo.files[at].box_ix
                         if at != k { wires.push(FileWire { from: k, to: at, kind: .Import, uses: hit.1.clone() }) }
                         if other != f.box_ix { add(mut links, mut seen, from, repo.boxes[other].id, .Import, hit.1) }
@@ -224,7 +230,10 @@ priv fn link(mut repo: Repo, layout: atlas.target.Layout) {
         for c in f.facts.calls {
             match atlas.target.of_call(repo.files, c) {
                 .File { at } => {
-                    if f.hidden { continue }
+                    if f.hidden {
+                        if at != k { unseen.push(FileWire { from: k, to: at, kind: .Request, uses: [c.path.clone()] }) }
+                        continue
+                    }
                     let other = repo.files[at].box_ix
                     if at != k { wires.push(FileWire { from: k, to: at, kind: .Request, uses: [c.path.clone()] }) }
                     if other != f.box_ix { add(mut links, mut seen, from, repo.boxes[other].id, .Request, [c.path.clone()]) }
@@ -248,6 +257,7 @@ priv fn link(mut repo: Repo, layout: atlas.target.Layout) {
     for away in move outward { repo.files[j].outward = move away; j += 1 }
     repo.links = move links
     repo.wires = move wires
+    repo.unseen = move unseen
 }
 
 /// Applies the names, icons, notes and links an agent wrote. What it hid is dropped here, so no view has to ask.
@@ -333,4 +343,10 @@ pub fn Repo.shown(r: Repo) -> u64 {
     let n: u64 = 0
     for b in r.boxes { if !b.hidden { n += 1 } }
     n
+}
+
+/// The file at `path`, when it is one a reader may see.
+pub fn Repo.file_at(r: Repo, path: str) -> Option<u64> {
+    for f in 0..r.files.len() { if r.files[f].path == path && !r.files[f].hidden { return .Some(f) } }
+    .None
 }

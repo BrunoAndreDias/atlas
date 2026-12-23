@@ -2,9 +2,10 @@
 namespace atlas.panel
 
 @derive(Copy, Eq)
-pub enum Kind { Title, Sub, Note, Head, Row, Code }
+pub enum Kind { Title, Sub, Note, Head, Row, Code, Switch, Total, Bar }
 
-pub struct Line { kind: Kind, text: str, side: str = "" }
+/// A `Bar` is a row with a line below it, coloured by `tint` and filled up to `part`.
+pub struct Line { kind: Kind, text: str, side: str = "", tint: u64 = 0, part: f32 = 0.0 }
 
 priv fn put(mut out: Vec<Line>, kind: Kind, text: str, side: str) { out.push(Line { kind, text: text.clone(), side: side.clone() }) }
 
@@ -23,11 +24,19 @@ priv fn once(mut rows: Vec<(str, str)>, mut seen: Set<str>, a: str, b: str) { if
 pub fn build(s: atlas.app.State) -> Vec<Line> {
     let out: Vec<Line> = []
     let repo = atlas.app.repo_of(s)
+    if s.chosen is .Some(c) && atlas.app.chose(s) {
+        if atlas.scene.repo_at(s.repos, c.repo) is .Some(at) {
+            put(mut out, .Title, atlas.reach.short(c.path), "")
+            put(mut out, .Sub, c.path, "")
+            put(mut out, .Switch, "", "")
+            if c.lit { changes(mut out, s.repos[at], c.reach) } else { file(mut out, s.repos[at], c.reach.file) }
+            return out
+        }
+    }
     if atlas.scene.repo_at(s.repos, repo) is .Some(at) {
         let r = s.repos[at]
         if s.picked is .Some(i) {
             if i < s.scene.tiles.len() {
-                if s.scene.tiles[i].file is .Some(f) { file(mut out, r, f); return out }
                 service(mut out, s, i)
                 return out
             }
@@ -111,8 +120,6 @@ priv fn box_notes(mut out: Vec<Line>, r: atlas.graph.Repo, b: atlas.graph.Compon
 
 priv fn file(mut out: Vec<Line>, r: atlas.graph.Repo, f: u64) {
     let x = r.files[f]
-    put(mut out, .Title, atlas.work.name_of(x.path), "")
-    put(mut out, .Sub, x.path, "")
     let made: Vec<(str, str)> = []
     let own: Vec<(str, str)> = []
     for y in x.facts.symbols { if y.exported { made.push((y.name.clone(), "line ${y.line}")) } else { own.push((y.name.clone(), "line ${y.line}")) } }
@@ -135,4 +142,40 @@ priv fn file(mut out: Vec<Line>, r: atlas.graph.Repo, f: u64) {
     list(mut out, "Used by", used, .Code, 8)
     list(mut out, "Settings", envs, .Code, 6)
     list(mut out, "Inside", own, .Code, 8)
+}
+
+/// The files that depend on one file. The map cannot see every link, so this says what it found and no more.
+priv fn changes(mut out: Vec<Line>, r: atlas.graph.Repo, x: atlas.reach.Reach) {
+    if x.total == 0 {
+        put(mut out, .Sub, "", "")
+        put(mut out, .Note, "No file imports or requests it in this repository. Test files are not read.", "")
+        return
+    }
+    put(mut out, .Total, "${x.total}", if x.total == 1 { "file depends on it" } else { "files depend on it" })
+    put(mut out, .Sub, "${x.direct} directly, ${x.total - x.direct} through other files", "")
+    let direct: Vec<(str, str)> = []
+    for f in 0..r.files.len() {
+        if x.steps[f] != 1 || r.files[f].hidden { continue }
+        let names: Vec<str> = []
+        for w in r.wires { if w.from == f && w.to == x.file { for u in w.uses { if !names.contains(u) { names.push(u.clone()) } } } }
+        direct.push((atlas.reach.short(r.files[f].path), if names.is_empty() { "" } else if names.len() == 1 { names[0].clone() } else { "${names[0]} +${names.len() - 1}" }))
+    }
+    list(mut out, "Directly", direct, .Code, 12)
+    let order: Vec<u64> = []
+    let none: Vec<str> = []
+    let hidden: u64 = 0
+    for i in 0..r.boxes.len() {
+        if r.boxes[i].hidden { hidden += x.boxes[i] } else if x.boxes[i] > 0 { order.push(i) } else { none.push(r.boxes[i].name.clone()) }
+    }
+    order.sort_by() { a, b => x.boxes[b].cmp(x.boxes[a]) }
+    put(mut out, .Head, "Where they are", "")
+    for i in order {
+        let n = r.boxes[i].files.len()
+        out.push(Line { kind: .Bar, text: r.boxes[i].name.clone(), side: "${x.boxes[i]} of $n", tint: atlas.scene.tint_for(r.boxes[i].id), part: x.boxes[i].to_f32() / n.to_f32() })
+    }
+    if hidden > 0 { put(mut out, .Row, "In hidden boxes", "$hidden") }
+    if none.is_empty() { return }
+    put(mut out, .Head, "No link found", "")
+    let some = if none.len() == 1 { none[0].clone() } else if none.len() == 2 { "${none[0]} and ${none[1]}" } else { "${none[0]}, ${none[1]} and ${none[2]}" }
+    put(mut out, .Note, "${none.len()} of the ${r.shown()} boxes${if none.len() > 3 { ", including" } else { ":" }} $some.", "")
 }

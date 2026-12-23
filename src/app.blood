@@ -15,6 +15,9 @@ const CALM: u64 = 150_000_000
 
 pub struct Hit { repo: str, box_id: str, name: str, sub: str }
 
+/// The file the reader chose. `lit` when the map shows what depends on it.
+pub struct Choice { repo: str, path: str, reach: atlas.reach.Reach, lit: bool }
+
 pub struct State {
     home: str = ""
     repos: Vec<atlas.graph.Repo> = []
@@ -46,6 +49,9 @@ pub struct State {
     light: bool = false
     hover: Option<u64> = .None
     picked: Option<u64> = .None
+    chosen: Option<Choice> = .None
+    /// The choice changed during a change of screen, so tiles added for the old one may be left.
+    untidy: bool = false
     notes_open: bool = false
     /// Whether the notes were open on the screen being left, for a reader who turns back.
     notes_were: bool = false
@@ -73,6 +79,8 @@ pub enum Msg {
     Pan { dx: f32, dy: f32 }
     Fit
     Back
+    /// Back, but a lit file stays lit.
+    Out
     Open { repo: str, box_id: str }
     World
     Notes
@@ -81,6 +89,10 @@ pub enum Msg {
     Tick
     Watch
     Rescan
+    /// What the file is.
+    About
+    /// What depends on the file at `path`, if `repo` is still open.
+    Changes { repo: str, path: str }
     Find
     Query { text: str }
     First
@@ -155,6 +167,11 @@ pub fn show(mut s: State, move place: atlas.scene.Place, via: Option<u64>) {
     s.scene = move next
     let left = move s.place
     s.place = move place
+    s.picked_was = s.picked
+    s.picked = .None
+    // Inside the repository the lit map follows the reader. On the way out the choice waits unseen until they arrive, because they may turn back.
+    if !held(s) { s.chosen = .None }
+    trace(mut s)
     let start: f32 = if out.is_some() { 1.0 } else { 0.0 }
     let near = false
     s.cam = atlas.motion.rest(s.scene)
@@ -174,10 +191,66 @@ pub fn show(mut s: State, move place: atlas.scene.Place, via: Option<u64>) {
     s.again = false
     s.moves += 1
     s.hover = .None
-    s.picked_was = s.picked
-    s.picked = .None
     s.notes_were = s.notes_open
-    s.notes_open = s.place is .Inside { .. }
+    s.notes_open = noted(s)
+}
+
+/// Whether the chosen file belongs to the open repository.
+pub fn chose(s: State) -> bool { if s.chosen is .Some(c) { c.repo == repo_of(s) } else { false } }
+
+/// Whether the map shows what depends on a file.
+pub fn lit(s: State) -> bool { chose(s) && held(s) }
+
+/// Whether a screen may carry marks, also when it is the one being left.
+priv fn held(s: State) -> bool { if s.chosen is .Some(c) { c.lit } else { false } }
+
+/// Whether the notes open by themselves on this screen.
+priv fn noted(s: State) -> bool { s.place is .Inside { .. } || (lit(s) && s.place is .Repo { .. }) }
+
+/// Finds the chosen file on the open screen and lights what depends on it.
+priv fn trace(mut s: State) {
+    let .Some(c) = s.chosen else { return }
+    if c.repo != repo_of(s) { return }
+    for i in 0..s.scene.tiles.len() { if s.scene.tiles[i].file == .Some(c.reach.file) { s.picked = .Some(i) } }
+    if !c.lit { return }
+    if repo_at(s, c.repo) is .Some(r) { atlas.reach.light(mut s.scene, s.repos[r], s.place, c.reach) }
+}
+
+priv fn repo_at(s: State, name: str) -> Option<u64> { atlas.scene.repo_at(s.repos, name) }
+
+/// Draws the open screen again after the choice changed. During a change of screen the tiles keep their places in the list until it ends.
+priv fn redraw(mut s: State) {
+    let (w, h) = (s.scene.w, s.scene.h)
+    let trip = move s.trip
+    s.trip = .None
+    s.untidy = trip.is_some()
+    if move trip is .Some(t) {
+        atlas.reach.dim(mut t.scene)
+        atlas.reach.dim(mut s.scene)
+        s.trip = .Some(move t)
+    } else { s.scene = atlas.scene.build(s.repos, s.cross, s.place) }
+    s.hover = .None
+    trace(mut s)
+    if s.scene.w == w && s.scene.h == h { return }
+    if s.trip.is_some() { s.cam = atlas.motion.rest(s.scene) } else { move_to(mut s, atlas.motion.rest(s.scene), 380, .Soft) }
+}
+
+/// Chooses the file at `path` in the open repository. It counts the files that depend on it once, here.
+priv fn choose(mut s: State, path: str, light: bool) {
+    let repo = repo_of(s)
+    let .Some(r) = repo_at(s, repo) else { return }
+    let .Some(f) = s.repos[r].file_at(path) else { return }
+    let was = held(s)
+    s.chosen = .Some(Choice { repo, path: path.clone(), reach: atlas.reach.walk(s.repos[r], f), lit: light })
+    s.notes_open = true
+    if light || was { redraw(mut s) } else { trace(mut s) }
+}
+
+priv fn unchoose(mut s: State) {
+    let was = held(s)
+    s.picked = .None
+    s.chosen = .None
+    if was { redraw(mut s); s.notes_open = noted(s) }
 }
 
 /// Turns a change of screen around. Nothing jumps, because both screens stay where they are.
@@ -190,23 +263,27 @@ priv fn turn_back(mut s: State) {
     let place = move s.place
     let next = t.cam
     let tile = t.tile
-    let held = t.held
+    let stay = t.held
     let inward = !t.inward
     let depth = t.depth
     s.scene = move t.scene
     s.place = move t.place
-    s.trip = .Some(atlas.motion.Trip { scene: move scene, place: move place, cam, tile, inward, held, depth, origin: depth.at(s.now) })
+    s.trip = .Some(atlas.motion.Trip { scene: move scene, place: move place, cam, tile, inward, held: stay, depth, origin: depth.at(s.now) })
     s.cam = next
     s.came = .None
     s.glide = .None
     s.again = false
     s.moves += 1
     let notes = s.notes_open
-    s.notes_open = s.notes_were
-    s.notes_were = notes
     let picked = s.picked
-    s.picked = s.picked_was
+    s.picked = if s.untidy { .None } else { s.picked_was }
     s.picked_was = picked
+    if !held(s) { s.chosen = .None }
+    // The screen being left lets go of a file without light, so a reader who turns back gets it again from its tile.
+    if s.chosen.is_none() && s.picked is .Some(i) { if s.scene.tiles[i].file is .Some(f) { if repo_at(s, repo_of(s)) is .Some(r) { let path = s.repos[r].files[f].path.clone(); choose(mut s, path, false) } } }
+    trace(mut s)
+    s.notes_open = if s.untidy { noted(s) } else { s.notes_were }
+    s.notes_were = notes
 }
 
 /// Pulls the running change of screen towards `goal`.
@@ -223,6 +300,8 @@ priv fn drive(mut s: State, goal: f32, pull: f32, at: u64) {
 priv fn arrive(mut s: State) {
     s.trip = .None
     s.rolling = false
+    if !chose(s) { s.chosen = .None }
+    if s.untidy { redraw(mut s) }
     if s.again { s.again = false; up(mut s) }
 }
 
@@ -296,13 +375,32 @@ pub fn load(mut s: State) needs { std.sys.Fs, std.tasks.Tasks } {
 /// Reads the code again and keeps the reader where they are.
 priv fn refresh(mut s: State) needs { std.sys.Fs, std.tasks.Tasks } {
     load(mut s)
-    if atlas.scene.way_out(s.repos, s.place) is .Some(out) { show(mut s, out.clone(), .None); return }
     let scene = atlas.scene.build(s.repos, s.cross, s.place)
-    if scene.tiles.is_empty() && !(s.place is .World) { show(mut s, .World, .None); return }
-    let same = scene.tiles.len() == s.scene.tiles.len()
+    // Every index may mean something else now, so the file is found by its path and the tile by its id.
+    let was = lit(s)
+    let chosen = move s.chosen
+    s.chosen = .None
+    if move chosen is .Some(c) {
+        if repo_at(s, c.repo) is .Some(r) {
+            if s.repos[r].file_at(c.path) is .Some(f) { s.chosen = .Some(Choice { repo: c.repo, path: c.path, reach: atlas.reach.walk(s.repos[r], f), lit: c.lit }) }
+        }
+    }
+    let out: Option<atlas.scene.Place> = atlas.scene.way_out(s.repos, s.place)
+    if out.is_none() && scene.tiles.is_empty() && !(s.place is .World) { out = .Some(.World) }
+    if out is .Some(to) {
+        show(mut s, to.clone(), .None)
+        // The screen being left shows code that is gone, so there is no way back to it.
+        arrive(mut s)
+        return
+    }
+    let before = s.scene.tiles.len()
+    let id = if s.picked is .Some(i) && i < before { s.scene.tiles[i].id.clone() } else { "" }
     s.scene = move scene
     s.hover = .None
-    if !same { s.picked = .None; move_to(mut s, atlas.motion.rest(s.scene), 450, .Soft) }
+    s.picked = if id.is_empty() { .None } else { atlas.scene.index_of(s.scene, id) }
+    trace(mut s)
+    if was && !lit(s) { s.notes_open = noted(s) }
+    if before != s.scene.tiles.len() { move_to(mut s, atlas.motion.rest(s.scene), 450, .Soft) }
 }
 
 /// Zooms around a point of the window, on this screen only.
@@ -437,8 +535,12 @@ priv fn act(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, 
             s.searching = false
             let hit = under(s, x, y, w, h)
             if hit is .Some(i) {
-                if target(s, i).is_some() { enter(mut s, i) } else { s.picked = .Some(i); s.notes_open = true }
-            } else { s.picked = .None }
+                if target(s, i).is_some() { enter(mut s, i) }
+                else if s.scene.tiles[i].file is .Some(f) {
+                    // The next file opens on the same side of the switch.
+                    if repo_at(s, repo_of(s)) is .Some(r) { let path = s.repos[r].files[f].path.clone(); choose(mut s, path, lit(s)) }
+                } else { unchoose(mut s); s.picked = .Some(i); s.notes_open = true }
+            } else if s.trip.is_none() { unchoose(mut s) }
         }
         .Leave => { if !s.down { s.hover = .None } }
         .Wheel { x, y, dx, dy, zoom: _, w, h } => {
@@ -460,9 +562,10 @@ priv fn act(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, 
             let leaving = false
             let entering = false
             if s.trip is .Some(t) { if t.tile.is_some() { leaving = !t.inward; entering = t.inward } }
-            if s.searching { s.searching = false } else if entering { turn_back(mut s); s.rolling = false; drive(mut s, 0.0, CLICK, s.now) }
-            else if leaving { s.rolling = false; drive(mut s, 0.0, 9.0, s.now); s.again = !(s.place is .World) } else if s.picked.is_some() { s.picked = .None } else { up(mut s) }
+            if s.searching { s.searching = false } else if lit(s) { unchoose(mut s) } else if entering { turn_back(mut s); s.rolling = false; drive(mut s, 0.0, CLICK, s.now) }
+            else if leaving { s.rolling = false; drive(mut s, 0.0, 9.0, s.now); s.again = !(s.place is .World) } else if s.picked.is_some() || chose(s) { unchoose(mut s) } else { up(mut s) }
         }
+        .Out => { if lit(s) { s.searching = false; up(mut s) } else { act(mut s, .Back, mut c) } }
         .Open { repo, box_id } => {
             s.searching = false
             s.query = ""
@@ -471,7 +574,10 @@ priv fn act(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, 
         .World => show(mut s, .World, .None)
         .Notes => s.notes_open = !s.notes_open
         .Theme => { s.light = !s.light; atlas.work.keep_theme(s.home, s.light) }
-        .Rescan => refresh(mut s)
+        // While the map moves this waits, as `Watch` does.
+        .Rescan => { if moving(s) { s.stamp = "" } else { refresh(mut s) } }
+        .About => { if s.chosen is .Some(file) && chose(s) { let path = file.path.clone(); choose(mut s, path, false) } }
+        .Changes { repo, path } => { if repo == repo_of(s) { choose(mut s, path, true) } }
         .Find => { s.searching = true; s.query = ""; c.focus(ui.key("root").child("find-layer").child("find-box").child("find")) }
         .Query { text } => s.query = move text
         .First => {
