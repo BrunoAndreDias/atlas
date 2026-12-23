@@ -56,6 +56,8 @@ pub fn apply(mut n: Notes, text: str) -> Vec<str> {
             }
         } else if verb == "link" {
             if arrow(rest) is .Some(a) {
+                // A box line shows a hidden box again. A service has no box line, so its link line does that.
+                if a.to.starts_with("@") { n.hidden.retain() { x => x != a.to } }
                 n.links.retain() { x => x.from != a.from || x.to != a.to }
                 n.links.push(Arrow { from: a.from.clone(), to: a.to.clone(), text: a.text.clone() })
                 ok = true

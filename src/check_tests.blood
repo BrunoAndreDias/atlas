@@ -58,11 +58,47 @@ test "a hidden box cannot be in a story until a box line shows it" {
 test "services and other repositories are checked too" {
     provide { std.sys.MemFs, std.tasks.PoolTasks } {
         shop()?
-        assert said("link db > @postgres | saves").contains("the code already links @Postgres")
+        assert said("link db > @postgres | saves").contains("the map already has @Postgres")
         assert said("flow A\nstep db > @Redis | x").contains("no link to @Redis, write its link line first")
         assert said("link db > @Redis | caches\nflow A\nstep db > @Redis | x") == "saved\n"
         assert said("link cart > feed:lst | asks").contains("no box feed:lst, did you mean feed:list?")
         assert said("flow B\nstep cart > feed:list | x").contains("no link to feed:list")
         assert said("link cart > feed:list | asks\nflow B\nstep cart > feed:list | x") == "saved\n"
+    }
+}
+test "a refused link does not make its steps valid" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        shop()?
+        for end in ["feed:lst", "@postgres"] { let _ = said("link cart > $end | asks\nflow B\nstep cart > $end | x") }
+        let _ = said("link basket > @Redis | x\nflow B\nstep db > @Redis | x")
+        assert kept() == ""
+    }
+}
+test "a refused box line changes nothing for the other lines" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        shop()?
+        let _ = said("box pay | Pay | | | src/cart src/nowhere\nlink pay > db | saves")
+        assert kept() == ""
+        let _ = said("box cart | Basket | | | src/crat\nbox pay | Pay | | | src/cart src/nowhere\nbox cart | Basket\nlink cart > db | saves")
+        assert kept() == "box cart | Basket |  |  |  | \nlink cart > db | saves\n"
+    }
+}
+test "a service keeps one spelling, and hiding it checks the name" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        shop()?
+        assert said("link db > @Redis | caches") == "saved\n"
+        assert said("link cart > @redis | reads").contains("the map already has @Redis")
+        assert said("link cart > @Mail | x\nlink db > @mail | y").contains("the map already has @Mail")
+        assert said("hide @Postgress").contains("no service @Postgress, did you mean @Postgres?")
+        assert said("hide @Postgres") == "saved\n" && kept().contains("hide @Postgres")
+        assert said("link cart > @Postgres | reads") == "saved\n" && !kept().contains("hide")
+    }
+}
+test "the answer names saved links and steps that lose their box" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        shop()?
+        assert said("link cart > db | pays\nflow Pay\nstep cart > db | Saves it") == "saved\n"
+        assert said("box pay | Pay | | | src/cart") == "saved\nno longer on the map: link cart > db: no box cart\nno longer on the map: flow Pay, step cart > db: no box cart\n"
+        assert said("box db | Store") == "saved\n"
     }
 }
