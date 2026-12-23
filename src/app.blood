@@ -11,7 +11,7 @@ const REACH: f32 = 0.0024
 /// The wheel is still after this long, and the map goes on to the nearest screen by itself.
 const STILL: u64 = 110_000_000
 
-/// A wheel that keeps rolling after a change of screen does nothing until it has been still this long.
+/// A wheel that keeps rolling out once the map fits does nothing until it has been still this long.
 const CALM: u64 = 150_000_000
 
 pub struct Hit { repo: str, box_id: str, name: str, sub: str }
@@ -42,7 +42,7 @@ pub struct State {
     insides: Vec<atlas.scene.Scene> = []
     /// For a picture: stories wait for a click.
     still: bool = false
-    /// The wheel already changed the screen and is still rolling.
+    /// The wheel zoomed out until the map fitted and is still rolling.
     spent: bool = false
     light: bool = false
     hover: Option<u64> = .None
@@ -349,56 +349,40 @@ priv fn zoom(mut s: State, by: f32, x: f32, y: f32, w: f32, h: f32) {
     move_to(mut s, atlas.motion.Camera { x: from.x + dx / (k * from.z) - dx / (k * z), y: from.y + dy / (k * from.z) - dy / (k * z), z }, 130, .Quick)
 }
 
-/// The tile the wheel goes into: the one under the pointer, or the closest one that opens. Files are close enough to read, so there only a tile under the pointer opens.
-priv fn doorway(s: State, x: f32, y: f32, w: f32, h: f32) -> Option<u64> {
-    if under(s, x, y, w, h) is .Some(i) { if target(s, i).is_some() { return .Some(i) } }
-    if s.place is .Inside { .. } { return .None }
-    let v = sights(s, s.now, w, h).0
-    let best: Option<u64> = .None
-    let near: f32 = 0.0
-    for i in 0..s.scene.tiles.len() {
-        if target(s, i).is_none() { continue }
-        let (tx, ty) = atlas.motion.spot(s.scene.tiles[i])
-        let (sx, sy) = v.to(tx, ty)
-        let far = (sx - x) * (sx - x) + (sy - y) * (sy - y)
-        if best.is_none() || far < near { best = .Some(i); near = far }
-    }
-    best
-}
-
-/// Turns the wheel by `dy`. Between two screens it moves the map along, and at the last screen it only zooms.
+/// Turns the wheel by `dy`. It zooms this screen and never goes into a tile. Out of a screen that already fits, it goes to the level above.
 priv fn roll(mut s: State, dy: f32, x: f32, y: f32, w: f32, h: f32) {
     let quiet = s.now - s.wheel_at > CALM
     s.wheel_at = s.now
     let by = atlas.motion.clamp(0.0 - dy, -120.0, 120.0) * REACH
     let inward = by > 0.0
-    let sideways = false
-    let there = false
-    let running = false
-    let wrong = false
-    if s.trip is .Some(t) {
-        running = true
-        sideways = t.tile.is_none()
-        wrong = t.inward != inward
-        there = !wrong && (t.depth.at(s.now) - t.goal()).abs() < 0.01
-    }
-    if sideways { return }
-    if running && !(quiet && there) {
-        if s.spent && !quiet { return }
-        s.spent = false
-        if wrong { turn_back(mut s); s.rolling = false }
-        push(mut s, by)
-        return
-    }
-    if running { arrive(mut s) }
-    if s.spent && !quiet { return }
+    if s.spent && !quiet && !inward { return }
     s.spent = false
-    if inward {
-        if doorway(s, x, y, w, h) is .Some(i) { enter(mut s, i); push(mut s, by) } else { zoom(mut s, 1.0 + by * 1.9, x, y, w, h) }
+    if s.trip is .Some(t) {
+        if t.tile.is_none() { return }
+        let depth = t.depth.at(s.now)
+        let goal = t.goal()
+        let wrong = t.inward != inward
+        let there = (depth - goal).abs() < 0.01
+        // Only a wheel that is still leaving a screen, with that screen still in view, goes back into it.
+        let back = s.rolling && (!wrong || depth > 0.5)
+        if inward && !back {
+            s.rolling = false
+            if !there { drive(mut s, goal, WHEEL, s.now); return }
+        } else if wrong || !quiet || !there {
+            if wrong { turn_back(mut s); s.rolling = false }
+            push(mut s, by)
+            return
+        }
+        arrive(mut s)
+        if s.trip.is_some() { return }
+    }
+    if inward { zoom(mut s, 1.0 + by * 1.9, x, y, w, h); return }
+    if aim(s).z > 1.0 {
+        zoom(mut s, 1.0 + by * 1.9, x, y, w, h)
+        if aim(s).z == 1.0 { s.spent = true; s.came = .None }
         return
     }
-    if s.place is .World { if aim(s).z > 1.0 { s.spent = true; up(mut s) }; return }
-    if aim(s).z > 1.0 { zoom(mut s, 1.0 + by * 1.9, x, y, w, h); if aim(s).z == 1.0 { s.spent = true }; return }
+    if s.place is .World { return }
     up(mut s)
     push(mut s, by)
 }
