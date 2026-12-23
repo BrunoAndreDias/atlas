@@ -117,7 +117,7 @@ test "the switch in the notes lights the map and turns it off again" {
         d.w.prefer(.Instant)
         atlas.app.show(mut d.p.s, .Inside { repo: "shop", box_id: "cart", prefix: "" }, .None)
         d.settle()
-        atlas.app.on(mut d.p.s, .Changes { path: "src/cart/cart.ts" }, mut ui.Cmds.new<atlas.app.Msg>())
+        atlas.app.on(mut d.p.s, .Changes { repo: "shop", path: "src/cart/cart.ts" }, mut ui.Cmds.new<atlas.app.Msg>())
         d.w.invalidate()
         d.frame()
         assert atlas.app.lit(d.p.s)

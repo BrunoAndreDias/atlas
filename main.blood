@@ -38,7 +38,7 @@ pub fn main() -> u8 {
                 if story { for i in 6..last.len() { flow = flow * 10 + (last.byte(i).to_u64() & 15) } }
                 let first: Vec<atlas.app.Msg> = []
                 if story { first.push(.Story { flow }) }
-                if changes { first.push(.Changes { path: last[8..last.len()].clone() }) }
+                if changes { first.push(.Changes { repo: args[2].clone(), path: last[8..last.len()].clone() }) }
                 return atlas.window.open(home, place_of(args.slice(0, if story || changes { args.len() - 1 } else { args.len() }), 2), args[1], move first)
             }
             std.sys.Stdio.eprintln("usage: atlas [open [REPO [BOX]]] | picture FILE [REPO [BOX] [story:N | changes:PATH]] | mcp | add DIR... | map [REPO [BOX | PATH]]")

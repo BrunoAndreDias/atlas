@@ -413,3 +413,8 @@ pub fn Repo.shown(r: Repo) -> u64 {
     for b in r.boxes { if !b.hidden { n += 1 } }
     n
 }
+
+pub fn Repo.file_at(r: Repo, path: str) -> Option<u64> {
+    for f in 0..r.files.len() { if r.files[f].path == path { return .Some(f) } }
+    .None
+}

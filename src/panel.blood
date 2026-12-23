@@ -24,7 +24,7 @@ priv fn once(mut rows: Vec<(str, str)>, mut seen: Set<str>, a: str, b: str) { if
 pub fn build(s: atlas.app.State) -> Vec<Line> {
     let out: Vec<Line> = []
     let repo = atlas.app.repo_of(s)
-    if s.chosen is .Some(c) {
+    if s.chosen is .Some(c) && atlas.app.chose(s) {
         if atlas.scene.repo_at(s.repos, c.repo) is .Some(at) {
             put(mut out, .Title, atlas.reach.short(c.path), "")
             put(mut out, .Sub, c.path, "")

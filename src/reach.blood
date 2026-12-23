@@ -104,7 +104,7 @@ priv fn size(r: atlas.graph.Repo, id: str) -> u64 {
     0
 }
 
-/// Takes the marks off a screen.
+/// Takes the marks off a screen. Added tiles stay, because a change of screen may be running through one.
 pub fn dim(mut s: atlas.scene.Scene) {
     s.traced = false
     for i in 0..s.tiles.len() { s.tiles[i].glow = .Off; s.tiles[i].say = "" }

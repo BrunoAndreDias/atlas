@@ -668,7 +668,7 @@ priv fn corner(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.S
     let mono = type_of(mut v, 11.5, ui.FACE_TABULAR_MONO, l.ink)
     let key = v.style(ui.Style { hover_bg: .Some(l.hover), radius: 8.0 })
     v.row("corner", ui.Box { w: .Fill, h: .Hug, align: .Center, pad: ui.Insets { left: 32.0, top: h - 54.0, right: 32.0, bottom: 0.0 } }) { mut v =>
-        v.text("hint", if s.chosen is .Some(c) && c.lit {
+        v.text("hint", if s.chosen is .Some(c) && atlas.app.lit(s) {
             let what = if c.reach.total == 0 { "Nothing found that depends on ${atlas.reach.short(c.path)}" } else { "Showing what depends on ${atlas.reach.short(c.path)}" }
             let key = if c.reach.total > 0 && s.place is .Inside { .. } { " · Solid line: directly · Dashed line: through other files" } else { "" }
             let font = ui.Font.sized(12.5, ui.FACE_REGULAR)
@@ -758,7 +758,7 @@ priv fn switch(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.S
             for changes in [false, true] {
                 let on = c.lit == changes
                 v.row(if changes { "changes" } else { "about" }, ui.Box { w: .Fill, h: .Hug, justify: .Center, pad: ui.Insets.xy(8.0, 6.0), style: if on { on_tab } else { off_tab } }) { mut v =>
-                    v.on_click(if changes { atlas.app.Msg.Changes { path: c.path.clone() } } else { atlas.app.Msg.About })
+                    v.on_click(if changes { atlas.app.Msg.Changes { repo: c.repo.clone(), path: c.path.clone() } } else { atlas.app.Msg.About })
                     v.text("t", if changes { "If this changes" } else { "About" }, if on { on_text } else { off_text })
                 }
             }
@@ -821,7 +821,7 @@ priv fn footer(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.S
                     first = stories[f].steps[s.step].text.clone()
                     second = "Step ${s.step + 1} of ${stories[f].steps.len()}${if s.scene.guessed { " · worked out from the links, no story written yet" } else { "" }}"
                 }
-                else if s.chosen is .Some(c) && c.lit {
+                else if s.chosen is .Some(c) && atlas.app.lit(s) {
                     let n = c.reach.total
                     first = if n == 0 { "No file imports or requests ${atlas.reach.short(c.path)}." } else if n == 1 { "1 file depends on ${atlas.reach.short(c.path)}." } else { "$n files depend on ${atlas.reach.short(c.path)}." }
                     second = if n == 0 { "The map cannot see every link." } else { "A solid line uses it directly. A dashed line goes through other files." }

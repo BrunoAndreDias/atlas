@@ -88,7 +88,7 @@ pub fn detail(r: atlas.graph.Repo, id: str) -> str {
         for l in r.links { if l.from == id || l.to == id { out.push(link_line(l, 12)) } }
         return out
     }
-    for f in 0..r.files.len() { if r.files[f].path == id { return changes(r, f) } }
+    if r.file_at(id) is .Some(f) { return changes(r, f) }
     "No box $id in ${r.name}.\n"
 }
 
