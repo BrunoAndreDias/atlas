@@ -1,4 +1,4 @@
-/// `atlas` opens the map. `atlas mcp` serves agents, `atlas add DIR` puts a repository on the map, `atlas map [REPO [BOX]]` prints it.
+/// `atlas` opens the map. `atlas mcp` serves agents, `atlas add DIR` puts a repository on the map, `atlas map [REPO [BOX | PATH]]` prints it.
 namespace atlas
 
 pub fn main() -> u8 {
@@ -30,15 +30,18 @@ pub fn main() -> u8 {
                 return 1
             }
             if verb == "" || verb == "open" { return atlas.window.open(home, place_of(args, 1), "", []) }
-            if verb == "picture" && args.len() > 1 { 
-                let story = args.len() > 3 && args[3].starts_with("story:")
+            if verb == "picture" && args.len() > 1 {
+                let last = args[args.len() - 1].clone()
+                let story = args.len() > 3 && last.starts_with("story:")
+                let changes = args.len() > 3 && last.starts_with("changes:")
                 let flow: u64 = 0
-                if story { for i in 6..args[3].len() { flow = flow * 10 + (args[3].byte(i).to_u64() & 15) } }
+                if story { for i in 6..last.len() { flow = flow * 10 + (last.byte(i).to_u64() & 15) } }
                 let first: Vec<atlas.app.Msg> = []
                 if story { first.push(.Story { flow }) }
-                return atlas.window.open(home, if story { .Repo { repo: args[2].clone() } } else { place_of(args, 2) }, args[1], move first)
+                if changes { first.push(.Changes { path: last[8..last.len()].clone() }) }
+                return atlas.window.open(home, place_of(args.slice(0, if story || changes { args.len() - 1 } else { args.len() }), 2), args[1], move first)
             }
-            std.sys.Stdio.eprintln("usage: atlas [open [REPO [BOX]]] | picture FILE [REPO [BOX]] | mcp | add DIR... | map [REPO [BOX]]")
+            std.sys.Stdio.eprintln("usage: atlas [open [REPO [BOX]]] | picture FILE [REPO [BOX] [story:N | changes:PATH]] | mcp | add DIR... | map [REPO [BOX | PATH]]")
             2
         } catch { std.sys.IoError { .. } => 1 }
     }

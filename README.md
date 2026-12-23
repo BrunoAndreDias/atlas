@@ -29,6 +29,8 @@ In a repository, each box sits left of the boxes it uses. An amber line joins tw
 
 The first story plays when you enter a repository. A repository without stories plays "Main path", which Atlas works out from the links. "All connections" stops the story.
 
+Click a file and choose "If this changes" to light every file that imports or requests it, directly or through other files. The file stays lit when you go out to the repository. Esc clears it. Atlas does not read test files and can miss a link, so a box without light may still depend on the file.
+
 The window is dark. The button at the top right switches to light, and Atlas remembers the choice.
 
 | Key | Does |
@@ -39,7 +41,7 @@ The window is dark. The button at the top right switches to light, and Atlas rem
 | `r` | Read the code again |
 | Space, `←` `→` | Play or step through a story |
 
-`./atlas map [REPO [BOX]]` prints the map as text. `./atlas picture FILE [REPO [BOX]]` saves an image of it.
+`./atlas map [REPO [BOX]]` prints the map as text. `./atlas picture FILE [REPO [BOX]]` saves an image of it. `./atlas map REPO PATH` lists what depends on one file, and `changes:PATH` at the end of `picture` draws it.
 
 ## Let an agent improve the map
 
