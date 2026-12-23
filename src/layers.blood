@@ -13,20 +13,20 @@ const LEVEL: f32 = 58.0
 pub const BAND: f32 = 178.0
 
 /// How much each pair of tiles wants to read left to right, by `from * n + to`. 0 when they have no link.
-priv struct Ties { n: u64, pull: Vec<i64>, story: Set<u64> }
+priv struct Ties { n: u64, pull: Vec<i64> }
 priv fn Ties.of(t: Ties, a: u64, b: u64) -> i64 { t.pull[a * t.n + b] }
 priv fn Ties.both(t: Ties, a: u64, b: u64) -> bool { t.of(a, b) > 0 && t.of(b, a) > 0 }
-/// Two boxes that call each other share one line, so only a story cares which comes first.
+/// Two boxes that call each other share one line, so only a label decides which comes first.
 priv fn Ties.price(t: Ties, a: u64, b: u64) -> i64 {
-    if t.both(a, b) { return if t.of(a, b) >= 6 { 6 } else if t.of(a, b) >= 3 { 1 } else { 0 } }
+    if t.both(a, b) { return if t.of(a, b) >= 3 { 1 } else { 0 } }
     t.of(a, b)
 }
 
-pub fn arrange(mut s: atlas.scene.Scene, flows: [atlas.graph.Flow]) {
+pub fn arrange(mut s: atlas.scene.Scene) {
     let n = s.tiles.len()
     if n == 0 { return }
     let shared = popular(s)
-    let ties = tie(s, flows, shared)
+    let ties = tie(s, shared)
     let order = sort(ties, shared)
     let pos: Vec<u64> = []
     for _ in 0..n { pos.push(0) }
@@ -40,7 +40,6 @@ pub fn arrange(mut s: atlas.scene.Scene, flows: [atlas.graph.Flow]) {
     let rank = columns(s, order, ahead)
     choose(mut s, ties, order, pos, ahead, shared)
     lay(mut s, order, rank, shared)
-    if flows.len() > 0 { for f in flows { s.flows.push(f.clone()) } } else { guess(mut s, order) }
 }
 
 /// Boxes that nearly every other box uses, and that use nothing themselves. Lines to them would only hide the rest.
@@ -57,17 +56,14 @@ priv fn popular(s: atlas.scene.Scene) -> Vec<bool> {
     out
 }
 
-priv fn tie(s: atlas.scene.Scene, flows: [atlas.graph.Flow], shared: [bool]) -> Ties {
+priv fn tie(s: atlas.scene.Scene, shared: [bool]) -> Ties {
     let n = s.tiles.len()
-    let t = Ties { n, pull: [], story: Set.new() }
+    let t = Ties { n, pull: [] }
     for _ in 0..n * n { t.pull.push(0) }
-    let at: Map<str, u64> = Map.new()
-    for i in 0..n { at.insert(s.tiles[i].id.clone(), i) }
-    for f in flows { for p in f.steps { if at.lookup(p.from) is .Some(a) { if at.lookup(p.to) is .Some(b) { t.story.insert(a * n + b) } } } }
     for w in s.wires {
         if shared[w.to] { continue }
         let key = w.from * n + w.to
-        let pull: i64 = if t.story.contains(key) { 6 } else if !s.links[w.link].label.is_empty() { 3 } else { 1 }
+        let pull: i64 = if !s.links[w.link].label.is_empty() { 3 } else { 1 }
         if pull > t.pull[key] { t.pull[key] = pull }
     }
     t
@@ -300,25 +296,4 @@ priv fn lay(mut s: atlas.scene.Scene, order: [u64], rank: [u64], shared: [bool])
             }
         }
     }
-}
-
-/// With no story written, the longest way through the boxes stands in for one.
-priv fn guess(mut s: atlas.scene.Scene, order: [u64]) {
-    let far: Vec<u64> = []
-    let via: Vec<Option<u64>> = []
-    for _ in 0..s.tiles.len() { far.push(0); via.push(.None) }
-    for i in 0..order.len() {
-        let a = order[order.len() - 1 - i]
-        for w in s.wires { if w.drawn && !w.back && w.from == a && far[w.to] + 1 > far[a] { far[a] = far[w.to] + 1; via[a] = .Some(w.to) } }
-    }
-    let at: u64 = order[0]
-    for a in order { if far[a] > far[at] { at = a } }
-    let steps: Vec<atlas.graph.Step> = []
-    while via[at] is .Some(b) {
-        steps.push(atlas.graph.Step { from: s.tiles[at].id.clone(), to: s.tiles[b].id.clone(), text: "${s.tiles[at].name} uses ${s.tiles[b].name}." })
-        at = b
-    }
-    if steps.is_empty() { return }
-    s.flows.push(atlas.graph.Flow { title: "Main path", steps: move steps })
-    s.guessed = true
 }

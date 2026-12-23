@@ -4,7 +4,7 @@ priv fn src(path: str, text: str) -> atlas.scan.Source { atlas.scan.Source { pat
 
 priv fn opened() -> State needs { std.tasks.Tasks } {
     let n = atlas.notes.Notes {}
-    let _ = atlas.notes.apply(mut n, "box cart | Basket | | | |\nflow Buy\nstep app > cart | adds\nstep cart > db | saves")
+    let _ = atlas.notes.apply(mut n, "box cart | Basket | | | |")
     let r = atlas.graph.build("shop", "/shop", atlas.scan.Tree { sources: [
         src("src/app/main.ts", "import { a } from '../cart/cart'"), src("src/cart/cart.ts", "import { b } from '../db/db'\nexport const a = 1"), src("src/db/db.ts", "export const b = 1"),
     ] }, n)
@@ -147,40 +147,6 @@ test "dragging moves the map and does not open a tile" {
         tell(mut s, .Up { x: x + 50.0, y, w: 1200.0, h: 700.0 })
         settle(mut s)
         assert s.place is .Repo { .. } && s.cam.x < before
-    }
-}
-test "a story walks its steps, waits while the reader points at a box, and stops at the end" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
-        let s = opened()
-        tell(mut s, .Story { flow: 0 })
-        assert s.playing && s.step == 0
-        let old = s.turn
-        tell(mut s, .Next)
-        assert s.step == 1
-        // The timer of the first step fires late and must not skip a step or stop the story.
-        tell(mut s, .Timer { turn: old })
-        assert s.playing && s.step == 1
-        s.hover = .Some(0)
-        tell(mut s, .Timer { turn: s.turn })
-        assert s.playing && s.turn != old
-        s.hover = .None
-        tell(mut s, .Timer { turn: s.turn })
-        assert !s.playing && s.step == 1
-        tell(mut s, .Plain)
-        assert s.flow.is_none() && s.place is .Repo { .. }
-    }
-}
-test "arriving in a repository starts its first story, and a picture keeps still" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
-        assert opened().playing
-        let s = opened()
-        s.still = true
-        tell(mut s, .Back)
-        settle(mut s)
-        assert !s.playing && s.flow.is_none()
-        tell(mut s, .Open { repo: "shop", box_id: "" })
-        settle(mut s)
-        assert s.place is .Repo { .. } && !s.playing
     }
 }
 /// Rolls the wheel for `n` events of 16 ms and returns the largest change of speed between two frames of 8 ms, as a part of the way per second.

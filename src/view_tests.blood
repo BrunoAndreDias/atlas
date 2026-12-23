@@ -5,13 +5,11 @@ priv struct Post { s: atlas.app.State, inbox: Vec<atlas.app.Msg> = [] }
 priv struct Desk { w: ui.Scene<atlas.app.Msg>, p: Post, shell: ui.FakeShell }
 
 priv fn Desk.open() -> Desk needs { std.tasks.Tasks } {
-    let n = atlas.notes.Notes {}
-    let _ = atlas.notes.apply(mut n, "flow Buy\nstep app > cart | adds\nstep cart > app | done")
     let src = atlas.scan.Tree { sources: [
         atlas.scan.Source { path: "src/app/main.ts", bytes: std.bytes.of_str("import { a } from '../cart/cart'") },
         atlas.scan.Source { path: "src/cart/cart.ts", bytes: std.bytes.of_str("export const a = 1") },
     ] }
-    let s = atlas.app.State { repos: [atlas.graph.build("shop", "/shop", move src, n)] }
+    let s = atlas.app.State { repos: [atlas.graph.build("shop", "/shop", move src, atlas.notes.Notes {})] }
     atlas.app.show(mut s, .Repo { repo: "shop" }, .None)
     s.trip = .None
     let d = Desk { w: ui.Scene.open<atlas.app.Msg>(1024, 1440.0, 900.0), p: Post { s: move s }, shell: ui.FakeShell {} }
@@ -95,17 +93,9 @@ test "slash opens search, typing filters and Enter goes there" {
         assert d.p.s.place is .Inside { box_id, .. } && box_id == "cart"
     }
 }
-test "clicking a story plays it, and the tabs and buttons answer clicks without moving the map" {
+test "the edge of a tab answers a click without moving the map" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let d = Desk.open()
-        d.send(.Down { x: 50.0, y: 811.0 })
-        d.send(.Up { x: 50.0, y: 811.0 })
-        assert d.p.s.flow.is_some() && d.p.s.playing
-        d.send(.Key { key: .Right })
-        assert d.p.s.step == 1
-        d.send(.Key { key: .Escape })
-        d.settle()
-        // The edge of a button answers too, not only its text.
         d.send(.Down { x: 41.0, y: HEAD + 32.0 })
         d.send(.Up { x: 41.0, y: HEAD + 32.0 })
         assert d.p.s.place is .World && !d.p.s.dragged
