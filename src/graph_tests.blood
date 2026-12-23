@@ -25,14 +25,6 @@ test "imports, aliases, packages and services become links between boxes" {
         assert show(r.links) == "app>kit ui|app>server /api/list|app>store save|app>track Track|store>@SQLite "
     }
 }
-test "python imports resolve from the package and from the root" {
-    let ix: Map<str, u64> = Map.new()
-    ix.insert("app/store/__init__.py", 0)
-    ix.insert("app/util.py", 1)
-    assert resolve("app/api/main.py", "..store", ix, [], []) == .Some(0)
-    assert resolve("app/api/main.py", "app.util", ix, [], []) == .Some(1)
-    assert resolve("app/api/main.py", "os", ix, [], []) == .None
-}
 test "a request to another repository links the two boxes" {
     provide { std.tasks.PoolTasks } {
         let none = atlas.notes.Notes {}
@@ -62,16 +54,8 @@ test "stories saved by an older version are left out" {
 test "a tsconfig with comments and trailing commas still parses" {
     assert atlas.scan.plain_json(std.bytes.of_str("{ // hi\n\"a//b\": [1,] /* x */ }")) == "{ \n\"a//b\": [1]  }"
 }
-test "request paths match served paths with parameters" {
-    assert path_match("/api/item/*", "/api/item/:id")
-    assert path_match("/api/item/4/x", "/api/item/*")
-    assert !path_match("/api/items", "/api/item/*")
-    assert !path_match("/api", "/api/item")
-}
 test "a wildcard route or a public site never links two repositories" {
     provide { std.tasks.PoolTasks } {
-        assert !path_match("/in/someone", "/*")
-        assert !path_match("/*/x", "/api/x")
         let none = atlas.notes.Notes {}
         let a = build("web", "/w", atlas.scan.Tree { sources: [src("src/page/a.ts", "fetch('https://example.org/api/list')\nconst x = <a href=\"https://linkedin.com/in/me\"/>")] }, none)
         let b = build("feed", "/f", atlas.scan.Tree { sources: [src("server/s.ts", "if (path === '/api/list') {}")] }, none)

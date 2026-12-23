@@ -1,0 +1,171 @@
+/// What an import or a request in the code points at: a file, an outside service, or nothing on the map.
+namespace atlas.target
+
+/// `at` is an index in the files of the repository. `id` is `@name`, as in a link.
+pub enum Target { File { at: u64 }, Service { id: str }, Unknown }
+
+/// How imports find files in one repository. `index` gives each path its place in the list of files.
+pub struct Layout {
+    index: Map<str, u64>
+    aliases: Vec<atlas.scan.Alias> = []
+    packages: Vec<atlas.scan.Alias> = []
+}
+
+/// What `spec` means when the file `from` imports it.
+pub fn Layout.of_import(l: Layout, from: str, spec: str) -> Target {
+    if file_of(l, from, spec) is .Some(at) { return .File { at } }
+    if service_of(spec) is .Some(s) { return .Service { id: "@$s" } }
+    .Unknown
+}
+
+/// What a request reaches from inside the repository that holds `files`.
+pub fn of_call(files: [atlas.graph.File], c: atlas.facts.Endpoint) -> Target {
+    if !is_private(c.host) { return .Service { id: "@${host_name(c.host)}" } }
+    if answer(files, c.path) is .Some(at) { return .File { at } }
+    .Unknown
+}
+
+/// The one other repository that answers a request from repository `home`, and its file. `.None` when `home` answers it, or when several others do.
+pub fn abroad(repos: [atlas.graph.Repo], home: u64, c: atlas.facts.Endpoint) -> Option<(u64, u64)> {
+    // A front end behind a proxy asks for `/api/x` without a host. One word, such as `/settings`, is likelier its own page.
+    if c.host.is_empty() && c.path.split("/").len() < 3 { return .None }
+    if !(of_call(repos[home].files, c) is .Unknown) { return .None }
+    let hit: Option<(u64, u64)> = .None
+    for b in 0..repos.len() {
+        if b == home { continue }
+        if answer(repos[b].files, c.path) is .Some(at) {
+            if hit.is_some() { return .None }
+            hit = .Some((b, at))
+        }
+    }
+    hit
+}
+
+/// The repository file an import points at, or `.None` for a library.
+priv fn file_of(l: Layout, from: str, spec: str) -> Option<u64> {
+    let dir = atlas.graph.parent(from)
+    if from.ends_with(".py") { return resolve_python(dir, spec, l.index) }
+    if spec.starts_with(".") { return probe(atlas.scan.under(dir, spec), l.index) }
+    for a in l.aliases {
+        if a.from.ends_with("*") {
+            let head = a.from[0..a.from.len() - 1].clone()
+            if spec.starts_with(head) {
+                let tail = spec[head.len()..spec.len()].clone()
+                let hit = probe(a.to.replace("*", tail), l.index)
+                if hit.is_some() { return hit }
+            }
+        } else if a.from == spec { return probe(a.to, l.index) }
+    }
+    for p in l.packages {
+        if p.to.is_empty() { continue }
+        if spec == p.from || spec.starts_with("${p.from}/") {
+            let rest = if spec.len() > p.from.len() { spec[p.from.len() + 1..spec.len()].clone() } else { "" }
+            for base in [atlas.scan.under(p.to, rest), atlas.scan.under("${p.to}/src", rest)] {
+                let hit = probe(base, l.index)
+                if hit.is_some() { return hit }
+            }
+        }
+    }
+    .None
+}
+
+priv fn probe(base: str, index: Map<str, u64>) -> Option<u64> {
+    for end in ["", ".ts", ".tsx", ".js", ".jsx", ".mjs", "/index.ts", "/index.tsx", "/index.js", "/index.mjs"] {
+        if index.lookup("$base$end") is .Some(i) { return .Some(i) }
+    }
+    for pair in [(".js", ".ts"), (".js", ".tsx"), (".jsx", ".tsx"), (".mjs", ".mts")] {
+        if base.ends_with(pair.0) {
+            let stem = base[0..base.len() - pair.0.len()].clone()
+            if index.lookup("$stem${pair.1}") is .Some(i) { return .Some(i) }
+        }
+    }
+    .None
+}
+
+priv fn resolve_python(dir: str, spec: str, index: Map<str, u64>) -> Option<u64> {
+    let dots: u64 = 0
+    while dots < spec.len() && spec.byte(dots) == '.' { dots += 1 }
+    let tail = spec[dots..spec.len()].clone()
+    let rest = tail.replace(".", "/")
+    let bases: Vec<str> = []
+    if dots > 0 {
+        let base = dir.clone()
+        for _ in 1..dots { base = atlas.graph.parent(base) }
+        bases.push(move base)
+    } else {
+        let base = dir.clone()
+        loop {
+            bases.push(base.clone())
+            if base.is_empty() { break }
+            base = atlas.graph.parent(base)
+        }
+        bases.push("src")
+    }
+    for b in bases {
+        let full = atlas.scan.under(b, rest)
+        for end in [".py", "/__init__.py"] { if index.lookup("$full$end") is .Some(i) { return .Some(i) } }
+    }
+    .None
+}
+
+/// Libraries and hosts worth drawing as an outside service.
+priv const SERVICES: [(str, str); 45] = [
+    ("node:sqlite", "SQLite"), ("bun:sqlite", "SQLite"), ("better-sqlite3", "SQLite"), ("sqlite3", "SQLite"), ("@libsql/client", "SQLite"),
+    ("pg", "Postgres"), ("postgres", "Postgres"), ("psycopg", "Postgres"), ("psycopg2", "Postgres"), ("asyncpg", "Postgres"), ("@neondatabase/serverless", "Postgres"),
+    ("mysql2", "MySQL"), ("mongodb", "MongoDB"), ("mongoose", "MongoDB"), ("pymongo", "MongoDB"), ("redis", "Redis"), ("ioredis", "Redis"),
+    ("@supabase/supabase-js", "Supabase"), ("firebase", "Firebase"), ("firebase-admin", "Firebase"), ("discord.js", "Discord"), ("discord", "Discord"),
+    ("@slack/web-api", "Slack"), ("@slack/bolt", "Slack"), ("telegraf", "Telegram"), ("stripe", "Stripe"), ("resend", "Resend"),
+    ("@anthropic-ai/sdk", "Claude"), ("@anthropic-ai/claude-agent-sdk", "Claude"), ("anthropic", "Claude"), ("openai", "OpenAI"),
+    ("@aws-sdk/client-s3", "S3"), ("boto3", "AWS"), ("kafkajs", "Kafka"), ("amqplib", "RabbitMQ"), ("bullmq", "Redis"),
+    ("web-push", "Web push"), ("nodemailer", "Email"), ("api.github.com", "GitHub"), ("github.com", "GitHub"), ("api.anthropic.com", "Claude"), ("api.openai.com", "OpenAI"), ("www.youtube.com", "YouTube"), ("i.ytimg.com", "YouTube"), ("@octokit/rest", "GitHub"),
+]
+
+priv fn service_of(key: str) -> Option<str> {
+    for s in SERVICES { if s.0 == key { return .Some(s.1.clone()) } }
+    .None
+}
+
+priv fn is_local(host: str) -> bool {
+    let bare = host.split(":")[0].clone()
+    bare.is_empty() || bare == "*" || bare == "localhost" || bare == "127.0.0.1" || bare == "0.0.0.0" || bare == "[" || !bare.contains(".")
+}
+
+priv fn host_name(host: str) -> str {
+    if service_of(host) is .Some(s) { return s }
+    let bare = host.split(":")[0].clone()
+    if bare.starts_with("www.") { bare[4..bare.len()].clone() } else { bare }
+}
+
+/// True for a host only your own machines can reach.
+priv fn is_private(host: str) -> bool {
+    let bare = host.split(":")[0].clone()
+    is_local(host) || bare.ends_with(".ts.net") || bare.ends_with(".local") || bare.ends_with(".internal") || bare.ends_with(".lan")
+}
+
+/// True when a requested path can reach a served one; `*` stands for one or more segments.
+priv fn path_match(call: str, route: str) -> bool {
+    let a = call.split("/")
+    let b = route.split("/")
+    // `/` and `/*` answer everything, so they say nothing about who was asked.
+    if b.len() < 2 || b[1].is_empty() || b[1].contains("*") || (a.len() > 1 && a[1].contains("*")) { return false }
+    let i: u64 = 0
+    while i < a.len() && i < b.len() {
+        let wild = b[i].contains("*") || b[i].starts_with(":") || b[i].starts_with("$") || b[i].starts_with("{") || b[i].starts_with("<")
+        if wild && i + 1 == b.len() { return true }
+        if !wild && a[i] != b[i] && !a[i].contains("*") { return false }
+        i += 1
+    }
+    a.len() == b.len()
+}
+
+/// Longest served path in `files` that answers `call`, as the index of its file.
+priv fn answer(files: [atlas.graph.File], call: str) -> Option<u64> {
+    let best: Option<u64> = .None
+    let size: u64 = 0
+    for f in 0..files.len() {
+        for r in files[f].facts.routes {
+            if r.path.len() > 1 && r.path.len() > size && path_match(call, r.path) { best = .Some(f); size = r.path.len() }
+        }
+    }
+    best
+}

@@ -1,0 +1,48 @@
+namespace atlas.target
+
+/// What a request for `path` on `host` reaches when one file serves `route`.
+priv fn asked(host: str, path: str, route: str) -> Target {
+    let facts = atlas.facts.Facts { routes: [atlas.facts.Endpoint { host: "", path: route.clone(), line: 1 }] }
+    of_call([atlas.graph.File { path: "serve.ts", box_ix: 0, facts: move facts }], atlas.facts.Endpoint { host: host.clone(), path: path.clone(), line: 1 })
+}
+
+priv fn served(path: str, route: str) -> bool { asked("", path, route) is .File { .. } }
+
+test "python imports resolve from the package and from the root" {
+    let index: Map<str, u64> = Map.new()
+    index.insert("app/store/__init__.py", 0)
+    index.insert("app/util.py", 1)
+    let l = Layout { index: move index }
+    assert l.of_import("app/api/main.py", "..store") is .File { at } && at == 0
+    assert l.of_import("app/api/main.py", "app.util") is .File { at } && at == 1
+    assert l.of_import("app/api/main.py", "os") is .Unknown
+    assert l.of_import("app/api/main.py", "redis") is .Service { id } && id == "@Redis"
+}
+test "request paths match served paths with parameters" {
+    assert served("/api/item/*", "/api/item/:id")
+    assert served("/api/item/4/x", "/api/item/*")
+    assert !served("/api/items", "/api/item/*")
+    assert !served("/api", "/api/item")
+}
+test "a wildcard says nothing about who was asked" {
+    assert !served("/in/someone", "/*")
+    assert !served("/*/x", "/api/x")
+}
+test "a public host is a service even when a file serves the same path" {
+    assert asked("api.github.com", "/api/list", "/api/list") is .Service { id } && id == "@GitHub"
+    assert asked("www.example.org", "/api/list", "/api/list") is .Service { id } && id == "@example.org"
+    assert asked("box.ts.net:9444", "/api/list", "/api/list") is .File { .. }
+    assert asked("localhost:3000", "/other", "/api/list") is .Unknown
+}
+test "a request that two other repositories answer links to neither" {
+    provide { std.tasks.PoolTasks } {
+        let repos: Vec<atlas.graph.Repo> = []
+        for r in [("web", "fetch('/api/orders')"), ("api", "if (p === '/api/orders') {}"), ("old", "if (p === '/api/orders') {}")] {
+            repos.push(atlas.graph.build(r.0, "/", atlas.scan.Tree { sources: [atlas.scan.Source { path: "src/a.ts", bytes: std.bytes.of_str(r.1) }] }, atlas.notes.Notes {}))
+        }
+        let c = atlas.facts.Endpoint { host: "", path: "/api/orders", line: 1 }
+        assert abroad(repos, 0, c).is_none()
+        repos.truncate(2)
+        assert abroad(repos, 0, c) == .Some((1, 0))
+    }
+}
