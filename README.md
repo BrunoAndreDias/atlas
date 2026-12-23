@@ -21,7 +21,7 @@ blood build atlas.main --release -o ./atlas
 ./atlas
 ```
 
-Scroll into a tile or click it to go from all repositories to one, then to a box and its files. Scroll out or press Esc to go back. Coming out of a repository first shows it among its neighbours, and one more step shows the whole map.
+Click a tile to go from all repositories to one, then to a box and its files. Scroll to zoom. Scrolling never opens a tile. Press Esc to go back, or scroll out again once the map fits the window. Coming out of a repository first shows it among its neighbours, and one more step shows the whole map.
 
 In a repository, each box sits left of the boxes it uses. An amber line joins two boxes that call each other. Links that a longer path already shows are hidden until you point at a box.
 

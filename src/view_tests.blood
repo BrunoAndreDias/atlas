@@ -66,7 +66,7 @@ test "a real click on a tile opens it and the Escape key returns" {
         assert d.p.s.place is .Repo { .. }
     }
 }
-test "the keys zoom and fit the map, and the wheel goes into the tile under the pointer" {
+test "the keys zoom and fit the map, and the wheel zooms without going into a tile" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let d = Desk.open()
         let (x, y) = d.find("cart")
@@ -78,7 +78,7 @@ test "the keys zoom and fit the map, and the wheel goes into the tile under the 
         assert d.p.s.cam.z == 1.0
         d.send(.Wheel { x, y, dy: -40.0, precise: true })
         d.settle()
-        assert d.p.s.place is .Inside { box_id, .. } && box_id == "cart"
+        assert d.p.s.place is .Repo { .. } && d.p.s.cam.z > 1.05
     }
 }
 test "slash opens search, typing filters and Enter goes there" {
