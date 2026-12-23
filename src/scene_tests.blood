@@ -20,7 +20,7 @@ test "a link that a longer chain shows is kept but not drawn" {
         assert hidden == 1
     }
 }
-test "every tile gets its own place and the flow reads left to right" {
+test "every tile gets its own place and the links read left to right" {
     provide { std.tasks.PoolTasks } {
         let s = build([sample()], [], .Repo { repo: "shop" })
         for i in 0..s.tiles.len() { for k in i + 1..s.tiles.len() { assert s.tiles[i].x != s.tiles[k].x || s.tiles[i].y != s.tiles[k].y } }
@@ -108,21 +108,15 @@ test "a box nearly everything uses gets the strip below, without lines" {
         for t in s.tiles { if t.id == "z" { for o in s.tiles { assert o.id == "z" || o.y < t.y } } }
     }
 }
-test "a story decides which of two boxes comes first" {
+test "a label decides which of two boxes comes first" {
     provide { std.tasks.PoolTasks } {
-        let s = web("ab ba", "flow Go\nstep b > a | asks")
-        assert lines(s) == "ba=" && !s.guessed && s.flows[0].title == "Go"
-    }
-}
-test "without stories the longest way through stands in, and says so" {
-    provide { std.tasks.PoolTasks } {
-        let s = web("ab bc ad", "")
-        assert s.guessed && s.flows.len() == 1 && s.flows[0].steps.len() == 2 && s.flows[0].steps[1].text == "B uses C."
+        assert lines(web("ab ba", "link b > a | asks")) == "ba="
+        assert lines(web("ab ba", "link a > b | asks")) == "ab="
     }
 }
 test "a line that passes a column stays level across the tiles there" {
     provide { std.tasks.PoolTasks } {
-        let s = web("ab ac bd cd de be ce", "flow Go\nstep a > e | asks\nstep b > e | asks")
+        let s = web("ab ac bd cd de be ce", "link a > e | asks\nlink b > e | asks")
         let passing: u64 = 0
         for k in 0..s.wires.len() {
             let p = s.bends[k]

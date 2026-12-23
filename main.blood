@@ -29,14 +29,9 @@ pub fn main() -> u8 {
                 std.sys.Stdio.eprintln("No repo ${args[1]} on the map.")
                 return 1
             }
-            if verb == "" || verb == "open" { return atlas.window.open(home, place_of(args, 1), "", []) }
+            if verb == "" || verb == "open" { return atlas.window.open(home, place_of(args, 1), "") }
             if verb == "picture" && args.len() > 1 { 
-                let story = args.len() > 3 && args[3].starts_with("story:")
-                let flow: u64 = 0
-                if story { for i in 6..args[3].len() { flow = flow * 10 + (args[3].byte(i).to_u64() & 15) } }
-                let first: Vec<atlas.app.Msg> = []
-                if story { first.push(.Story { flow }) }
-                return atlas.window.open(home, if story { .Repo { repo: args[2].clone() } } else { place_of(args, 2) }, args[1], move first)
+                return atlas.window.open(home, place_of(args, 2), args[1])
             }
             std.sys.Stdio.eprintln("usage: atlas [open [REPO [BOX]]] | picture FILE [REPO [BOX]] | mcp | add DIR... | map [REPO [BOX]]")
             2

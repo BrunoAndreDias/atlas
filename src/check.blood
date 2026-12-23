@@ -1,11 +1,11 @@
 /// Finds the lines an agent wrote about boxes that are not there, so nothing is saved that the map cannot show.
 namespace atlas.check
 
-/// Ends outside this repository. `boxes` is every `repo:box` there is, `drawn` the ones this repository's map shows.
-pub struct Far { boxes: Vec<str> = [], drawn: Vec<str> = [] }
+/// Ends outside this repository. `boxes` is every `repo:box` there is.
+pub struct Far { boxes: Vec<str> = [] }
 /// Each stage judges its own lines against a map built without the lines refused before it.
 @derive(Copy, Eq)
-pub enum Stage { Paths, Boxes, Links, Steps }
+pub enum Stage { Paths, Boxes, Links }
 pub struct Sifted { keep: str = "", bad: Vec<str> = [] }
 
 /// Changes needed to turn one word into the other, ignoring case.
@@ -84,24 +84,6 @@ priv fn link_problem(r: atlas.graph.Repo, far: Far, linked: [str], a: atlas.note
     box_problem(r, a.to)
 }
 
-priv fn step_problem(r: atlas.graph.Repo, far: Far, a: atlas.notes.Arrow) -> Option<str> {
-    for id in [a.from.clone(), a.to.clone()] {
-        if id.starts_with("@") {
-            let linked: Vec<str> = []
-            for l in r.links { if l.to.starts_with("@") { linked.push(l.to.clone()) } }
-            if linked.contains(id) { continue }
-            return .Some(if nearest(id, linked) is .Some(o) { "no link to $id, did you mean $o?" } else { "no link to $id, write its link line first" })
-        }
-        if far.drawn.contains(id) { continue }
-        if id.contains(":") {
-            return .Some(if far.boxes.contains(id) { "no link to $id, write its link line first" } else { missing("box", id, far.boxes) })
-        }
-        let p = box_problem(r, id)
-        if p.is_some() { return p }
-    }
-    .None
-}
-
 priv fn path_problem(r: atlas.graph.Repo, rest: str) -> Option<str> {
     let cells = rest.split("|")
     if cells.len() < 5 { return .None }
@@ -135,10 +117,9 @@ priv fn problem(r: atlas.graph.Repo, far: Far, linked: [str], line: str, stage: 
         return box_problem(r, id)
     }
     if verb == "hide" && stage == .Links { return hide_problem(r, linked, rest) }
-    if line == "flow" && stage == .Steps { return .Some("a flow needs a title") }
-    if (verb == "link" && stage == .Links) || (verb == "step" && stage == .Steps) {
-        let .Some(a) = atlas.notes.arrow(rest) else { return .Some("write it as $verb FROM > TO | text") }
-        return if verb == "link" { link_problem(r, far, linked, a) } else { step_problem(r, far, a) }
+    if verb == "link" && stage == .Links {
+        let .Some(a) = atlas.notes.arrow(rest) else { return .Some("write it as link FROM > TO | text") }
+        return link_problem(r, far, linked, a)
     }
     .None
 }
@@ -147,7 +128,7 @@ priv fn problem(r: atlas.graph.Repo, far: Far, linked: [str], line: str, stage: 
 pub fn looks_far(text: str, places: [str]) -> bool {
     for raw in text.lines() {
         let line = raw.trim()
-        if !line.starts_with("link ") && !line.starts_with("step ") { continue }
+        if !line.starts_with("link ") { continue }
         if atlas.notes.arrow(line[5..line.len()].clone()) is .Some(a) {
             for id in [a.from.clone(), a.to.clone()] { if !id.starts_with("@") && (id.contains(":") || atlas.scan.has(places, id)) { return true } }
         }
@@ -158,7 +139,6 @@ pub fn looks_far(text: str, places: [str]) -> bool {
 /// Takes out the lines of one stage that do not fit, and leaves the others in their order.
 /// `r` is the repository as `text` would leave it, and `saved` the notes from before.
 pub fn sift(text: str, r: atlas.graph.Repo, far: Far, saved: atlas.notes.Notes, stage: Stage) -> Sifted {
-    if stage == .Steps { return sift_flows(text, r, far) }
     let out = Sifted {}
     let linked: Vec<str> = []
     for l in saved.links { if l.to.starts_with("@") { linked.push(l.to.clone()) } }
@@ -174,33 +154,7 @@ pub fn sift(text: str, r: atlas.graph.Repo, far: Far, saved: atlas.notes.Notes, 
     out
 }
 
-/// One bad step holds back its whole flow, because a story with a gap misleads and the agent sends flows whole.
-priv fn sift_flows(text: str, r: atlas.graph.Repo, far: Far) -> Sifted {
-    let out = Sifted {}
-    let flow = ""
-    let told = false
-    let broken = false
-    for raw in text.lines() {
-        let line = raw.trim().clone()
-        if line.is_empty() || line.starts_with("#") { continue }
-        let step = line.starts_with("step ")
-        if line == "flow" || line.starts_with("flow ") {
-            if !broken { out.keep.push(flow) }
-            flow = ""
-            told = true
-            broken = false
-        }
-        let why = problem(r, far, [], line, .Steps)
-        if why is .Some(reason) {
-            out.bad.push(if step && told { "$line: $reason (send its whole flow again)" } else { "$line: $reason" })
-            if told && (step || line == "flow") { broken = true }
-        } else if told && (step || line.starts_with("flow ")) { flow.push("$line\n") } else { out.keep.push("$line\n") }
-    }
-    if !broken { out.keep.push(flow) }
-    out
-}
-
-/// Saved links and steps that lost a box between `before` and `after`. A link to a hidden box is meant to go, so only steps report that.
+/// Saved links that lost a box between `before` and `after`. A link to a hidden box is meant to go, so it is not reported.
 pub fn lost(before: atlas.graph.Repo, after: atlas.graph.Repo, n: atlas.notes.Notes) -> Vec<str> {
     let out: Vec<str> = []
     for l in n.links {
@@ -209,14 +163,6 @@ pub fn lost(before: atlas.graph.Repo, after: atlas.graph.Repo, n: atlas.notes.No
             let there = false
             for b in after.boxes { if b.id == id && !b.files.is_empty() { there = true } }
             if !there { out.push("link ${l.from} > ${l.to}: no box $id") }
-        }
-    }
-    for f in n.flows {
-        for s in f.steps {
-            for id in [s.from.clone(), s.to.clone()] {
-                if id.starts_with("@") || id.contains(":") || box_problem(before, id).is_some() { continue }
-                if box_problem(after, id) is .Some(why) { out.push("flow ${f.title}, step ${s.from} > ${s.to}: $why") }
-            }
         }
     }
     out

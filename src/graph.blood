@@ -25,9 +25,6 @@ pub struct Component {
     files: Vec<u64> = []
 }
 
-pub struct Step { from: str, to: str, text: str }
-pub struct Flow { title: str, steps: Vec<Step> }
-
 pub struct Repo {
     name: str
     root: str
@@ -35,7 +32,6 @@ pub struct Repo {
     boxes: Vec<Component> = []
     links: Vec<Link> = []
     wires: Vec<FileWire> = []
-    flows: Vec<Flow> = []
     packages: Vec<str> = []
     tests: u64 = 0
     lines: u64 = 0
@@ -343,7 +339,7 @@ priv fn link(mut repo: Repo, index: Map<str, u64>, aliases: [atlas.scan.Alias], 
     repo.wires = move wires
 }
 
-/// Applies the names, icons, notes, links and flows an agent wrote.
+/// Applies the names, icons, notes and links an agent wrote.
 priv fn dress(mut repo: Repo, over: atlas.notes.Notes) {
     for n in over.boxes {
         for i in 0..repo.boxes.len() {
@@ -360,9 +356,6 @@ priv fn dress(mut repo: Repo, over: atlas.notes.Notes) {
             if repo.links[i].from == l.from && repo.links[i].to == l.to { repo.links[i].label = l.text.clone(); found = true }
         }
         if !found { repo.links.push(Link { from: l.from.clone(), to: l.to.clone(), kind: .Manual, label: l.text.clone(), uses: [], count: 1 }) }
-    }
-    for f in over.flows {
-        repo.flows.push(Flow { title: f.title.clone(), steps: f.steps.map() { s => Step { from: s.from.clone(), to: s.to.clone(), text: s.text.clone() } } })
     }
     for i in 0..repo.boxes.len() { if repo.boxes[i].files.is_empty() || over.hidden.contains(repo.boxes[i].id) { repo.boxes[i].hidden = true } }
     let gone = over.hidden
