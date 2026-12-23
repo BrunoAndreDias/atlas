@@ -120,3 +120,20 @@ test "without stories the longest way through stands in, and says so" {
         assert s.guessed && s.flows.len() == 1 && s.flows[0].steps.len() == 2 && s.flows[0].steps[1].text == "B uses C."
     }
 }
+test "a line that passes a column stays level across the tiles there" {
+    provide { std.tasks.PoolTasks } {
+        let s = web("ab ac bd cd de be ce", "flow Go\nstep a > e | asks\nstep b > e | asks")
+        let passing: u64 = 0
+        for k in 0..s.wires.len() {
+            let p = s.bends[k]
+            if !s.wires[k].drawn || s.wires[k].back || p.len() <= 2 { continue }
+            passing += 1
+            assert p.len() % 2 == 0
+            for i in 1..p.len() / 2 { assert p[i * 2 - 1].1 == p[i * 2].1 && p[i * 2].0 - p[i * 2 - 1].0 > 100.0 }
+        }
+        assert passing > 0
+    }
+}
+test "a nutrition tracker gets food and not the music of a track" {
+    assert icon_for("nutrition-tracker") == "fork.knife" && icon_for("track") == "music.note"
+}

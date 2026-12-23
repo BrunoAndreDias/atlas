@@ -469,7 +469,7 @@ priv fn wires(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, sc: atlas.scene
     }
 }
 
-priv fn words(e: atlas.graph.Link, full: bool) -> str {
+priv fn say(e: atlas.graph.Link, full: bool) -> str {
     if !e.label.is_empty() { return e.label.clone() }
     if e.kind == .Request { return if e.uses.len() == 1 { shorten(e.uses[0], 26) } else { "${e.uses.len()} requests" } }
     if e.kind == .Package { return "package" }
@@ -478,33 +478,93 @@ priv fn words(e: atlas.graph.Link, full: bool) -> str {
     if e.uses.len() == 1 { first } else { "$first +${e.uses.len() - 1}" }
 }
 
+/// Points along a link, evenly spread over its pieces.
+priv fn points(run: [Bow]) -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = []
+    if run.is_empty() { return out }
+    for i in 0..atlas.labels.POINTS {
+        let far = i.to_f32() / (atlas.labels.POINTS - 1).to_f32() * run.len().to_f32()
+        let q: u64 = 0
+        while q + 1 < run.len() && far >= (q + 1).to_f32() { q += 1 }
+        let t = far - q.to_f32()
+        let n = 1.0 - t
+        let b = run[q]
+        out.push((n * n * b.a.x + 2.0 * n * t * b.b.x + t * t * b.c.x, n * n * b.a.y + 2.0 * n * t * b.b.y + t * t * b.c.y))
+    }
+    out
+}
+
+/// What words on a link must leave readable: each tile and the name under it.
+priv fn solids(mut v: ui.View<atlas.app.Msg>, sc: atlas.scene.Scene, g: atlas.motion.Sight) -> Vec<atlas.labels.Area> {
+    let k = g.k
+    let out: Vec<atlas.labels.Area> = []
+    let (big, small) = sizes(g)
+    for t in sc.tiles {
+        let (line, face, room) = below(sc, t, k)
+        let (x, y) = g.to(t.x, t.y)
+        out.push(atlas.labels.Area { x: x - 24.0 * k, y: y - 56.0 * k, w: 48.0 * k, h: 48.0 * k })
+        out.push(atlas.labels.Area { x: x - 48.0 * k, y: y - 12.0 * k, w: 96.0 * k, h: 40.0 * k })
+        let name = v.measure_text(t.name, ui.Font.aligned(big, ui.FACE_BOLD, .Center))
+        let sub = v.measure_text(line, ui.Font.aligned(small, face, .Center))
+        let wide = (if name > sub { name } else { sub }) + 6.0
+        if wide > room { wide = room }
+        out.push(atlas.labels.Area { x: x - wide / 2.0, y: y + 46.0 * k, w: wide, h: big * 1.3 + small * 1.4 })
+    }
+    out
+}
+
 priv fn labels(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, sc: atlas.scene.Scene, g: atlas.motion.Sight, focus: Option<u64>, told: bool) {
     let k = g.k
     if told || sc.traced || called(g) <= 0.0 || (k / g.grow < 0.45 && focus.is_none()) { return }
-    let size = letters(atlas.motion.clamp(k * 12.0, 10.0 * g.grow, 13.0 * g.grow))
+    let exact = atlas.motion.clamp(k * 12.0, 10.0 * g.grow, 13.0 * g.grow)
+    let size = letters(exact)
     let font = ui.Font.aligned(size, ui.FACE_MONO, .Center)
+    let own = !sc.bends.is_empty()
+    let runs: Vec<Vec<(f32, f32)>> = []
+    let texts: Vec<str> = []
+    let words: Vec<atlas.labels.Words> = []
+    for i in 0..sc.wires.len() {
+        let e = sc.wires[i]
+        let a = lit(sc, e, focus, false)
+        if a < 0.5 { continue }
+        let straight = false
+        let run = if own { points(bows(sc, i, g)) } else {
+            let p = path_of(sc, e, g)
+            straight = p.straight
+            points([Bow { a: p.a, b: p.b, c: p.c }, Bow { a: p.c, b: p.d, c: p.e }])
+        }
+        if run.is_empty() { continue }
+        let text = say(sc.links[e.link], a >= 1.0 && !own)
+        if !text.is_empty() {
+            // Letter sizes come in steps. The exact size keeps the words from jumping along the line during a zoom.
+            words.push(atlas.labels.Words { run: runs.len(), w: v.measure_text(text, font) * exact / size + 12.0, h: exact * 1.45, lift: if straight { exact * 0.3 + 9.0 } else { 0.0 } })
+            texts.push(text)
+        }
+        runs.push(run)
+    }
+    if texts.is_empty() { return }
+    let spots = atlas.labels.place(runs, words, solids(mut v, sc, g))
     v.stack("labels", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        for i in 0..sc.wires.len() {
-            let e = sc.wires[i]
-            let a = lit(sc, e, focus, false)
-            if a < 0.5 { continue }
-            let own = !sc.bends.is_empty()
-            let text = words(sc.links[e.link], a >= 1.0 && !own)
-            if text.is_empty() { continue }
-            let mid = ui.canvas.Pt { x: 0.0, y: 0.0 }
-            let above = false
-            if own {
-                let run = bows(sc, i, g)
-                if run.is_empty() { continue }
-                mid = if run.len() == 1 { run[0].b } else { run[run.len() / 2].a }
-            } else { let p = path_of(sc, e, g); mid = p.c; above = p.straight }
-            let wide = v.measure_text(text, font) + 12.0
-            let y = if above { mid.y - size - 9.0 } else { mid.y - size * 0.7 }
-            let at = ui.Rect.new(mid.x - wide / 2.0, y, wide, size * 1.45)
+        for i in 0..texts.len() {
+            let p = spots[i]
+            let at = ui.Rect.new(p.x, p.y, p.w, p.h)
             let _ = v.paint_rect(ui.PaintRect { at, fill: l.ground.with_alpha(0.94 * called(g)), radius: 5.0 })
-            let _ = v.paint_text(text, ui.PaintText { at, color: l.soft.with_alpha(called(g)), font })
+            let _ = v.paint_text(texts[i], ui.PaintText { at, color: l.soft.with_alpha(called(g)), font })
         }
     }
+}
+
+/// The line under a tile's name with its face, and the room for both.
+priv fn below(sc: atlas.scene.Scene, t: atlas.scene.Tile, k: f32) -> (str, u8, f32) {
+    let room = (sc.step - 10.0) * k - 6.0
+    // What lies beside a lit tile is mostly faded, so its words may be wider than its column.
+    if t.glow != .Off { (t.say.clone(), ui.FACE_BOLD, room * 1.6) } else { (t.sub.clone(), ui.FACE_REGULAR, room) }
+}
+
+/// Letter sizes of a tile's name and of the line under it.
+priv fn sizes(g: atlas.motion.Sight) -> (f32, f32) {
+    let k = g.k
+    (letters(if k * 18.0 < 11.0 * g.grow { 11.0 * g.grow } else { k * 18.0 }), letters(if k * 13.5 < 9.5 * g.grow { 9.5 * g.grow } else { k * 13.5 }))
 }
 
 /// The nearest of a few letter sizes, each about 6% larger than the last. The window stores every size of every letter once, and a zoom through all sizes would fill that store.
@@ -563,8 +623,7 @@ priv fn tile(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, sc: atlas.scene.
         c.line(o.at(-48.0, 0.0), o.at(0.0, -24.0), edge)
         c.line(o.at(0.0, -24.0), o.at(48.0, 0.0), edge)
     })
-    let big = letters(if k * 18.0 < 11.0 * g.grow { 11.0 * g.grow } else { k * 18.0 })
-    let small = letters(if k * 13.5 < 9.5 * g.grow { 9.5 * g.grow } else { k * 13.5 })
+    let (big, small) = sizes(g)
     let named = a * called(g)
     v.stack_at("n", i, ui.Box { w: .Fill, h: .Fill }) { mut v =>
         let q = 46.0 * k
@@ -578,11 +637,10 @@ priv fn tile(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, sc: atlas.scene.
         if named > 0.0 {
             let font = ui.Font.aligned(big, ui.FACE_BOLD, .Center)
             let glows = t.glow != .Off
-            // What lies beside a lit tile is mostly faded, so its words may be wider than its column.
-            let room = ((sc.step - 10.0) * k - 6.0) * (if glows { 1.6 } else { 1.0 })
+            let (line, face, room) = below(sc, t, k)
             let name = fitted(mut v, t.name, font, room)
-            let under = ui.Font.aligned(small, if glows { ui.FACE_BOLD } else { ui.FACE_REGULAR }, .Center)
-            let sub = fitted(mut v, if glows { t.say } else { t.sub }, under, room)
+            let under = ui.Font.aligned(small, face, .Center)
+            let sub = fitted(mut v, line, under, room)
             let nw = std.num.max(v.measure_text(name, font), if glows { v.measure_text(sub, under) } else { 0.0 }) + 8.0
             let ny = y + 46.0 * k
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - nw / 2.0, ny + 2.0, nw, big * 1.2 + small * 1.2), fill: l.ground.with_alpha((if glows { 0.88 } else if l.dark { 0.45 } else { 0.8 }) * called(g)), radius: 6.0 })
@@ -726,7 +784,7 @@ priv fn notes(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.St
                         if !n.side.is_empty() {
                             v.row("gap", ui.Box { w: .Fill }) { mut _v => }
                             let small = ui.Font.sized(11.5, ui.FACE_REGULAR)
-                            v.text("b", fitted(mut v, n.side, small, inner - taken - 18.0), side)
+                            v.text("b", fitted(mut v, n.side, small, inner - taken - (if atlas.app.lit(s) { 18.0 } else { 24.0 })), side)
                         }
                     }
                     if n.kind == .Bar {

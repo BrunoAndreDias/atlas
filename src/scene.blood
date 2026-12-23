@@ -56,7 +56,8 @@ pub struct Scene {
 const CELL_W: f32 = 236.0
 const CELL_H: f32 = 178.0
 
-const ICONS: [(str, str); 62] = [
+const ICONS: [(str, str); 63] = [
+    ("nutrition", "fork.knife"),
     ("sqlite", "cylinder"), ("postgres", "cylinder"), ("redis", "bolt"), ("mongo", "cylinder"), ("mysql", "cylinder"), ("supabase", "cylinder"),
     ("github", "chevron.left.forwardslash.chevron.right"), ("discord", "bubble.left.and.bubble.right"), ("slack", "number"), ("youtube", "play.rectangle"),
     ("claude", "sparkles"), ("openai", "sparkles"), ("storage", "internaldrive"), ("store", "internaldrive"), ("data", "cylinder"), ("db", "cylinder"),
