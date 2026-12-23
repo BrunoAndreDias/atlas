@@ -45,19 +45,96 @@ test "clicking a tile goes inside and Escape comes back" {
         assert s.place is .World && s.came.is_none()
     }
 }
-test "scrolling in goes inside the tile under the pointer and scrolling out leaves" {
+priv fn wheel(mut s: State, x: f32, y: f32, dy: f32, n: u64) needs { std.sys.Fs, std.tasks.Tasks } {
+    for _ in 0..n { s.now += 16_000_000; tell(mut s, .Wheel { x, y, dx: 0.0, dy, zoom: false, w: 1200.0, h: 700.0 }) }
+}
+
+test "scrolling in only zooms, on a tile and on the overview, and a click still goes inside" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let s = opened()
-        for _ in 0..12 {
-            s.now += 16_000_000
-            let (x, y) = middle(s, "db")
-            if s.place is .Repo { .. } { tell(mut s, .Wheel { x, y, dx: 0.0, dy: -60.0, zoom: false, w: 1200.0, h: 700.0 }) }
-        }
+        let (x, y) = middle(s, "db")
+        wheel(mut s, x, y, -60.0, 60)
+        settle(mut s)
+        assert s.place is .Repo { .. } && s.trip.is_none() && s.cam.z == 6.0
+        let (x2, y2) = middle(s, "db")
+        assert near(x, x2) && near(y, y2)
+        tell(mut s, .Down { x, y })
+        tell(mut s, .Up { x, y, w: 1200.0, h: 700.0 })
         settle(mut s)
         assert s.place is .Inside { box_id, .. } && box_id == "db"
-        for _ in 0..6 { s.now += 16_000_000; tell(mut s, .Wheel { x: 600.0, y: 350.0, dx: 0.0, dy: 60.0, zoom: false, w: 1200.0, h: 700.0 }) }
+        tell(mut s, .World)
         settle(mut s)
-        assert s.place is .Repo { .. }
+        let (rx, ry) = middle(s, "shop")
+        wheel(mut s, rx, ry, -60.0, 60)
+        settle(mut s)
+        assert s.place is .World && s.cam.z == 6.0
+    }
+}
+test "scrolling out stops when the map fits, and a new scroll goes up a level" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = opened()
+        wheel(mut s, 300.0, 200.0, -60.0, 5)
+        wheel(mut s, 300.0, 200.0, 60.0, 60)
+        settle(mut s)
+        assert s.place is .Repo { .. } && s.cam.z == 1.0
+        wheel(mut s, 300.0, 200.0, 60.0, 6)
+        settle(mut s)
+        assert s.place is .World
+    }
+}
+test "scrolling in right after leaving a screen does not go back into it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for pause in [20_000_000u64, 300_000_000, 700_000_000] {
+            let s = opened()
+            tell(mut s, .Open { repo: "shop", box_id: "cart" })
+            settle(mut s)
+            tell(mut s, .Back)
+            s.now += pause
+            wheel(mut s, 600.0, 350.0, -40.0, 90)
+            settle(mut s)
+            assert s.place is .Repo { .. } && s.cam.z > 1.0
+        }
+        let s = opened()
+        tell(mut s, .Open { repo: "shop", box_id: "cart" })
+        settle(mut s)
+        wheel(mut s, 600.0, 350.0, 60.0, 20)
+        wheel(mut s, 600.0, 350.0, -40.0, 90)
+        settle(mut s)
+        assert s.place is .Repo { .. } && s.cam.z > 1.0
+    }
+}
+test "scrolling back in after a short pause returns to the screen, and rings no box on it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = opened()
+        s.repos.push(atlas.graph.build("till", "/till", atlas.scan.Tree { sources: [src("a/a.ts", "")] }, atlas.notes.Notes {}))
+        wheel(mut s, 600.0, 350.0, 40.0, 1)
+        assert s.came.is_some()
+        s.now += 200_000_000
+        wheel(mut s, 600.0, 350.0, -40.0, 1)
+        settle(mut s)
+        assert s.place is .Repo { .. } && s.came.is_none()
+    }
+}
+test "zooming in on the overview removes the ring" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = opened()
+        s.repos.push(atlas.graph.build("till", "/till", atlas.scan.Tree { sources: [src("a/a.ts", "")] }, atlas.notes.Notes {}))
+        tell(mut s, .Back)
+        settle(mut s)
+        assert s.came.is_some()
+        wheel(mut s, 600.0, 350.0, -40.0, 1)
+        assert s.place is .World && s.came.is_none()
+    }
+}
+test "a small scroll right after a click does not cancel it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = opened()
+        let (x, y) = middle(s, "cart")
+        tell(mut s, .Down { x, y })
+        tell(mut s, .Up { x, y, w: 1200.0, h: 700.0 })
+        wheel(mut s, x, y, -5.0, 1)
+        settle(mut s)
+        assert s.place is .Inside { .. }
     }
 }
 test "dragging moves the map and does not open a tile" {
@@ -92,11 +169,11 @@ priv fn rolled(mut s: State, n: u64, dy: f32, at: str) -> f32 needs { std.sys.Fs
     }
     jolt
 }
-test "the wheel moves between screens without jolts, also when it lets go" {
+test "the wheel leaves a screen without jolts, also when it lets go" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let s = opened()
-        assert rolled(mut s, 6, -35.0, "cart") < 0.35
-        assert s.place is .Inside { .. } && s.trip.is_none()
+        tell(mut s, .Open { repo: "shop", box_id: "cart" })
+        settle(mut s)
         assert rolled(mut s, 6, 35.0, "cart") < 0.35
         assert s.place is .Repo { .. } && s.trip.is_none()
     }
@@ -104,23 +181,27 @@ test "the wheel moves between screens without jolts, also when it lets go" {
 test "a touch of the wheel goes back to where it was" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let s = opened()
-        let _ = rolled(mut s, 1, -10.0, "cart")
-        assert s.place is .Repo { .. } && s.trip.is_none()
+        tell(mut s, .Open { repo: "shop", box_id: "cart" })
+        settle(mut s)
+        let _ = rolled(mut s, 1, 10.0, "cart")
+        assert s.place is .Inside { .. } && s.trip.is_none()
     }
 }
-test "turning the wheel back halfway returns without a jump" {
+test "turning the wheel back early returns to the screen without a jump" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let s = opened()
-        let (x, y) = middle(s, "cart")
-        for _ in 0..5 { s.now += 16_000_000; tell(mut s, .Wheel { x, y, dx: 0.0, dy: -40.0, zoom: false, w: 1200.0, h: 700.0 }) }
-        let (inner, before) = sights(s, s.now, 1200.0, 700.0)
-        let .Some(outer) = before else { assert false; return }
-        for _ in 0..5 { tell(mut s, .Wheel { x, y, dx: 0.0, dy: 40.0, zoom: false, w: 1200.0, h: 700.0 }) }
-        let (outer2, after) = sights(s, s.now, 1200.0, 700.0)
-        let .Some(inner2) = after else { assert false; return }
-        assert near(outer.x, outer2.x) && near(outer.k * 100.0, outer2.k * 100.0) && near(inner.y, inner2.y)
+        tell(mut s, .Open { repo: "shop", box_id: "cart" })
         settle(mut s)
-        assert s.place is .Repo { .. }
+        wheel(mut s, 600.0, 350.0, 40.0, 4)
+        let (outer, before) = sights(s, s.now, 1200.0, 700.0)
+        let .Some(inner) = before else { assert false; return }
+        tell(mut s, .Wheel { x: 600.0, y: 350.0, dx: 0.0, dy: -40.0, zoom: false, w: 1200.0, h: 700.0 })
+        let (inner2, after) = sights(s, s.now, 1200.0, 700.0)
+        let .Some(outer2) = after else { assert false; return }
+        assert near(outer.x, outer2.x) && near(outer.k * 100.0, outer2.k * 100.0) && near(inner.y, inner2.y)
+        wheel(mut s, 600.0, 350.0, -40.0, 4)
+        settle(mut s)
+        assert s.place is .Inside { .. }
     }
 }
 test "coming out of a repository keeps it in the middle first, and then shows the whole map" {
@@ -221,19 +302,14 @@ test "among files the wheel only zooms, and the point under the pointer stays in
         assert camera(s, s.now).z > 1.3
     }
 }
-test "a wheel that keeps rolling after a change of screen does not zoom the new one" {
+test "a wheel that keeps rolling out after a change of screen does not leave the new one" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let s = opened()
-        let (x, y) = middle(s, "cart")
-        for _ in 0..90 {
-            s.now += 16_000_000
-            tell(mut s, .Wheel { x, y, dx: 0.0, dy: -40.0, zoom: false, w: 1200.0, h: 700.0 })
-        }
-        assert s.place is .Inside { .. } && s.cam.z == 1.0
-        s.now += 400_000_000
-        tell(mut s, .Wheel { x: 5.0, y: 5.0, dx: 0.0, dy: -40.0, zoom: false, w: 1200.0, h: 700.0 })
+        tell(mut s, .Open { repo: "shop", box_id: "cart" })
         settle(mut s)
-        assert s.cam.z > 1.0
+        wheel(mut s, 600.0, 350.0, 40.0, 90)
+        settle(mut s)
+        assert s.place is .Repo { .. } && s.cam.z == 1.0
     }
 }
 test "the window starts dark and the button switches it" {
