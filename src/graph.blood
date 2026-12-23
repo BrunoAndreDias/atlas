@@ -116,7 +116,7 @@ pub fn build(name: str, root: str, move tree: atlas.scan.Tree, over: atlas.notes
     repo
 }
 
-priv fn covers(pattern: str, path: str) -> bool {
+pub fn covers(pattern: str, path: str) -> bool {
     if pattern.ends_with("*") { return path.starts_with(pattern[0..pattern.len() - 1]) }
     path == pattern || path.starts_with("$pattern/")
 }

@@ -14,7 +14,7 @@ pub struct Notes { boxes: Vec<BoxNote> = [], links: Vec<Arrow> = [], hidden: Vec
 
 priv fn cell(parts: [str], i: u64) -> str { if i < parts.len() { parts[i].trim().clone() } else { "" } }
 
-priv fn arrow(rest: str) -> Option<Arrow> {
+pub fn arrow(rest: str) -> Option<Arrow> {
     let parts = rest.split("|")
     let ends = parts[0].split(">")
     if ends.len() != 2 { return .None }

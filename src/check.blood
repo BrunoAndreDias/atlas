@@ -1,0 +1,161 @@
+/// Finds the lines an agent wrote about boxes that are not there, so nothing is saved that the map cannot show.
+namespace atlas.check
+
+/// Ends outside this repository. `boxes` is every `repo:box` there is, `drawn` the ones this repository's map shows.
+pub struct Far { boxes: Vec<str> = [], drawn: Vec<str> = [] }
+pub struct Sifted { keep: str = "", bad: Vec<str> = [] }
+
+/// Changes needed to turn one word into the other, ignoring case.
+priv fn distance(left: str, right: str) -> u64 {
+    let a = std.text.ascii_lower_str(left)
+    let b = std.text.ascii_lower_str(right)
+    let row: Vec<u64> = []
+    for j in 0..b.len() + 1 { row.push(j) }
+    for i in 0..a.len() {
+        let diagonal = row[0]
+        row[0] = i + 1
+        for j in 0..b.len() {
+            let above = row[j + 1]
+            let swap = diagonal + (if a.byte(i) == b.byte(j) { 0u64 } else { 1u64 })
+            row[j + 1] = std.num.min(swap, std.num.min(above, row[j]) + 1)
+            diagonal = above
+        }
+    }
+    row[b.len()]
+}
+
+pub fn nearest(word: str, options: [str]) -> Option<str> {
+    let best: Option<str> = .None
+    let least = std.num.max(1u64, word.len() / 3) + 1
+    for o in options {
+        let d = distance(word, o)
+        if d < least { least = d; best = .Some(o.clone()) }
+    }
+    best
+}
+
+priv fn missing(what: str, id: str, options: [str]) -> str {
+    if nearest(id, options) is .Some(o) { "no $what $id, did you mean $o?" } else { "no $what $id" }
+}
+
+priv fn seen(r: atlas.graph.Repo) -> Vec<str> {
+    let out: Vec<str> = []
+    for b in r.boxes { if !b.hidden { out.push(b.id.clone()) } }
+    out
+}
+
+priv fn services(r: atlas.graph.Repo) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in r.links { if l.to.starts_with("@") && l.kind != .Manual && !out.contains(l.to) { out.push(l.to.clone()) } }
+    out
+}
+
+/// Why `id` is not a box on this map, or `.None` when it is one.
+priv fn box_problem(r: atlas.graph.Repo, id: str) -> Option<str> {
+    for b in r.boxes {
+        if b.id == id {
+            if b.files.is_empty() { return .Some("box $id owns no files") }
+            return if b.hidden { .Some("box $id is hidden") } else { .None }
+        }
+    }
+    for b in r.boxes { if !b.hidden && std.text.ascii_lower_str(b.name) == std.text.ascii_lower_str(id) { return .Some("no box $id, did you mean ${b.id}?") } }
+    .Some(missing("box", id, seen(r)))
+}
+
+priv fn link_problem(r: atlas.graph.Repo, far: Far, a: atlas.notes.Arrow) -> Option<str> {
+    let from = box_problem(r, a.from)
+    if from.is_some() { return from }
+    if a.to.starts_with("@") {
+        // A new service is fine. The same one in other capitals would draw it twice.
+        for s in services(r) { if s != a.to && std.text.ascii_lower_str(s) == std.text.ascii_lower_str(a.to) { return .Some("the code already links $s, use that name") } }
+        return .None
+    }
+    if a.to.contains(":") { return if far.boxes.contains(a.to) { .None } else { .Some(missing("box", a.to, far.boxes)) } }
+    box_problem(r, a.to)
+}
+
+priv fn step_problem(r: atlas.graph.Repo, far: Far, a: atlas.notes.Arrow) -> Option<str> {
+    for id in [a.from.clone(), a.to.clone()] {
+        if id.starts_with("@") {
+            let linked: Vec<str> = []
+            for l in r.links { if l.to.starts_with("@") { linked.push(l.to.clone()) } }
+            if linked.contains(id) { continue }
+            return .Some(if nearest(id, linked) is .Some(o) { "no link to $id, did you mean $o?" } else { "no link to $id, write its link line first" })
+        }
+        if far.drawn.contains(id) { continue }
+        if id.contains(":") {
+            return .Some(if far.boxes.contains(id) { "no link to $id, write its link line first" } else { missing("box", id, far.boxes) })
+        }
+        let p = box_problem(r, id)
+        if p.is_some() { return p }
+    }
+    .None
+}
+
+priv fn problem(r: atlas.graph.Repo, far: Far, line: str) -> Option<str> {
+    let cut = line.find(" ") ?? line.len()
+    let verb = line[0..cut].clone()
+    let rest = line[cut..line.len()].trim().clone()
+    if verb == "box" {
+        let cells = rest.split("|")
+        if cells.len() > 4 {
+            for p in cells[4].split(" ") {
+                if p.is_empty() { continue }
+                let found = for f in r.files { if atlas.graph.covers(p, f.path) { break true } } else { false }
+                if !found { return .Some("no source file in $p") }
+            }
+        }
+        let id = cells[0].trim().clone()
+        for b in r.boxes { if b.id == id && !b.files.is_empty() { return .None } }
+        return box_problem(r, id)
+    }
+    if line == "flow" { return .Some("a flow needs a title") }
+    if verb == "hide" && !rest.starts_with("@") {
+        for b in r.boxes { if b.id == rest { return .None } }
+        return .Some(missing("box", rest, seen(r)))
+    }
+    if verb == "link" || verb == "step" {
+        let .Some(a) = atlas.notes.arrow(rest) else { return .Some("write it as $verb FROM > TO | text") }
+        return if verb == "link" { link_problem(r, far, a) } else { step_problem(r, far, a) }
+    }
+    .None
+}
+
+/// True when a line names something in another repository, which costs reading them all.
+pub fn looks_far(text: str, places: [str]) -> bool {
+    for raw in text.lines() {
+        let line = raw.trim()
+        if !line.starts_with("link ") && !line.starts_with("step ") { continue }
+        if atlas.notes.arrow(line[5..line.len()].clone()) is .Some(a) {
+            for id in [a.from.clone(), a.to.clone()] { if !id.starts_with("@") && (id.contains(":") || atlas.scan.has(places, id)) { return true } }
+        }
+    }
+    false
+}
+
+/// Splits `text` into the lines to save and the reasons for the rest. `r` is the repository as `text` would leave it.
+/// One bad step holds back its whole flow, because a story with a gap misleads and the agent sends flows whole.
+pub fn sift(text: str, r: atlas.graph.Repo, far: Far) -> Sifted {
+    let out = Sifted {}
+    let flow = ""
+    let told = false
+    let broken = false
+    for raw in text.lines() {
+        let line = raw.trim().clone()
+        if line.is_empty() || line.starts_with("#") { continue }
+        let step = line.starts_with("step ")
+        if line == "flow" || line.starts_with("flow ") {
+            if !broken { out.keep.push(flow) }
+            flow = ""
+            told = true
+            broken = false
+        }
+        let why = problem(r, far, line)
+        if why is .Some(reason) {
+            out.bad.push(if step && told { "$line: $reason (send its whole flow again)" } else { "$line: $reason" })
+            if told && (step || line == "flow") { broken = true }
+        } else if told && (step || line.starts_with("flow ")) { flow.push("$line\n") } else { out.keep.push("$line\n") }
+    }
+    if !broken { out.keep.push(flow) }
+    out
+}
