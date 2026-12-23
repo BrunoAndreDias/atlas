@@ -7,6 +7,8 @@ const TIGHT: f32 = 216.0
 const ROW: f32 = 168.0
 /// Room for a link that passes a column without stopping.
 const LANE: f32 = 44.0
+/// Half the width over which a passing link stays level, so it does not cut through the name of the tile above it.
+const LEVEL: f32 = 58.0
 /// Height of the strip below.
 pub const BAND: f32 = 178.0
 
@@ -276,7 +278,11 @@ priv fn lay(mut s: atlas.scene.Scene, order: [u64], rank: [u64], shared: [bool])
             let b = s.tiles[w.to]
             if w.back { bends.push((a.x, a.y - 62.0)); bends.push((b.x, b.y - 62.0)) } else {
                 bends.push((a.x + 52.0, a.y))
-                for i in lanes[k] { bends.push((side + (column[i].to_f32() + 0.5) * step, g.y[i] + tall / 2.0)) }
+                for i in lanes[k] {
+                    let x = side + (column[i].to_f32() + 0.5) * step
+                    bends.push((x - LEVEL, g.y[i] + tall / 2.0))
+                    bends.push((x + LEVEL, g.y[i] + tall / 2.0))
+                }
                 bends.push((b.x - 52.0, b.y))
             }
         }
