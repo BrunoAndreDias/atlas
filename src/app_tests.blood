@@ -320,3 +320,81 @@ test "the window starts dark and the button switches it" {
         assert s.light
     }
 }
+
+/// A box with two levels of crowded folders, open on the inner one.
+priv fn deep() -> State needs { std.tasks.Tasks } {
+    let files: Vec<atlas.scan.Source> = []
+    for i in 0..30u64 { files.push(src("src/big/a/b/f${i}.ts", "")); files.push(src("src/big/a/g${i}.ts", "")); files.push(src("src/big/h${i}.ts", "")) }
+    // Enough other code that `big` stays one box.
+    for i in 0..40u64 { for d in ["one", "two", "three", "four"] { files.push(src("src/$d/f${i}.ts", "")) } }
+    let s = State { repos: [atlas.graph.build("shop", "/shop", atlas.scan.Tree { sources: move files }, atlas.notes.Notes {})] }
+    for prefix in ["", "src/big/a", "src/big/a/b"] { show(mut s, .Inside { repo: "shop", box_id: "big", prefix: prefix.clone() }, .None); settle(mut s) }
+    s
+}
+test "scrolling out of a folder two levels down goes to its box, and a touch goes back" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = deep()
+        assert s.scene.tiles.len() == 30
+        wheel(mut s, 600.0, 350.0, 10.0, 1)
+        settle(mut s)
+        assert s.place is .Inside { prefix, .. } && prefix == "src/big/a/b"
+        wheel(mut s, 600.0, 350.0, 60.0, 90)
+        settle(mut s)
+        assert s.place is .Inside { prefix, .. } && prefix.is_empty()
+    }
+}
+test "scrolling out of a box that has no tile goes up one level and stops there" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = opened()
+        for b in mut s.repos[0].boxes { if b.id == "cart" { b.hidden = true } }
+        tell(mut s, .Open { repo: "shop", box_id: "cart" })
+        settle(mut s)
+        wheel(mut s, 600.0, 350.0, 60.0, 5)
+        s.now += 200_000_000
+        wheel(mut s, 600.0, 350.0, 60.0, 200)
+        settle(mut s)
+        assert s.place is .Repo { .. }
+        wheel(mut s, 600.0, 350.0, 60.0, 6)
+        settle(mut s)
+        assert s.place is .World
+    }
+}
+test "a touch of the wheel leaves the notes as they were" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for open in [true, false] {
+            let s = opened()
+            tell(mut s, .Open { repo: "shop", box_id: "cart" })
+            settle(mut s)
+            if !open { tell(mut s, .Notes) }
+            wheel(mut s, 600.0, 350.0, 10.0, 1)
+            settle(mut s)
+            assert s.place is .Inside { .. } && s.notes_open == open
+        }
+    }
+}
+test "a touch of the wheel keeps the chosen file" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = opened()
+        tell(mut s, .Open { repo: "shop", box_id: "cart" })
+        settle(mut s)
+        let (x, y) = middle(s, "src/cart/cart.ts")
+        tell(mut s, .Down { x, y })
+        tell(mut s, .Up { x, y, w: 1200.0, h: 700.0 })
+        let before = s.picked
+        assert before.is_some()
+        wheel(mut s, 600.0, 350.0, 10.0, 1)
+        settle(mut s)
+        assert s.place is .Inside { .. } && s.picked == before && s.notes_open
+    }
+}
+test "a scroll out that starts right after a jump from search still leaves" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = opened()
+        tell(mut s, .Open { repo: "shop", box_id: "cart" })
+        settle(mut s)
+        tell(mut s, .Open { repo: "shop", box_id: "db" })
+        wheel(mut s, 600.0, 350.0, 60.0, 90)
+        settle(mut s)
+        assert s.place is .Repo { .. }
+    }
+}
