@@ -160,8 +160,8 @@ pub fn parent(path: str) -> str {
     path[0..cut].clone()
 }
 
-/// Adds one use to the link between two ends, creating it the first time.
-pub fn add(mut links: Vec<Link>, mut seen: Map<str, u64>, from: str, to: str, kind: LinkKind, uses: [str]) {
+/// Adds one use to the link between two ends, creating it the first time. Returns its place in `links`.
+pub fn add(mut links: Vec<Link>, mut seen: Map<str, u64>, from: str, to: str, kind: LinkKind, uses: [str]) -> u64 {
     let key = "$from>$to"
     let at = if seen.lookup(key) is .Some(i) { i } else {
         links.push(Link { from: from.clone(), to: to.clone(), kind, label: "", uses: [], count: 0 })
@@ -170,6 +170,7 @@ pub fn add(mut links: Vec<Link>, mut seen: Map<str, u64>, from: str, to: str, ki
     }
     links[at].count += 1
     for u in uses { if links[at].uses.len() < 40 && !links[at].uses.contains(u) { links[at].uses.push(u.clone()) } }
+    at
 }
 
 priv fn link(mut repo: Repo, layout: atlas.target.Layout) {
@@ -275,9 +276,8 @@ pub fn across(repos: [Repo]) -> Vec<Link> {
         }
         for l in repos[a].links {
             if l.kind == .Manual && l.to.contains(":") && !is_hidden(repos, "${repos[a].name}:${l.from}") && !is_hidden(repos, l.to) {
-                let before = links.len()
-                add(mut links, mut seen, "${repos[a].name}:${l.from}", l.to, .Manual, [])
-                if links.len() > before { links[before].label = l.label.clone() }
+                let at = add(mut links, mut seen, "${repos[a].name}:${l.from}", l.to, .Manual, [])
+                links[at].label = l.label.clone()
             }
         }
     }

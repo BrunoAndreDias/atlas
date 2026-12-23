@@ -95,3 +95,13 @@ test "a hidden box takes no part in links between repositories" {
         assert show(across([web, feed])) == ""
     }
 }
+test "a label stays on a link between repositories that the code already shows" {
+    provide { std.tasks.PoolTasks } {
+        let n = atlas.notes.Notes {}
+        let _ = atlas.notes.apply(mut n, "link page > feed:server | reads snapshot")
+        let web = build("web", "/w", atlas.scan.Tree { sources: [src("src/page/a.ts", "fetch('/api/snapshot')")] }, n)
+        let feed = build("feed", "/f", atlas.scan.Tree { sources: [src("server/s.ts", "if (p === '/api/snapshot') {}")] }, atlas.notes.Notes {})
+        let links = across([web, feed])
+        assert links.len() == 1 && links[0].kind == .Request && links[0].label == "reads snapshot"
+    }
+}
