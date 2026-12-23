@@ -88,11 +88,17 @@ test "a python from-import reaches each submodule it names" {
     assert reached(l, "app/main.py", "app", ["util"]) == "1:util"
     assert reached(l, "lone/main.py", ".", ["util"]) == "3:util"
 }
-test "a host with holes in it is named without the stray dots" {
-    for host in [".example.com", "api..example.com", "example.com.", ".example.com:8080"] {
-        assert asked(host, "/x", "/api/list") is .Service { id } && (id == "@example.com" || id == "@api.example.com")
+test "a public host with a part known only at run time stays an outside service" {
+    for c in [("*.example.com", "@example.com"), ("api.*.example.com:8080", "@api.example.com"), ("api-*.example.com", "@api.example.com"), ("api.*", "@api"), ("www.*", "@www"), ("app.*.", "@app")] {
+        assert asked(c.0, "/api/list", "/api/list") is .Service { id } && id == c.1
     }
-    assert asked(".", "/api/list", "/api/list") is .File { .. }
+    for host in ["*", "*.*", "*:3000", "localhost*", "127.0.0.1*", "backend-*", "*.ts.net", "example.local."] {
+        assert asked(host, "/api/list", "/api/list") is .File { .. }
+    }
+}
+test "a private address with a part known only at run time is private" {
+    for host in ["192.168.1.*:3000", "192.168.*", "10.*.*.*", "172.16.*.4", "100.64.1.2*"] { assert asked(host, "/api/list", "/api/list") is .File { .. } }
+    for host in ["192.*.1.1", "172.32.0.*", "8.8.8.*", "10.*.example.com"] { assert asked(host, "/api/list", "/api/list") is .Service { .. } }
 }
 test "an address on your own network is not an outside service" {
     for host in ["10.0.0.2", "172.16.0.1", "172.31.255.9:80", "192.168.1.20:3000", "100.64.0.1", "100.127.1.1"] {
@@ -111,4 +117,13 @@ test "an exact route beats a parameter route, however long" {
     assert of_call(files, atlas.facts.Endpoint { host: "", path: "/api/item/new", line: 1 }) is .File { at } && at == 1
     assert of_call(files, atlas.facts.Endpoint { host: "", path: "/api/item/7", line: 1 }) is .File { at } && at == 0
     assert of_call(files, atlas.facts.Endpoint { host: "", path: "/api/item/*", line: 1 }) is .File { at } && at == 0
+}
+test "an id known only at run time goes to the parameter route, not a fixed word beside it" {
+    let files: Vec<atlas.graph.File> = []
+    for route in ["/api/item/:id", "/api/item/export"] {
+        let facts = atlas.facts.Facts { routes: [atlas.facts.Endpoint { host: "", path: route.clone(), line: 1 }] }
+        files.push(atlas.graph.File { path: "a.ts", box_ix: 0, facts: move facts })
+    }
+    assert of_call(files, atlas.facts.Endpoint { host: "", path: "/api/item/*", line: 1 }) is .File { at } && at == 0
+    assert of_call(files, atlas.facts.Endpoint { host: "", path: "/api/item/export", line: 1 }) is .File { at } && at == 1
 }

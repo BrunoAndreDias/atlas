@@ -120,3 +120,12 @@ test "python submodules named by a from-import get their own wires" {
         assert r.wires.len() == 2 && r.wires[0].uses.len() == 1 && r.wires[1].uses.len() == 1
     }
 }
+test "a host known only in part is not answered by a local route" {
+    provide { std.tasks.PoolTasks } {
+        let r = build("a", "/a", atlas.scan.Tree { sources: [
+            src("web/w.ts", "fetch(`https://api.$${DOMAIN}/api/users`)\nfetch(`http://192.168.1.$${n}:3000/api/users`)"),
+            src("api/a.ts", "app.get('/api/users', f)"),
+        ] }, atlas.notes.Notes {})
+        assert show(r.links) == "web>@api /api/users|web>api /api/users"
+    }
+}
