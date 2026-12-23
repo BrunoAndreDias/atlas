@@ -34,6 +34,12 @@ pub fn main() -> u8 {
                 let last = args[args.len() - 1].clone()
                 let story = args.len() > 3 && last.starts_with("story:")
                 let changes = args.len() > 3 && last.starts_with("changes:")
+                if changes {
+                    let path = last[8..last.len()].clone()
+                    let found = false
+                    for p in atlas.work.places(home) { if p.name == args[2] { found = atlas.work.load(home, p).file_at(path).is_some() } }
+                    if !found { std.sys.Stdio.eprintln("No file $path in ${args[2]} on the map."); return 1 }
+                }
                 let flow: u64 = 0
                 if story { for i in 6..last.len() { flow = flow * 10 + (last.byte(i).to_u64() & 15) } }
                 let first: Vec<atlas.app.Msg> = []
