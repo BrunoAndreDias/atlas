@@ -28,6 +28,10 @@ pub struct Look {
     shade: f32
 }
 
+/// Ordinary links are blue. Amber is kept for two boxes that call each other.
+pub const LINK: u64 = 0
+pub const MUTUAL: u64 = 6
+
 priv fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
 
 pub fn light() -> Look {

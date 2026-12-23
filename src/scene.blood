@@ -16,20 +16,36 @@ pub struct Tile {
     role: Role
     col: u64 = 0
     row: u64 = 0
+    /// Middle of the tile's top face on the map.
+    x: f32 = 0.0
+    y: f32 = 0.0
     /// Index of the file this tile stands for, when it is one file.
     file: Option<u64> = .None
 }
 
+/// `two` when the tiles use each other. `back` when the link runs right to left.
 @derive(Copy)
-pub struct Wire { from: u64, to: u64, link: u64, drawn: bool }
+pub struct Wire { from: u64, to: u64, link: u64, drawn: bool, two: bool = false, back: bool = false }
 
 pub struct Scene {
     tiles: Vec<Tile> = []
     wires: Vec<Wire> = []
     links: Vec<atlas.graph.Link> = []
-    cols: u64 = 1
-    rows: u64 = 1
+    w: f32 = CELL_W
+    h: f32 = CELL_H
+    /// Between two columns, which is the room a name has.
+    step: f32 = CELL_W
+    /// The points each link runs through, in the order of `wires`. Only a repository has them.
+    bends: Vec<Vec<(f32, f32)>> = []
+    /// Top of the strip that holds the boxes nearly everything uses.
+    band: Option<f32> = .None
+    flows: Vec<atlas.graph.Flow> = []
+    /// The flow was worked out from the links, not written by anyone.
+    guessed: bool = false
 }
+
+const CELL_W: f32 = 236.0
+const CELL_H: f32 = 178.0
 
 const ICONS: [(str, str); 62] = [
     ("sqlite", "cylinder"), ("postgres", "cylinder"), ("redis", "bolt"), ("mongo", "cylinder"), ("mysql", "cylinder"), ("supabase", "cylinder"),
@@ -99,9 +115,15 @@ pub fn repo_at(repos: [atlas.graph.Repo], name: str) -> Option<u64> {
 }
 
 pub fn build(repos: [atlas.graph.Repo], cross: [atlas.graph.Link], at: Place) -> Scene {
+    if at is .Repo { repo } {
+        let .Some(r) = repo_at(repos, repo) else { return Scene {} }
+        let s = boxes(repos[r], cross)
+        atlas.layers.arrange(mut s, repos[r].flows)
+        return s
+    }
     let s = match at {
         .World => world(repos, cross)
-        .Repo { repo } => if repo_at(repos, repo) is .Some(r) { boxes(repos[r], cross) } else { Scene {} }
+        .Repo { .. } => Scene {}
         .Inside { repo, box_id, prefix } => if repo_at(repos, repo) is .Some(r) { inside(repos[r], box_id, prefix) } else { Scene {} }
     }
     thin(mut s)
@@ -152,6 +174,16 @@ priv fn boxes(r: atlas.graph.Repo, cross: [atlas.graph.Link]) -> Scene {
         } else if l.to.starts_with(mine) {
             let id = l.to[mine.len()..l.to.len()].clone()
             if index_of(s, id) is .Some(b) { let a = outside(mut s, l.from); wire(mut s, mut seen, a, b, l) }
+        }
+    }
+    // A story may join two boxes that the code does not.
+    for f in r.flows {
+        for p in f.steps {
+            let .Some(a) = index_of(s, p.from) else { continue }
+            let .Some(b) = index_of(s, p.to) else { continue }
+            let known = a == b
+            for w in s.wires { if w.from == a && w.to == b { known = true } }
+            if !known { wire(mut s, mut seen, a, b, atlas.graph.Link { from: "", to: "", kind: .Manual, label: "", uses: [], count: 1 }) }
         }
     }
     s
@@ -360,7 +392,12 @@ priv fn place(mut s: Scene) {
         }
         if !better { break }
     }
-    for i in 0..n { s.tiles[i].col = at[i] / rows; s.tiles[i].row = at[i] % rows }
-    s.cols = cols
-    s.rows = rows
+    for i in 0..n {
+        s.tiles[i].col = at[i] / rows
+        s.tiles[i].row = at[i] % rows
+        s.tiles[i].x = (s.tiles[i].col.to_f32() + 0.5) * CELL_W
+        s.tiles[i].y = (s.tiles[i].row.to_f32() + 0.5) * CELL_H - 14.0
+    }
+    s.w = cols.to_f32() * CELL_W
+    s.h = rows.to_f32() * CELL_H
 }
