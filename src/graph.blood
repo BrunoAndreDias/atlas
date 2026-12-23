@@ -41,7 +41,8 @@ pub struct Repo {
     boxes: Vec<Component> = []
     links: Vec<Link> = []
     wires: Vec<FileWire> = []
-    /// Wires that start or end in a hidden file. No view draws them, and `reach` follows them so that its count stays whole.
+    /// Every use of one file by another that the map does not draw, because one of the two is hidden.
+    /// `reach` follows these, so that its count stays whole and its lines can step over hidden files.
     unseen: Vec<FileWire> = []
     /// Every outside service the code uses, hidden or not, so an agent can still name a hidden one.
     services: Vec<str> = []
@@ -221,6 +222,7 @@ priv fn link(mut repo: Repo, layout: atlas.target.Layout) {
                         add(mut links, mut seen, from, id, .Service, [])
                         if !services.contains(id) { services.push(id.clone()) }
                     }
+                    .Hidden { .. } => {}
                     .Unknown => {}
                 }
             }
@@ -237,6 +239,9 @@ priv fn link(mut repo: Repo, layout: atlas.target.Layout) {
                     let other = repo.files[at].box_ix
                     if at != k { wires.push(FileWire { from: k, to: at, kind: .Request, uses: [c.path.clone()] }) }
                     if other != f.box_ix { add(mut links, mut seen, from, repo.boxes[other].id, .Request, [c.path.clone()]) }
+                }
+                .Hidden { at } => {
+                    if at != k { unseen.push(FileWire { from: k, to: at, kind: .Request, uses: [c.path.clone()] }) }
                 }
                 .Service { id } => {
                     add(mut links, mut seen, from, id, .Service, [c.path.clone()])
