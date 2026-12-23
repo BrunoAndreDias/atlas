@@ -1,0 +1,177 @@
+namespace atlas.nav
+
+priv fn repo(name: str, files: [(str, str)]) -> atlas.graph.Repo needs { std.tasks.Tasks } {
+    let sources: Vec<atlas.scan.Source> = []
+    for f in files { sources.push(atlas.scan.Source { path: f.0.clone(), bytes: std.bytes.of_str(f.1) }) }
+    atlas.graph.build(name, "/$name", atlas.scan.Tree { sources: move sources }, atlas.notes.Notes {})
+}
+
+priv fn shop() -> atlas.graph.Repo needs { std.tasks.Tasks } {
+    repo("shop", [("src/app/main.ts", "import { a } from '../cart/cart'"), ("src/cart/cart.ts", "export const a = 1")])
+}
+
+priv fn till() -> atlas.graph.Repo needs { std.tasks.Tasks } { repo("till", [("a/a.ts", "")]) }
+
+/// Lets every movement finish.
+priv fn settle(mut n: Nav) {
+    for _ in 0..3 { n.set_now(n.now() + 3_000_000_000); n.land() }
+}
+
+/// On the map of `shop`, at rest, with the changes so far taken.
+priv fn opened() -> Nav needs { std.tasks.Tasks } {
+    let n = Nav.new([])
+    n.load([shop(), till()])
+    n.show(.Repo { repo: "shop" }, .None)
+    settle(mut n)
+    let _ = n.changes()
+    n
+}
+
+priv fn tile_of(n: Nav, id: str) -> u64 {
+    for i in 0..n.scene().tiles.len() { if n.scene().tiles[i].id == id { return i } }
+    n.scene().tiles.len()
+}
+
+priv fn roll(mut n: Nav, dy: f32, times: u64) {
+    for _ in 0..times { n.set_now(n.now() + 16_000_000); n.land(); n.wheel(0.0, dy, 600.0, 350.0, 1200.0, 700.0) }
+}
+
+priv fn opened_inside(c: Change) -> bool { if c is .Opened { inside } { inside } else { false } }
+
+test "opening a place draws two screens until it has arrived, and reports the screen" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let n = opened()
+        assert !n.moving() && n.wait_ms() == 1
+        n.show(.Inside { repo: "shop", box_id: "cart", prefix: "" }, .None)
+        let changes = n.changes()
+        assert changes.len() == 1 && opened_inside(changes[0])
+        assert n.changes().is_empty()
+        assert n.moving() && n.wait_ms() > 1 && n.boards(n.now(), 1200.0, 700.0).len() == 2
+        settle(mut n)
+        assert !n.moving() && n.depth().is_none() && n.boards(n.now(), 1200.0, 700.0).len() == 1
+        assert n.place() is .Inside { .. } && n.repo() == "shop"
+    }
+}
+test "a tile that holds something opens, and a file does not" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let n = opened()
+        assert n.enter(tile_of(n, "cart"))
+        settle(mut n)
+        assert n.place() is .Inside { box_id, .. } && box_id == "cart"
+        assert !n.enter(tile_of(n, "src/cart/cart.ts"))
+        assert !n.moving()
+    }
+}
+test "the tile under a point is found once the screen is at rest" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let n = opened()
+        let i = tile_of(n, "cart")
+        let (mx, my) = atlas.motion.spot(n.scene().tiles[i])
+        let (x, y) = n.sights(n.now(), 1200.0, 700.0).0.to(mx, my)
+        assert n.under(x, y, 1200.0, 700.0) == .Some(i)
+        assert n.under(1.0, 1.0, 1200.0, 700.0).is_none()
+        assert n.enter(i)
+        assert n.under(x, y, 1200.0, 700.0).is_none()
+    }
+}
+test "Escape turns a tile that is opening back, and says so" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let n = opened()
+        assert n.enter(tile_of(n, "cart"))
+        let _ = n.changes()
+        n.set_now(n.now() + 200_000_000)
+        n.land()
+        assert n.back(false, false) == .Moved
+        let changes = n.changes()
+        assert changes.len() == 1 && changes[0] is .Turned
+        settle(mut n)
+        assert n.place() is .Repo { .. } && n.changes().is_empty()
+    }
+}
+test "Escape leaves what the caller has open to the caller" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let n = opened()
+        assert n.back(true, false) == .Search
+        assert n.back(false, true) == .Pick
+        assert !n.moving() && n.place() is .Repo { .. }
+        assert n.back(false, false) == .Moved
+        settle(mut n)
+        assert n.place() is .World && n.came() == .Some(0)
+    }
+}
+test "a second Escape on the way out opens the next level when the first has arrived" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let n = opened()
+        assert n.enter(tile_of(n, "cart"))
+        settle(mut n)
+        let _ = n.changes()
+        let _ = n.back(false, false)
+        let _ = n.back(false, false)
+        assert n.changes().len() == 1
+        settle(mut n)
+        assert n.changes().len() == 1 && n.place() is .World
+    }
+}
+test "the wheel goes out one screen, and a touch of it comes back" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let n = opened()
+        assert n.enter(tile_of(n, "cart"))
+        settle(mut n)
+        let _ = n.changes()
+        roll(mut n, 10.0, 1)
+        settle(mut n)
+        let changes = n.changes()
+        assert n.place() is .Inside { .. }
+        assert changes.len() == 2 && opened_inside(changes[1]) == false && changes[1] is .Turned
+        roll(mut n, 60.0, 30)
+        settle(mut n)
+        assert n.place() is .Repo { .. }
+    }
+}
+test "zoom, pan, drag and the sideways wheel move the camera, and fit brings it home" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let n = opened()
+        let home = n.camera(n.now())
+        let moves = n.moves()
+        n.zoom(1.35)
+        settle(mut n)
+        assert n.camera(n.now()).z > 1.3 && n.moves() > moves
+        n.pan(50.0, 0.0)
+        settle(mut n)
+        assert n.camera(n.now()).x == home.x + 50.0
+        n.drag(100.0, 0.0, 1200.0, 700.0)
+        let dragged = n.camera(n.now()).x
+        assert dragged < home.x + 50.0
+        n.wheel(100.0, 0.0, 600.0, 350.0, 1200.0, 700.0)
+        assert n.camera(n.now()).x > dragged
+        n.fit()
+        settle(mut n)
+        let back = n.camera(n.now())
+        assert back.x == home.x && back.z == 1.0
+    }
+}
+test "zooming out of a screen that fits goes up a level" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let n = opened()
+        n.zoom(0.74)
+        settle(mut n)
+        assert n.place() is .World
+    }
+}
+test "reading the code again reports whether the screen kept its tiles" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let n = opened()
+        n.reload([shop(), till()])
+        let same = n.changes()
+        assert same.len() == 1 && same[0] is .Rebuilt { same } && same
+        assert !n.moving()
+        n.reload([repo("shop", [("src/app/main.ts", "")]), till()])
+        let fewer = n.changes()
+        assert fewer.len() == 1 && fewer[0] is .Rebuilt { same } && !same
+        assert n.moving()
+        settle(mut n)
+        n.reload([till()])
+        let gone = n.changes()
+        assert gone.len() == 1 && gone[0] is .Opened { .. } && n.place() is .World
+    }
+}
