@@ -546,7 +546,7 @@ priv fn sizes(g: atlas.motion.Sight) -> (f32, f32) {
     (letters(if k * 18.0 < 11.0 * g.grow { 11.0 * g.grow } else { k * 18.0 }), letters(if k * 13.5 < 9.5 * g.grow { 9.5 * g.grow } else { k * 13.5 }))
 }
 
-/// The nearest of a few letter sizes, each about 6% larger than the last. The window stores every size of every letter once, and a zoom through all sizes would fill that store.
+/// The nearest of a few letter and icon sizes, each about 6% larger than the last. The window stores every size of every letter once, and a zoom through all sizes would fill that store.
 priv fn letters(size: f32) -> f32 { std.f32.exp(std.f32.floor(std.f32.ln(size) * 16.0 + 0.5) / 16.0) }
 /// How much names show: not while they are too small to read, nor once they would outgrow the window.
 priv fn called(g: atlas.motion.Sight) -> f32 { atlas.motion.ramp(g.grow, 0.5, 0.7) * (1.0 - atlas.motion.ramp(g.grow, 1.2, 1.7)) }
@@ -619,11 +619,13 @@ priv fn tile(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, sc: atlas.scene.
             let sub = fitted(mut v, t.sub, under, room)
             let _ = v.paint_text(sub, ui.PaintText { at: ui.Rect.new(x - room / 2.0, ny + big * 1.3, room, small * 1.4), color: l.soft.with_alpha(named), font: under })
         }
-        // Padding places the icon and cannot be negative, so one that crosses the left or top edge is left out.
+        // Padding places the icon and cannot be negative. A tile that crosses the left or top edge gets a smaller box around the same middle, until the icon itself would cross.
         let left = x - q / 2.0
-        if left >= 0.0 && top >= 0.0 {
-            v.row("at", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }) { mut v =>
-                v.icon("i", t.icon, ui.Size { w: q, h: q }, ui.IconSpec { pt_size: 22.0 * k, weight: 1u8, tint: .Color { color: l.on_tint } })
+        let cut = std.num.max(0.0f32, std.num.max(0.0 - left, 0.0 - top))
+        let side = q - 2.0 * cut
+        if side >= 30.0 * k {
+            v.row("at", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: left + cut, top: top + cut, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.icon("i", t.icon, ui.Size { w: side, h: side }, ui.IconSpec { pt_size: letters(22.0 * k), weight: 1u8, tint: .Color { color: l.on_tint } })
             }
         }
     }
