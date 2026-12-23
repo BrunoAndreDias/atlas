@@ -1,4 +1,4 @@
-/// `atlas` opens the map. `atlas mcp` serves agents, `atlas add DIR` puts a repository on the map, `atlas map [REPO [BOX]]` prints it.
+/// `atlas` opens the map. `atlas mcp` serves agents, `atlas add DIR` puts a repository on the map, `atlas map [REPO [BOX | PATH]]` prints it.
 namespace atlas
 
 pub fn main() -> u8 {
@@ -29,11 +29,21 @@ pub fn main() -> u8 {
                 std.sys.Stdio.eprintln("No repo ${args[1]} on the map.")
                 return 1
             }
-            if verb == "" || verb == "open" { return atlas.window.open(home, place_of(args, 1), "") }
-            if verb == "picture" && args.len() > 1 { 
-                return atlas.window.open(home, place_of(args, 2), args[1])
+            if verb == "" || verb == "open" { return atlas.window.open(home, place_of(args, 1), "", []) }
+            if verb == "picture" && args.len() > 1 {
+                let last = args[args.len() - 1].clone()
+                let changes = args.len() > 3 && last.starts_with("changes:")
+                if changes {
+                    let path = last[8..last.len()].clone()
+                    let found = false
+                    for p in atlas.work.places(home) { if p.name == args[2] { found = atlas.work.load(home, p).file_at(path).is_some() } }
+                    if !found { std.sys.Stdio.eprintln("No file $path in ${args[2]} on the map."); return 1 }
+                }
+                let first: Vec<atlas.app.Msg> = []
+                if changes { first.push(.Changes { repo: args[2].clone(), path: last[8..last.len()].clone() }) }
+                return atlas.window.open(home, place_of(args.slice(0, if changes { args.len() - 1 } else { args.len() }), 2), args[1], move first)
             }
-            std.sys.Stdio.eprintln("usage: atlas [open [REPO [BOX]]] | picture FILE [REPO [BOX]] | mcp | add DIR... | map [REPO [BOX]]")
+            std.sys.Stdio.eprintln("usage: atlas [open [REPO [BOX]]] | picture FILE [REPO [BOX] [changes:PATH]] | mcp | add DIR... | map [REPO [BOX | PATH]]")
             2
         } catch { std.sys.IoError { .. } => 1 }
     }

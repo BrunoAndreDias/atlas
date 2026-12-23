@@ -160,9 +160,19 @@ pub fn detail(r: atlas.graph.Repo, id: str) -> str {
         for l in r.links { if l.from == id || l.to == id { out.push(link_line(l, if big { 4 } else { 12 })) } }
         return out
     }
+    if r.file_at(id) is .Some(f) { return changes(r, f) }
     let dir = if id.ends_with("/") { id[0..id.len() - 1].clone() } else { id.clone() }
     let files: Vec<u64> = []
     for f in 0..r.files.len() { if r.files[f].path.starts_with("$dir/") { files.push(f) } }
     if !files.is_empty() { return "$dir ${files.len()} files\n${listing(r, files, dir, 12)}" }
     "No box $id in ${r.name}.\n"
+}
+
+/// What depends on one file: the direct ones by path, the rest as a count for each box.
+priv fn changes(r: atlas.graph.Repo, f: u64) -> str {
+    let x = atlas.reach.walk(r, f)
+    let out = "${r.files[f].path}: ${x.total} dependents, ${x.direct} direct\n"
+    for i in 0..r.files.len() { if x.steps[i] == 1 { out.push("${r.files[i].path}\n") } }
+    for i in 0..r.boxes.len() { if x.boxes[i] > 0 { out.push("${r.boxes[i].id} ${x.boxes[i]} of ${r.boxes[i].files.len()}\n") } }
+    out
 }
