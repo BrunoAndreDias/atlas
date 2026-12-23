@@ -7,7 +7,7 @@ priv fn spec(light: bool) -> ui.app.WindowSpec {
 
 /// Runs until the window closes. With a `picture` path it saves one image of the window and stops.
 pub fn open(home: str, start: atlas.scene.Place, picture: str, move first: Vec<atlas.app.Msg>) -> u8 needs { ui.WindowHost, std.sys.Fs, std.tasks.Tasks } {
-    let s = atlas.app.State { home: home.clone(), stamp: atlas.work.stamp(home), now: std.perf.now_ns(), light: atlas.work.light_theme(home), still: !picture.is_empty() }
+    let s = atlas.app.State { home: home.clone(), stamp: atlas.work.stamp(home), now: std.perf.now_ns(), light: atlas.work.light_theme(home) }
     atlas.app.load(mut s)
     let r = ui.app.Runner.open<ui.app.Main, atlas.app.Msg>()
     defer r.close()

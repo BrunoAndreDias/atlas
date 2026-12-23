@@ -3,14 +3,11 @@
 ///     box store | Storage | SQLite | cylinder | src/db src/cache | Keeps every workout.
 ///     link app > store | saves
 ///     hide legacy
-///     flow Finish a workout
-///     step app > store | Saves the session
 namespace atlas.notes
 
 pub struct BoxNote { id: str, name: str = "", sub: str = "", icon: str = "", paths: Vec<str> = [], note: str = "" }
 pub struct Arrow { from: str, to: str, text: str }
-pub struct FlowNote { title: str, steps: Vec<Arrow> = [] }
-pub struct Notes { boxes: Vec<BoxNote> = [], links: Vec<Arrow> = [], hidden: Vec<str> = [], flows: Vec<FlowNote> = [] }
+pub struct Notes { boxes: Vec<BoxNote> = [], links: Vec<Arrow> = [], hidden: Vec<str> = [] }
 
 priv fn cell(parts: [str], i: u64) -> str { if i < parts.len() { parts[i].trim().clone() } else { "" } }
 
@@ -56,6 +53,8 @@ pub fn apply(mut n: Notes, text: str) -> Vec<str> {
             }
         } else if verb == "link" {
             if arrow(rest) is .Some(a) {
+                // A box line shows a hidden box again. A service has no box line, so its link line does that.
+                if a.to.starts_with("@") { n.hidden.retain() { x => x != a.to } }
                 n.links.retain() { x => x.from != a.from || x.to != a.to }
                 n.links.push(Arrow { from: a.from.clone(), to: a.to.clone(), text: a.text.clone() })
                 ok = true
@@ -63,16 +62,6 @@ pub fn apply(mut n: Notes, text: str) -> Vec<str> {
         } else if verb == "hide" && !rest.is_empty() {
             if !n.hidden.contains(rest) { n.hidden.push(rest.clone()) }
             ok = true
-        } else if verb == "flow" && !rest.is_empty() {
-            n.flows.retain() { x => x.title != rest }
-            n.flows.push(FlowNote { title: rest.clone() })
-            ok = true
-        } else if verb == "step" && !n.flows.is_empty() {
-            if arrow(rest) is .Some(a) {
-                let last = n.flows.len() - 1
-                n.flows[last].steps.push(Arrow { from: a.from.clone(), to: a.to.clone(), text: a.text.clone() })
-                ok = true
-            }
         }
         if !ok { bad.push(line.clone()) }
     }
@@ -84,9 +73,5 @@ pub fn write(n: Notes) -> str {
     for b in n.boxes { out.push("box ${b.id} | ${b.name} | ${b.sub} | ${b.icon} | ${std.text.join(b.paths, " ")} | ${b.note}\n") }
     for l in n.links { out.push("link ${l.from} > ${l.to} | ${l.text}\n") }
     for h in n.hidden { out.push("hide $h\n") }
-    for f in n.flows {
-        out.push("flow ${f.title}\n")
-        for s in f.steps { out.push("step ${s.from} > ${s.to} | ${s.text}\n") }
-    }
     out
 }

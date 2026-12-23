@@ -5,13 +5,11 @@ priv struct Post { s: atlas.app.State, inbox: Vec<atlas.app.Msg> = [] }
 priv struct Desk { w: ui.Scene<atlas.app.Msg>, p: Post, shell: ui.FakeShell }
 
 priv fn Desk.open() -> Desk needs { std.tasks.Tasks } {
-    let n = atlas.notes.Notes {}
-    let _ = atlas.notes.apply(mut n, "flow Buy\nstep app > cart | adds\nstep cart > app | done")
     let src = atlas.scan.Tree { sources: [
         atlas.scan.Source { path: "src/app/main.ts", bytes: std.bytes.of_str("import { a } from '../cart/cart'") },
         atlas.scan.Source { path: "src/cart/cart.ts", bytes: std.bytes.of_str("export const a = 1") },
     ] }
-    let s = atlas.app.State { repos: [atlas.graph.build("shop", "/shop", move src, n)] }
+    let s = atlas.app.State { repos: [atlas.graph.build("shop", "/shop", move src, atlas.notes.Notes {})] }
     atlas.app.show(mut s, .Repo { repo: "shop" }, .None)
     s.trip = .None
     let d = Desk { w: ui.Scene.open<atlas.app.Msg>(1024, 1440.0, 900.0), p: Post { s: move s }, shell: ui.FakeShell {} }
@@ -68,7 +66,7 @@ test "a real click on a tile opens it and the Escape key returns" {
         assert d.p.s.place is .Repo { .. }
     }
 }
-test "the keys zoom and fit the map, and the wheel goes into the tile under the pointer" {
+test "the keys zoom and fit the map, and the wheel zooms without going into a tile" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let d = Desk.open()
         let (x, y) = d.find("cart")
@@ -80,7 +78,7 @@ test "the keys zoom and fit the map, and the wheel goes into the tile under the 
         assert d.p.s.cam.z == 1.0
         d.send(.Wheel { x, y, dy: -40.0, precise: true })
         d.settle()
-        assert d.p.s.place is .Inside { box_id, .. } && box_id == "cart"
+        assert d.p.s.place is .Repo { .. } && d.p.s.cam.z > 1.05
     }
 }
 test "slash opens search, typing filters and Enter goes there" {
@@ -95,17 +93,9 @@ test "slash opens search, typing filters and Enter goes there" {
         assert d.p.s.place is .Inside { box_id, .. } && box_id == "cart"
     }
 }
-test "clicking a story plays it, and the tabs and buttons answer clicks without moving the map" {
+test "the edge of a tab answers a click without moving the map" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let d = Desk.open()
-        d.send(.Down { x: 50.0, y: 811.0 })
-        d.send(.Up { x: 50.0, y: 811.0 })
-        assert d.p.s.flow.is_some() && d.p.s.playing
-        d.send(.Key { key: .Right })
-        assert d.p.s.step == 1
-        d.send(.Key { key: .Escape })
-        d.settle()
-        // The edge of a button answers too, not only its text.
         d.send(.Down { x: 41.0, y: HEAD + 32.0 })
         d.send(.Up { x: 41.0, y: HEAD + 32.0 })
         assert d.p.s.place is .World && !d.p.s.dragged
@@ -132,17 +122,21 @@ test "the switch in the notes lights the map and turns it off again" {
         assert d.p.s.chosen.is_none() && d.p.s.place is .Inside { .. }
     }
 }
-test "the button with the box's name goes out and keeps the file lit" {
+test "one click on the button with the box's name goes out and keeps the file lit" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let d = Desk.open()
         atlas.app.show(mut d.p.s, .Inside { repo: "shop", box_id: "cart", prefix: "" }, .None)
         d.settle()
+        // Its place depends on the width of the letters. Coming from the right, it is the first thing that leaves the box.
+        let x: f32 = 600.0
+        while d.p.s.place is .Inside { .. } && x > 0.0 { x -= 10.0; d.send(.Down { x, y: HEAD + 32.0 }); d.send(.Up { x, y: HEAD + 32.0 }) }
+        atlas.app.show(mut d.p.s, .Inside { repo: "shop", box_id: "cart", prefix: "" }, .None)
+        d.settle()
         atlas.app.on(mut d.p.s, .Changes { repo: "shop", path: "src/cart/cart.ts" }, mut ui.Cmds.new<atlas.app.Msg>())
         d.w.invalidate()
-        d.frame()
-        // It sits right of the tabs, whose width depends on the letters.
-        let x: f32 = 160.0
-        while d.p.s.place is .Inside { .. } && x < 400.0 { d.send(.Down { x, y: HEAD + 32.0 }); d.send(.Up { x, y: HEAD + 32.0 }); x += 10.0 }
+        d.settle()
+        d.send(.Down { x, y: HEAD + 32.0 })
+        d.send(.Up { x, y: HEAD + 32.0 })
         d.settle()
         assert d.p.s.place is .Repo { .. } && atlas.app.lit(d.p.s) && d.p.s.scene.traced
     }

@@ -21,13 +21,9 @@ blood build atlas.main --release -o ./atlas
 ./atlas
 ```
 
-Scroll into a tile or click it to go from all repositories to one, then to a box and its files. Scroll out or press Esc to go back. Coming out of a repository first shows it among its neighbours, and one more step shows the whole map.
-
-![A story in a sample repository, at its third step](docs/flow.png)
+Click a tile to go from all repositories to one, then to a box and its files. Scroll to zoom. Scrolling never opens a tile. Press Esc to go back, or scroll out again once the map fits the window. Coming out of a repository first shows it among its neighbours, and one more step shows the whole map.
 
 In a repository, each box sits left of the boxes it uses. An amber line joins two boxes that call each other. Links that a longer path already shows are hidden until you point at a box.
-
-The first story plays when you enter a repository. A repository without stories plays "Main path", which Atlas works out from the links. "All connections" stops the story.
 
 Click a file and choose "If this changes" to light every file that imports or requests it, directly or through other files. The file stays lit when you go out to the repository. Esc clears it. Atlas does not read test files and can miss a link, so a box without light may still depend on the file.
 
@@ -39,7 +35,6 @@ The window is dark. The button at the top right switches to light, and Atlas rem
 | `+` `-` `0` | Zoom in, zoom out, fit |
 | Shift + arrows | Pan |
 | `r` | Read the code again |
-| Space, `←` `→` | Play or step through a story |
 
 `./atlas map [REPO [BOX]]` prints the map as text. `./atlas picture FILE [REPO [BOX]]` saves an image of it. `./atlas map REPO PATH` lists what depends on one file, and `changes:PATH` at the end of `picture` draws it.
 
@@ -49,10 +44,10 @@ The window is dark. The button at the top right switches to light, and Atlas rem
 claude mcp add atlas -- "$PWD/atlas" mcp
 ```
 
-Boxes and links come from the code, so an agent only writes names, grouping and stories. It has two tools:
+Boxes and links come from the code, so an agent only writes names, grouping and link labels. It has two tools:
 
 - `atlas_map` returns the map as short text. A box with more than 24 files lists its folders, and a folder path opens one.
-- `atlas_write` saves names, subtitles, icons, notes, link labels and stories. It refuses a line about a box that does not exist and answers with the nearest name.
+- `atlas_write` saves names, subtitles, icons, notes and link labels. It refuses a line about a box that does not exist and answers with the nearest name.
 
 An open window shows the changes within a second. Notes are saved in `~/.atlas`, never in your repositories.
 

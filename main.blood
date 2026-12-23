@@ -32,7 +32,6 @@ pub fn main() -> u8 {
             if verb == "" || verb == "open" { return atlas.window.open(home, place_of(args, 1), "", []) }
             if verb == "picture" && args.len() > 1 {
                 let last = args[args.len() - 1].clone()
-                let story = args.len() > 3 && last.starts_with("story:")
                 let changes = args.len() > 3 && last.starts_with("changes:")
                 if changes {
                     let path = last[8..last.len()].clone()
@@ -40,14 +39,11 @@ pub fn main() -> u8 {
                     for p in atlas.work.places(home) { if p.name == args[2] { found = atlas.work.load(home, p).file_at(path).is_some() } }
                     if !found { std.sys.Stdio.eprintln("No file $path in ${args[2]} on the map."); return 1 }
                 }
-                let flow: u64 = 0
-                if story { for i in 6..last.len() { flow = flow * 10 + (last.byte(i).to_u64() & 15) } }
                 let first: Vec<atlas.app.Msg> = []
-                if story { first.push(.Story { flow }) }
                 if changes { first.push(.Changes { repo: args[2].clone(), path: last[8..last.len()].clone() }) }
-                return atlas.window.open(home, place_of(args.slice(0, if story || changes { args.len() - 1 } else { args.len() }), 2), args[1], move first)
+                return atlas.window.open(home, place_of(args.slice(0, if changes { args.len() - 1 } else { args.len() }), 2), args[1], move first)
             }
-            std.sys.Stdio.eprintln("usage: atlas [open [REPO [BOX]]] | picture FILE [REPO [BOX] [story:N | changes:PATH]] | mcp | add DIR... | map [REPO [BOX | PATH]]")
+            std.sys.Stdio.eprintln("usage: atlas [open [REPO [BOX]]] | picture FILE [REPO [BOX] [changes:PATH]] | mcp | add DIR... | map [REPO [BOX | PATH]]")
             2
         } catch { std.sys.IoError { .. } => 1 }
     }

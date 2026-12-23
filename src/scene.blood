@@ -46,9 +46,6 @@ pub struct Scene {
     bends: Vec<Vec<(f32, f32)>> = []
     /// Top of the strip that holds the boxes nearly everything uses.
     band: Option<f32> = .None
-    flows: Vec<atlas.graph.Flow> = []
-    /// The flow was worked out from the links, not written by anyone.
-    guessed: bool = false
     /// What does not glow is faded.
     traced: bool = false
 }
@@ -128,7 +125,7 @@ pub fn build(repos: [atlas.graph.Repo], cross: [atlas.graph.Link], at: Place) ->
     if at is .Repo { repo } {
         let .Some(r) = repo_at(repos, repo) else { return Scene {} }
         let s = boxes(repos[r], cross)
-        atlas.layers.arrange(mut s, repos[r].flows)
+        atlas.layers.arrange(mut s)
         return s
     }
     let s = match at {
@@ -184,16 +181,6 @@ priv fn boxes(r: atlas.graph.Repo, cross: [atlas.graph.Link]) -> Scene {
         } else if l.to.starts_with(mine) {
             let id = l.to[mine.len()..l.to.len()].clone()
             if index_of(s, id) is .Some(b) { let a = outside(mut s, l.from); wire(mut s, mut seen, a, b, l) }
-        }
-    }
-    // A story may join two boxes that the code does not.
-    for f in r.flows {
-        for p in f.steps {
-            let .Some(a) = index_of(s, p.from) else { continue }
-            let .Some(b) = index_of(s, p.to) else { continue }
-            let known = a == b
-            for w in s.wires { if w.from == a && w.to == b { known = true } }
-            if !known { wire(mut s, mut seen, a, b, atlas.graph.Link { from: "", to: "", kind: .Manual, label: "", uses: [], count: 1 }) }
         }
     }
     s

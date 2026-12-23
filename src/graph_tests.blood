@@ -44,15 +44,20 @@ test "a request to another repository links the two boxes" {
 test "notes rename a box, move files into it and survive a round trip" {
     provide { std.tasks.PoolTasks } {
         let n = atlas.notes.Notes {}
-        let bad = atlas.notes.apply(mut n, "box db | Storage | SQLite | cylinder | src/a.ts | Keeps it.\nlink app > db | saves\nflow Save\nstep app > db | Writes a row\nwhat is this")
+        let bad = atlas.notes.apply(mut n, "box db | Storage | SQLite | cylinder | src/a.ts | Keeps it.\nlink app > db | saves\nwhat is this")
         assert std.text.join(bad, ",") == "what is this"
         let again = atlas.notes.Notes {}
         assert atlas.notes.apply(mut again, atlas.notes.write(n)).is_empty()
         assert atlas.notes.write(again) == atlas.notes.write(n)
         let r = build("a", "/a", atlas.scan.Tree { sources: [src("src/a.ts", "export const x = 1"), src("app/b.ts", "import { x } from '../src/a'")] }, again)
         assert r.boxes[0].name == "Storage" && r.boxes[0].files.len() == 1
-        assert r.links[0].label == "saves" && r.flows[0].steps.len() == 1
+        assert r.links[0].label == "saves"
     }
+}
+test "stories saved by an older version are left out" {
+    let n = atlas.notes.Notes {}
+    let _ = atlas.notes.apply(mut n, "link app > db | saves\nflow Save\nstep app > db | Writes a row")
+    assert atlas.notes.write(n) == "link app > db | saves\n"
 }
 test "a tsconfig with comments and trailing commas still parses" {
     assert atlas.scan.plain_json(std.bytes.of_str("{ // hi\n\"a//b\": [1,] /* x */ }")) == "{ \n\"a//b\": [1]  }"

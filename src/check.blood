@@ -1,8 +1,11 @@
 /// Finds the lines an agent wrote about boxes that are not there, so nothing is saved that the map cannot show.
 namespace atlas.check
 
-/// Ends outside this repository. `boxes` is every `repo:box` there is, `drawn` the ones this repository's map shows.
-pub struct Far { boxes: Vec<str> = [], drawn: Vec<str> = [] }
+/// Ends outside this repository. `boxes` is every `repo:box` there is.
+pub struct Far { boxes: Vec<str> = [] }
+/// Each stage judges its own lines against a map built without the lines refused before it.
+@derive(Copy, Eq)
+pub enum Stage { Paths, Boxes, Links }
 pub struct Sifted { keep: str = "", bad: Vec<str> = [] }
 
 /// Changes needed to turn one word into the other, ignoring case.
@@ -44,10 +47,17 @@ priv fn seen(r: atlas.graph.Repo) -> Vec<str> {
     out
 }
 
+/// Services the code uses, hidden or not.
 priv fn services(r: atlas.graph.Repo) -> Vec<str> {
     let out: Vec<str> = []
-    for l in r.links { if l.to.starts_with("@") && l.kind != .Manual && !out.contains(l.to) { out.push(l.to.clone()) } }
+    for f in r.files { for s in f.services { if !out.contains(s) { out.push(s.clone()) } } }
     out
+}
+
+/// The same service in other capitals, which the map would draw a second time.
+priv fn twin(id: str, names: [str]) -> Option<str> {
+    for s in names { if s != id && std.text.ascii_lower_str(s) == std.text.ascii_lower_str(id) { return .Some("the map already has $s, use that name") } }
+    .None
 }
 
 /// Why `id` is not a box on this map, or `.None` when it is one.
@@ -62,61 +72,54 @@ priv fn box_problem(r: atlas.graph.Repo, id: str) -> Option<str> {
     .Some(missing("box", id, seen(r)))
 }
 
-priv fn link_problem(r: atlas.graph.Repo, far: Far, a: atlas.notes.Arrow) -> Option<str> {
+priv fn link_problem(r: atlas.graph.Repo, far: Far, linked: [str], a: atlas.notes.Arrow) -> Option<str> {
     let from = box_problem(r, a.from)
     if from.is_some() { return from }
     if a.to.starts_with("@") {
-        // A new service is fine. The same one in other capitals would draw it twice.
-        for s in services(r) { if s != a.to && std.text.ascii_lower_str(s) == std.text.ascii_lower_str(a.to) { return .Some("the code already links $s, use that name") } }
-        return .None
+        // A new service is fine.
+        let same = twin(a.to, services(r))
+        return if same.is_some() || atlas.scan.has(linked, a.to) { same } else { twin(a.to, linked) }
     }
     if a.to.contains(":") { return if far.boxes.contains(a.to) { .None } else { .Some(missing("box", a.to, far.boxes)) } }
     box_problem(r, a.to)
 }
 
-priv fn step_problem(r: atlas.graph.Repo, far: Far, a: atlas.notes.Arrow) -> Option<str> {
-    for id in [a.from.clone(), a.to.clone()] {
-        if id.starts_with("@") {
-            let linked: Vec<str> = []
-            for l in r.links { if l.to.starts_with("@") { linked.push(l.to.clone()) } }
-            if linked.contains(id) { continue }
-            return .Some(if nearest(id, linked) is .Some(o) { "no link to $id, did you mean $o?" } else { "no link to $id, write its link line first" })
-        }
-        if far.drawn.contains(id) { continue }
-        if id.contains(":") {
-            return .Some(if far.boxes.contains(id) { "no link to $id, write its link line first" } else { missing("box", id, far.boxes) })
-        }
-        let p = box_problem(r, id)
-        if p.is_some() { return p }
+priv fn path_problem(r: atlas.graph.Repo, rest: str) -> Option<str> {
+    let cells = rest.split("|")
+    if cells.len() < 5 { return .None }
+    for p in cells[4].split(" ") {
+        if p.is_empty() { continue }
+        let found = for f in r.files { if atlas.graph.covers(p, f.path) { break true } } else { false }
+        if !found { return .Some("no source file in $p") }
     }
     .None
 }
 
-priv fn problem(r: atlas.graph.Repo, far: Far, line: str) -> Option<str> {
+priv fn hide_problem(r: atlas.graph.Repo, linked: [str], id: str) -> Option<str> {
+    if id.starts_with("@") {
+        let all = services(r)
+        for s in linked { all.push(s.clone()) }
+        return if all.contains(id) { .None } else { .Some(missing("service", id, all)) }
+    }
+    for b in r.boxes { if b.id == id { return .None } }
+    .Some(missing("box", id, seen(r)))
+}
+
+/// `linked` holds the services named by saved links and by the links accepted so far.
+priv fn problem(r: atlas.graph.Repo, far: Far, linked: [str], line: str, stage: Stage) -> Option<str> {
     let cut = line.find(" ") ?? line.len()
     let verb = line[0..cut].clone()
     let rest = line[cut..line.len()].trim().clone()
-    if verb == "box" {
-        let cells = rest.split("|")
-        if cells.len() > 4 {
-            for p in cells[4].split(" ") {
-                if p.is_empty() { continue }
-                let found = for f in r.files { if atlas.graph.covers(p, f.path) { break true } } else { false }
-                if !found { return .Some("no source file in $p") }
-            }
-        }
-        let id = cells[0].trim().clone()
+    if verb == "box" && stage == .Paths { return path_problem(r, rest) }
+    if verb == "box" && stage == .Boxes {
+        let id = rest.split("|")[0].trim().clone()
         for b in r.boxes { if b.id == id && !b.files.is_empty() { return .None } }
         return box_problem(r, id)
     }
-    if line == "flow" { return .Some("a flow needs a title") }
-    if verb == "hide" && !rest.starts_with("@") {
-        for b in r.boxes { if b.id == rest { return .None } }
-        return .Some(missing("box", rest, seen(r)))
-    }
-    if verb == "link" || verb == "step" {
-        let .Some(a) = atlas.notes.arrow(rest) else { return .Some("write it as $verb FROM > TO | text") }
-        return if verb == "link" { link_problem(r, far, a) } else { step_problem(r, far, a) }
+    if verb == "hide" && stage == .Links { return hide_problem(r, linked, rest) }
+    if verb == "link" && stage == .Links {
+        let .Some(a) = atlas.notes.arrow(rest) else { return .Some("write it as link FROM > TO | text") }
+        return link_problem(r, far, linked, a)
     }
     .None
 }
@@ -125,7 +128,7 @@ priv fn problem(r: atlas.graph.Repo, far: Far, line: str) -> Option<str> {
 pub fn looks_far(text: str, places: [str]) -> bool {
     for raw in text.lines() {
         let line = raw.trim()
-        if !line.starts_with("link ") && !line.starts_with("step ") { continue }
+        if !line.starts_with("link ") { continue }
         if atlas.notes.arrow(line[5..line.len()].clone()) is .Some(a) {
             for id in [a.from.clone(), a.to.clone()] { if !id.starts_with("@") && (id.contains(":") || atlas.scan.has(places, id)) { return true } }
         }
@@ -133,29 +136,34 @@ pub fn looks_far(text: str, places: [str]) -> bool {
     false
 }
 
-/// Splits `text` into the lines to save and the reasons for the rest. `r` is the repository as `text` would leave it.
-/// One bad step holds back its whole flow, because a story with a gap misleads and the agent sends flows whole.
-pub fn sift(text: str, r: atlas.graph.Repo, far: Far) -> Sifted {
+/// Takes out the lines of one stage that do not fit, and leaves the others in their order.
+/// `r` is the repository as `text` would leave it, and `saved` the notes from before.
+pub fn sift(text: str, r: atlas.graph.Repo, far: Far, saved: atlas.notes.Notes, stage: Stage) -> Sifted {
     let out = Sifted {}
-    let flow = ""
-    let told = false
-    let broken = false
+    let linked: Vec<str> = []
+    for l in saved.links { if l.to.starts_with("@") { linked.push(l.to.clone()) } }
     for raw in text.lines() {
         let line = raw.trim().clone()
         if line.is_empty() || line.starts_with("#") { continue }
-        let step = line.starts_with("step ")
-        if line == "flow" || line.starts_with("flow ") {
-            if !broken { out.keep.push(flow) }
-            flow = ""
-            told = true
-            broken = false
+        if problem(r, far, linked, line, stage) is .Some(reason) { out.bad.push("$line: $reason"); continue }
+        if line.starts_with("link ") {
+            if atlas.notes.arrow(line[5..line.len()].clone()) is .Some(a) { if a.to.starts_with("@") { linked.push(a.to.clone()) } }
         }
-        let why = problem(r, far, line)
-        if why is .Some(reason) {
-            out.bad.push(if step && told { "$line: $reason (send its whole flow again)" } else { "$line: $reason" })
-            if told && (step || line == "flow") { broken = true }
-        } else if told && (step || line.starts_with("flow ")) { flow.push("$line\n") } else { out.keep.push("$line\n") }
+        out.keep.push("$line\n")
     }
-    if !broken { out.keep.push(flow) }
+    out
+}
+
+/// Saved links that lost a box between `before` and `after`. A link to a hidden box is meant to go, so it is not reported.
+pub fn lost(before: atlas.graph.Repo, after: atlas.graph.Repo, n: atlas.notes.Notes) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in n.links {
+        for id in [l.from.clone(), l.to.clone()] {
+            if id.starts_with("@") || id.contains(":") || box_problem(before, id).is_some() { continue }
+            let there = false
+            for b in after.boxes { if b.id == id && !b.files.is_empty() { there = true } }
+            if !there { out.push("link ${l.from} > ${l.to}: no box $id") }
+        }
+    }
     out
 }

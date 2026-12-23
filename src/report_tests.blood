@@ -32,3 +32,18 @@ test "a small box still lists every file" {
 test "an unknown box says so" {
     provide { std.tasks.PoolTasks } { assert detail(repo_of(1), "nope") == "No box nope in a.\n" }
 }
+test "a box made from a name prefix lists its own files, and a name is told once" {
+    provide { std.tasks.PoolTasks } {
+        let t = atlas.scan.Tree {}
+        for i in 0..30u64 {
+            t.sources.push(atlas.scan.Source { path: "src/pay_$i.ts", bytes: std.bytes.of_str("export const pay$i = 1") })
+            t.sources.push(atlas.scan.Source { path: "src/api/r$i.ts", bytes: std.bytes.of_str("export const GET = 1\nexport const POST = 1") })
+        }
+        let n = atlas.notes.Notes {}
+        let _ = atlas.notes.apply(mut n, "box pay | Pay | | | src/pay*\nbox all | All | | | src |")
+        let r = atlas.graph.build("a", "/a", move t, n)
+        let pay = detail(r, "pay")
+        assert pay.contains("src/pay_7.ts 0 | pay7:1\n") && !pay.contains("src/ 30")
+        assert detail(r, "src").contains("src/api/ 30 files 30 | GET POST\n")
+    }
+}
