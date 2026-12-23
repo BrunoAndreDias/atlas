@@ -1,9 +1,15 @@
 /// What the window shows and how it reacts: camera, zooming into tiles, stories and search.
 namespace atlas.app
 
-const ENTER_AT: f32 = 2.4
-const LEAVE_AT: f32 = 0.62
-const STEP_MS: i64 = 5000
+const STEP_MS: i64 = 3000
+/// How strongly a change of screen is pulled along: by a click, by a turning wheel, and once the wheel is still.
+const CLICK: f32 = 5.0
+const WHEEL: f32 = 13.0
+const FREE: f32 = 5.5
+/// Part of the way to the next screen for one point of wheel.
+const REACH: f32 = 0.0024
+/// The wheel is still after this long, and the map goes on to the nearest screen by itself.
+const STILL: u64 = 110_000_000
 
 /// A wheel that keeps rolling after a change of screen does nothing until it has been still this long.
 const CALM: u64 = 150_000_000
@@ -26,6 +32,16 @@ pub struct State {
     /// Counts movements, so the window knows when to start drawing every frame.
     moves: u64 = 0
     wheel_at: u64 = 0
+    /// The wheel is moving between two screens right now.
+    rolling: bool = false
+    /// Escape was pressed on the way out, so the next level follows.
+    again: bool = false
+    /// The repository the reader came out of, ringed on the overview.
+    came: Option<u64> = .None
+    /// The map of each repository, drawn inside its tile on the way in and out.
+    insides: Vec<atlas.scene.Scene> = []
+    /// For a picture: stories wait for a click.
+    still: bool = false
     /// The wheel already changed the screen and is still rolling.
     spent: bool = false
     light: bool = false
@@ -38,6 +54,7 @@ pub struct State {
     py: f32 = 0.0
     flow: Option<u64> = .None
     step: u64 = 0
+    step_at: u64 = 0
     playing: bool = false
     /// Counts story steps, so a timer from an earlier step does nothing.
     turn: u64 = 0
@@ -71,6 +88,8 @@ pub enum Msg {
     Next
     Previous
     Play
+    /// Back to every connection.
+    Plain
     Timer { turn: u64 }
     Find
     Query { text: str }
@@ -130,45 +149,87 @@ priv fn holder(scene: atlas.scene.Scene, outer: atlas.scene.Place, inner: atlas.
 }
 
 /// Opens a screen. It grows out of its tile, shrinks back into it, or fades in when neither screen holds the other.
-pub fn show(mut s: State, move place: atlas.scene.Place, via: Option<u64>, ease: atlas.motion.Ease) {
+pub fn show(mut s: State, move place: atlas.scene.Place, via: Option<u64>) {
     let next = atlas.scene.build(s.repos, s.cross, place)
     let into = if via.is_some() { via } else { holder(s.scene, s.place, place) }
-    let out = holder(next, place, s.place)
+    let out: Option<u64> = if into.is_some() { .None } else { holder(next, place, s.place) }
     let cam = camera(s, s.now)
     let old = move s.scene
     s.scene = move next
     let left = move s.place
     s.place = move place
-    let ms: u64 = if into.is_some() || out.is_some() { 560 } else { 320 }
-    s.trip = .Some(atlas.motion.Trip {
-        scene: move old, place: move left, cam, tile: if into.is_some() { into } else { out }, inward: into.is_some(), clock: atlas.motion.Clock { start: s.now, ms, ease }
-    })
+    let start: f32 = if out.is_some() { 1.0 } else { 0.0 }
+    let near = false
     s.cam = atlas.motion.rest(s.scene)
+    s.came = .None
+    if out is .Some(i) {
+        // Out of a repository the reader first sees it among its neighbours. One more step shows everything.
+        if s.place is .World && s.scene.tiles.len() > 1 { near = true }
+        if near { let (x, y) = atlas.motion.spot(s.scene.tiles[i]); s.cam = atlas.motion.Camera { x, y, z: atlas.motion.NEAR }; s.came = .Some(i) }
+    }
+    s.trip = .Some(atlas.motion.Trip {
+        scene: move old, place: move left, cam, tile: if into.is_some() { into } else { out }, inward: into.is_some(), held: out.is_some() && !near, origin: start
+        depth: atlas.motion.Spring { from: start, goal: 1.0 - start, pull: if into.is_some() || out.is_some() { CLICK } else { 12.0 }, start: s.now }
+    })
     s.glide = .None
+    s.rolling = false
+    s.again = false
     s.moves += 1
     s.hover = .None
     s.picked = .None
+    s.flow = .None
+    s.playing = false
+    s.turn += 1
     s.notes_open = s.place is .Inside { .. }
 }
 
-/// Turns a change of screen around from where it is.
+/// Turns a change of screen around. Nothing jumps, because both screens stay where they are.
 priv fn turn_back(mut s: State) {
     let trip = move s.trip
     s.trip = .None
     let .Some(t) = move trip else { return }
-    let p = t.at(s.now)
     let cam = camera(s, s.now)
     let scene = move s.scene
     let place = move s.place
-    let back = t.cam
+    let next = t.cam
     let tile = t.tile
+    let held = t.held
     let inward = !t.inward
+    let depth = t.depth
     s.scene = move t.scene
     s.place = move t.place
-    s.trip = .Some(atlas.motion.Trip { scene: move scene, place: move place, cam, tile, inward, from: 1.0 - p, clock: atlas.motion.Clock { start: s.now, ms: 420, ease: .Quick } })
-    s.cam = back
-    move_to(mut s, atlas.motion.rest(s.scene), 420, .Quick)
+    s.trip = .Some(atlas.motion.Trip { scene: move scene, place: move place, cam, tile, inward, held, depth, origin: depth.at(s.now) })
+    s.cam = next
+    s.glide = .None
+    s.again = false
+    s.moves += 1
     s.notes_open = s.place is .Inside { .. }
+}
+
+/// Pulls the running change of screen towards `goal`.
+priv fn drive(mut s: State, goal: f32, pull: f32, at: u64) {
+    let trip = move s.trip
+    s.trip = .None
+    let .Some(t) = move trip else { return }
+    t.depth = t.depth.to(goal, pull, at)
+    s.trip = .Some(move t)
+    s.moves += 1
+}
+
+/// A change of screen has ended.
+priv fn arrive(mut s: State) {
+    s.trip = .None
+    s.rolling = false
+    if s.again { s.again = false; up(mut s); return }
+    // Entering a repository starts its first story, so the reader sees how it works before anything else.
+    if s.place is .Repo { .. } && !s.still && s.flow.is_none() && !s.scene.flows.is_empty() { begin(mut s, 0) }
+}
+
+priv fn begin(mut s: State, flow: u64) {
+    s.flow = .Some(flow)
+    s.step = 0
+    s.playing = true
+    look(mut s)
 }
 
 /// The place a tile opens, if it holds anything.
@@ -187,19 +248,20 @@ pub fn target(s: State, i: u64) -> Option<atlas.scene.Place> {
     }
 }
 
-priv fn enter(mut s: State, i: u64, ease: atlas.motion.Ease) {
-    if target(s, i) is .Some(p) { let place = p.clone(); show(mut s, move place, .Some(i), ease) }
+priv fn enter(mut s: State, i: u64) {
+    if target(s, i) is .Some(p) { let place = p.clone(); show(mut s, move place, .Some(i)) }
 }
 
-priv fn up(mut s: State, ease: atlas.motion.Ease) {
+/// One step out: to the whole map when the reader is close to a part of it, otherwise to the level above.
+priv fn up(mut s: State) {
     let place: atlas.scene.Place = match s.place {
-        .World => { move_to(mut s, atlas.motion.rest(s.scene), 320, ease); return }
+        .World => { s.came = .None; move_to(mut s, atlas.motion.rest(s.scene), 650, .Soft); return }
         .Repo { .. } => .World
         .Inside { repo, box_id, prefix } => {
             if prefix.is_empty() { .Repo { repo: repo.clone() } } else { .Inside { repo: repo.clone(), box_id: box_id.clone(), prefix: "" } }
         }
     }
-    show(mut s, move place, .None, ease)
+    show(mut s, move place, .None)
 }
 
 pub fn repo_of(s: State) -> str {
@@ -207,8 +269,7 @@ pub fn repo_of(s: State) -> str {
 }
 
 pub fn flows(s: State) -> Vec<atlas.graph.Flow> {
-    let name = repo_of(s)
-    if atlas.scene.repo_at(s.repos, name) is .Some(r) { s.repos[r].flows.clone() } else { [] }
+    if s.place is .Repo { .. } { s.scene.flows.clone() } else { [] }
 }
 
 /// Tiles at both ends of the current story step.
@@ -225,22 +286,15 @@ pub fn ends(s: State) -> (Option<u64>, Option<u64>) {
     (from, to)
 }
 
+/// Shows the current step from its start.
 priv fn look(mut s: State) {
     s.turn += 1
-    let (a, b) = ends(s)
-    let .Some(from) = (if a.is_some() { a } else { b }) else { return }
-    let to = b ?? from
-    let (ax, ay) = atlas.motion.spot(s.scene.tiles[from])
-    let (bx, by) = atlas.motion.spot(s.scene.tiles[to])
-    move_to(mut s, atlas.motion.Camera { x: (ax + bx) / 2.0, y: (ay + by) / 2.0, z: if s.scene.cols > 4 { 1.5 } else { 1.15 } }, 750, .Soft)
+    s.step_at = s.now
+    s.moves += 1
 }
 
-priv fn stop(mut s: State) {
-    s.flow = .None
-    s.playing = false
-    s.turn += 1
-    move_to(mut s, atlas.motion.rest(s.scene), 450, .Soft)
-}
+/// How far the current step has been drawn, from 0 to 1.
+pub fn drawn(s: State, now: u64) -> f32 { if now <= s.step_at { 0.0 } else { atlas.motion.ramp((now - s.step_at).to_f32() / 1_500_000_000.0, 0.05, 1.0) } }
 
 /// Boxes and repositories whose name or id holds every word of the query.
 pub fn search(s: State) -> Vec<Hit> {
@@ -266,6 +320,8 @@ pub fn search(s: State) -> Vec<Hit> {
 pub fn load(mut s: State) needs { std.sys.Fs, std.tasks.Tasks } {
     let all = atlas.work.load_all(s.home)
     let cross = atlas.graph.across(all)
+    s.insides = []
+    for r in all { s.insides.push(atlas.scene.build(all, cross, .Repo { repo: r.name.clone() })) }
     s.repos = move all
     s.cross = move cross
 }
@@ -274,31 +330,97 @@ pub fn load(mut s: State) needs { std.sys.Fs, std.tasks.Tasks } {
 priv fn refresh(mut s: State) needs { std.sys.Fs, std.tasks.Tasks } {
     load(mut s)
     let scene = atlas.scene.build(s.repos, s.cross, s.place)
-    if scene.tiles.is_empty() && !(s.place is .World) { show(mut s, .World, .None, .Soft); return }
+    if scene.tiles.is_empty() && !(s.place is .World) { show(mut s, .World, .None); return }
     let same = scene.tiles.len() == s.scene.tiles.len()
     s.scene = move scene
     s.hover = .None
+    if s.flow is .Some(f) { if f >= s.scene.flows.len() { s.flow = .None; s.playing = false } }
     if !same { s.picked = .None; move_to(mut s, atlas.motion.rest(s.scene), 450, .Soft) }
 }
 
-/// Zooms around a point of the window. Past the limits the reader goes into a tile or up a level.
+/// Zooms around a point of the window, on this screen only.
 priv fn zoom(mut s: State, by: f32, x: f32, y: f32, w: f32, h: f32) {
-    let quiet = s.now - s.wheel_at > CALM
-    s.wheel_at = s.now
-    if s.trip.is_some() { s.spent = true; return }
-    if s.spent && !quiet { return }
-    s.spent = false
     let k = atlas.motion.fit(s.scene, w, h)
     let from = aim(s)
     let dx = x - w / 2.0
     let dy = y - atlas.motion.middle(h)
-    let z = atlas.motion.clamp(from.z * by, 0.4, 6.0)
-    let to = atlas.motion.Camera { x: from.x + dx / (k * from.z) - dx / (k * z), y: from.y + dy / (k * from.z) - dy / (k * z), z }
-    if by > 1.0 && z > ENTER_AT {
-        if under(s, x, y, w, h) is .Some(i) { if target(s, i).is_some() { s.spent = true; enter(mut s, i, .Quick); return } }
+    let z = atlas.motion.clamp(from.z * by, 1.0, 6.0)
+    if z == 1.0 { move_to(mut s, atlas.motion.rest(s.scene), 260, .Quick); return }
+    move_to(mut s, atlas.motion.Camera { x: from.x + dx / (k * from.z) - dx / (k * z), y: from.y + dy / (k * from.z) - dy / (k * z), z }, 130, .Quick)
+}
+
+/// The tile the wheel goes into: the one under the pointer, or the closest one that opens. Files are close enough to read, so there only a tile under the pointer opens.
+priv fn doorway(s: State, x: f32, y: f32, w: f32, h: f32) -> Option<u64> {
+    if under(s, x, y, w, h) is .Some(i) { if target(s, i).is_some() { return .Some(i) } }
+    if s.place is .Inside { .. } { return .None }
+    let v = sights(s, s.now, w, h).0
+    let best: Option<u64> = .None
+    let near: f32 = 0.0
+    for i in 0..s.scene.tiles.len() {
+        if target(s, i).is_none() { continue }
+        let (tx, ty) = atlas.motion.spot(s.scene.tiles[i])
+        let (sx, sy) = v.to(tx, ty)
+        let far = (sx - x) * (sx - x) + (sy - y) * (sy - y)
+        if best.is_none() || far < near { best = .Some(i); near = far }
     }
-    if by < 1.0 && z < LEAVE_AT && !(s.place is .World) { s.spent = true; up(mut s, .Quick); return }
-    move_to(mut s, to, 130, .Quick)
+    best
+}
+
+/// Turns the wheel by `dy`. Between two screens it moves the map along, and at the last screen it only zooms.
+priv fn roll(mut s: State, dy: f32, x: f32, y: f32, w: f32, h: f32) {
+    let quiet = s.now - s.wheel_at > CALM
+    s.wheel_at = s.now
+    let by = atlas.motion.clamp(0.0 - dy, -120.0, 120.0) * REACH
+    let inward = by > 0.0
+    let sideways = false
+    let there = false
+    let running = false
+    let wrong = false
+    if s.trip is .Some(t) {
+        running = true
+        sideways = t.tile.is_none()
+        wrong = t.inward != inward
+        there = !wrong && (t.depth.at(s.now) - t.goal()).abs() < 0.01
+    }
+    if sideways { return }
+    if running && !(quiet && there) {
+        if s.spent && !quiet { return }
+        s.spent = false
+        if wrong { turn_back(mut s); s.rolling = false }
+        push(mut s, by)
+        return
+    }
+    if running { arrive(mut s) }
+    if s.spent && !quiet { return }
+    s.spent = false
+    if inward {
+        if doorway(s, x, y, w, h) is .Some(i) { enter(mut s, i); push(mut s, by) } else { zoom(mut s, 1.0 + by * 1.9, x, y, w, h) }
+        return
+    }
+    if s.place is .World { if aim(s).z > 1.0 { s.spent = true; up(mut s) }; return }
+    if aim(s).z > 1.0 { zoom(mut s, 1.0 + by * 1.9, x, y, w, h); if aim(s).z == 1.0 { s.spent = true }; return }
+    up(mut s)
+    push(mut s, by)
+}
+
+priv fn push(mut s: State, by: f32) {
+    let from: f32 = 0.0
+    if s.trip is .Some(t) { from = if s.rolling { t.depth.goal } else if s.moves > 0 && t.depth.start == s.now && t.depth.speed == 0.0 { t.depth.from } else { t.depth.ahead(s.now) } }
+    s.rolling = true
+    drive(mut s, atlas.motion.clamp(from + by, 0.0, 1.0), WHEEL, s.now)
+}
+
+/// Lets the map go on by itself once the wheel is still. A mere touch goes back.
+priv fn release(mut s: State) {
+    let at = s.wheel_at + STILL
+    if !s.rolling || s.now < at { return }
+    s.rolling = false
+    let slight = false
+    if s.trip is .Some(t) { slight = (t.depth.goal - t.origin).abs() <= 0.06 && t.origin == 1.0 - t.goal() }
+    if slight { turn_back(mut s) }
+    let goal: f32 = 0.0
+    if s.trip is .Some(t) { goal = t.goal() }
+    drive(mut s, goal, FREE, at)
 }
 
 /// Stops the camera where it is, for a hand that takes over.
@@ -308,14 +430,17 @@ priv fn hold(mut s: State) { s.cam = camera(s, s.now); s.glide = .None }
 priv fn left(s: State) -> i64 {
     let end = s.now
     if s.glide is .Some(g) { end = std.num.max(end, g.clock.end()) }
-    if s.trip is .Some(t) { end = std.num.max(end, t.clock.end()) }
+    if s.trip is .Some(t) { end = std.num.max(end, if s.rolling { s.wheel_at + STILL } else { t.depth.end(s.now) }) }
     ((end - s.now) / 1_000_000).to_i64() + 1
 }
 
 /// Ends what has arrived.
 pub fn land(mut s: State) {
     if s.glide is .Some(g) { if g.clock.done(s.now) { s.cam = g.to; s.glide = .None } }
-    if s.trip is .Some(t) { if t.clock.done(s.now) { s.trip = .None } }
+    release(mut s)
+    let over = false
+    if s.trip is .Some(t) { over = !s.rolling && t.depth.done(s.now) }
+    if over { arrive(mut s) }
 }
 
 pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, std.tasks.Tasks } {
@@ -323,7 +448,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, st
     let moves = s.moves
     land(mut s)
     match move m {
-        .Tick => { if moving(s) { c.after(std.time.millis(left(s)), .Tick) }; return }
+        .Tick => { if moving(s) && s.moves == moves { c.after(std.time.millis(left(s)), .Tick) } }
         .Watch => {
             c.after(std.time.millis(1000), .Watch)
             s.idle += 1
@@ -332,7 +457,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, st
             // Reading the code takes longer than a frame, so it waits for the camera.
             if !moving(s) && (stamp != s.stamp || s.age >= 30) { s.stamp = move stamp; s.age = 0; refresh(mut s) }
         }
-        .Timer { turn } => { if turn == s.turn && s.playing { next(mut s) } else { return } }
+        .Timer { turn } => { if turn == s.turn && s.playing { if s.hover.is_some() { s.turn += 1 } else { next(mut s) } } }
         other => { s.idle = 0; act(mut s, move other, mut c) }
     }
     if s.playing && s.turn != turn { c.after(std.time.millis(STEP_MS), .Timer { turn: s.turn }) }
@@ -361,48 +486,49 @@ priv fn act(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, 
             s.searching = false
             let hit = under(s, x, y, w, h)
             if hit is .Some(i) {
-                if target(s, i).is_some() { enter(mut s, i, .Soft) } else { s.picked = .Some(i); s.notes_open = true }
+                if target(s, i).is_some() { enter(mut s, i) } else { s.picked = .Some(i); s.notes_open = true }
             } else { s.picked = .None }
         }
         .Leave => { if !s.down { s.hover = .None } }
         .Wheel { x, y, dx, dy, zoom: _, w, h } => {
-            if dy != 0.0 { zoom(mut s, atlas.motion.clamp(1.0 - dy * 0.0045, 0.8, 1.25), x, y, w, h) } else {
+            if dy != 0.0 { roll(mut s, dy, x, y, w, h) } else {
                 hold(mut s)
                 s.cam.x += dx / (atlas.motion.fit(s.scene, w, h) * s.cam.z)
             }
         }
         .Zoom { by } => {
+            if s.trip.is_some() { return }
             let base = aim(s)
             let z = base.z * by
-            if z < LEAVE_AT && !(s.place is .World) { up(mut s, .Soft) } else { move_to(mut s, atlas.motion.Camera { z: atlas.motion.clamp(z, 0.4, 6.0), ..base }, 260, .Quick) }
+            if by < 1.0 && (z < 0.99 || s.place is .World) { up(mut s) } else { s.came = .None; move_to(mut s, atlas.motion.Camera { z: atlas.motion.clamp(z, 1.0, 6.0), ..base }, 380, .Soft) }
         }
         .Pan { dx, dy } => { let base = aim(s); move_to(mut s, atlas.motion.Camera { x: base.x + dx, y: base.y + dy, z: base.z }, 260, .Quick) }
-        .Fit => move_to(mut s, atlas.motion.rest(s.scene), 380, .Soft)
+        .Fit => { s.came = .None; move_to(mut s, atlas.motion.rest(s.scene), 380, .Soft) }
         .Back => {
-            if s.searching { s.searching = false } else if s.trip is .Some(t) && t.inward { turn_back(mut s) } else if s.flow.is_some() { stop(mut s) } else if s.picked.is_some() { s.picked = .None } else { up(mut s, .Soft) }
+let leaving = false
+            let entering = false
+            if s.trip is .Some(t) { if t.tile.is_some() { leaving = !t.inward; entering = t.inward } }
+            if s.searching { s.searching = false } else if entering { turn_back(mut s); s.rolling = false; drive(mut s, 0.0, CLICK, s.now) }
+            else if leaving { s.rolling = false; drive(mut s, 0.0, 9.0, s.now); s.again = !(s.place is .World) } else if s.picked.is_some() { s.picked = .None } else { up(mut s) }
         }
         .Open { repo, box_id } => {
             s.searching = false
             s.query = ""
-            s.flow = .None
-            s.playing = false
-            if box_id.is_empty() { show(mut s, .Repo { repo: move repo }, .None, .Soft) } else { show(mut s, .Inside { repo: move repo, box_id: move box_id, prefix: "" }, .None, .Soft) }
+            if box_id.is_empty() { show(mut s, .Repo { repo: move repo }, .None) } else { show(mut s, .Inside { repo: move repo, box_id: move box_id, prefix: "" }, .None) }
         }
-        .World => { s.flow = .None; s.playing = false; show(mut s, .World, .None, .Soft) }
+        .World => show(mut s, .World, .None)
         .Notes => s.notes_open = !s.notes_open
         .Theme => { s.light = !s.light; atlas.work.keep_theme(s.home, s.light) }
         .Rescan => refresh(mut s)
         .Story { flow } => {
-            if s.place is .Inside { repo, .. } { let r = repo.clone(); show(mut s, .Repo { repo: move r }, .None, .Soft) }
-            s.flow = .Some(flow)
-            s.step = 0
-            s.playing = true
+            if s.place is .Inside { repo, .. } { let r = repo.clone(); show(mut s, .Repo { repo: move r }, .None) }
             s.notes_open = false
-            look(mut s)
+            if flow < s.scene.flows.len() { begin(mut s, flow) }
         }
         .Next => next(mut s)
         .Previous => { if s.flow.is_some() && s.step > 0 { s.step -= 1; look(mut s) } }
         .Play => play(mut s)
+        .Plain => { s.flow = .None; s.playing = false; s.turn += 1 }
         .Space => { if s.flow.is_some() { play(mut s) } }
         .Find => { s.searching = true; s.query = ""; c.focus(ui.key("root").child("find-layer").child("find-box").child("find")) }
         .Query { text } => s.query = move text

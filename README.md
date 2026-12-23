@@ -21,7 +21,13 @@ blood build atlas.main --release -o ./atlas
 ./atlas
 ```
 
-Click a tile or scroll into it to go from all repositories to one, then to a box and its files. Esc goes back.
+Scroll into a tile or click it to go from all repositories to one, then to a box and its files. Scroll out or press Esc to go back. Coming out of a repository first shows it among its neighbours, and one more step shows the whole map.
+
+![A story in a sample repository, at its third step](docs/flow.png)
+
+In a repository, each box sits left of the boxes it uses. An amber line joins two boxes that call each other. Links that a longer path already shows are hidden until you point at a box.
+
+The first story plays when you enter a repository. A repository without stories plays "Main path", which Atlas works out from the links. "All connections" stops the story.
 
 The window is dark. The button at the top right switches to light, and Atlas remembers the choice.
 

@@ -12,7 +12,7 @@ priv fn Desk.open() -> Desk needs { std.tasks.Tasks } {
         atlas.scan.Source { path: "src/cart/cart.ts", bytes: std.bytes.of_str("export const a = 1") },
     ] }
     let s = atlas.app.State { repos: [atlas.graph.build("shop", "/shop", move src, n)] }
-    atlas.app.show(mut s, .Repo { repo: "shop" }, .None, .Soft)
+    atlas.app.show(mut s, .Repo { repo: "shop" }, .None)
     s.trip = .None
     let d = Desk { w: ui.Scene.open<atlas.app.Msg>(1024, 1440.0, 900.0), p: Post { s: move s }, shell: ui.FakeShell {} }
     d.frame()
@@ -37,8 +37,7 @@ priv fn Desk.send(mut d: Desk, ev: ui.Input) needs { std.sys.Fs, std.tasks.Tasks
 
 /// Lets the camera finish.
 priv fn Desk.settle(mut d: Desk) needs { std.sys.Fs, std.tasks.Tasks } {
-    d.p.s.now += 2_000_000_000
-    atlas.app.land(mut d.p.s)
+    for _ in 0..3 { d.p.s.now += 3_000_000_000; atlas.app.land(mut d.p.s) }
     d.w.invalidate()
     d.frame()
 }
@@ -69,16 +68,19 @@ test "a real click on a tile opens it and the Escape key returns" {
         assert d.p.s.place is .Repo { .. }
     }
 }
-test "the wheel zooms the map and the keys fit it again" {
+test "the keys zoom and fit the map, and the wheel goes into the tile under the pointer" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let d = Desk.open()
         let (x, y) = d.find("cart")
-        d.send(.Wheel { x, y, dy: -40.0, precise: true })
+        d.send(.Key { key: .Char { ch: 61u32 } })
         d.settle()
         assert d.p.s.cam.z > 1.05
         d.send(.Key { key: .Char { ch: 48u32 } })
         d.settle()
         assert d.p.s.cam.z == 1.0
+        d.send(.Wheel { x, y, dy: -40.0, precise: true })
+        d.settle()
+        assert d.p.s.place is .Inside { box_id, .. } && box_id == "cart"
     }
 }
 test "slash opens search, typing filters and Enter goes there" {
@@ -93,11 +95,11 @@ test "slash opens search, typing filters and Enter goes there" {
         assert d.p.s.place is .Inside { box_id, .. } && box_id == "cart"
     }
 }
-test "clicking a story card plays it, and the tabs and buttons answer clicks without moving the map" {
+test "clicking a story plays it, and the tabs and buttons answer clicks without moving the map" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let d = Desk.open()
-        d.send(.Down { x: 300.0, y: 850.0 })
-        d.send(.Up { x: 300.0, y: 850.0 })
+        d.send(.Down { x: 50.0, y: 811.0 })
+        d.send(.Up { x: 50.0, y: 811.0 })
         assert d.p.s.flow.is_some() && d.p.s.playing
         d.send(.Key { key: .Right })
         assert d.p.s.step == 1

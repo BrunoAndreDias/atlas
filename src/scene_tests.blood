@@ -23,11 +23,11 @@ test "a link that a longer chain shows is kept but not drawn" {
 test "every tile gets its own place and the flow reads left to right" {
     provide { std.tasks.PoolTasks } {
         let s = build([sample()], [], .Repo { repo: "shop" })
-        for i in 0..s.tiles.len() { for k in i + 1..s.tiles.len() { assert s.tiles[i].col != s.tiles[k].col || s.tiles[i].row != s.tiles[k].row } }
-        let app: u64 = 9
-        let pg: u64 = 0
-        for t in s.tiles { if t.id == "app" { app = t.col } else if t.id == "@Postgres" { pg = t.col } }
-        assert app <= pg
+        for i in 0..s.tiles.len() { for k in i + 1..s.tiles.len() { assert s.tiles[i].x != s.tiles[k].x || s.tiles[i].y != s.tiles[k].y } }
+        let app: f32 = 9999.0
+        let pg: f32 = 0.0
+        for t in s.tiles { if t.id == "app" { app = t.x } else if t.id == "@Postgres" { pg = t.x } }
+        assert app < pg
     }
 }
 test "inside a box its files show, with the boxes they talk to" {
@@ -52,9 +52,71 @@ test "a hidden box leaves the map and the counts" {
         assert build([r], [], .Repo { repo: "x" }).tiles.len() == 1
     }
 }
-test "two links in a loop never hide each other" {
+/// Boxes named by letter, with a link for every pair like `ab`.
+priv fn web(pairs: str, notes: str) -> Scene needs { std.tasks.Tasks } {
+    let text: Map<str, str> = Map.new()
+    let names: Vec<str> = []
+    for p in pairs.split(" ") {
+        for i in 0..2u64 { let b = p[i..i + 1].clone(); if !text.contains(b) { text.insert(b.clone(), ""); names.push(move b) } }
+        let (a, b) = (p[0..1].clone(), p[1..2].clone())
+        let old = text.lookup(a) ?? ""
+        text.insert(a, "${old}import '../$b/$b'\n")
+    }
+    let files: Vec<atlas.scan.Source> = []
+    for n in names { files.push(src("$n/$n.ts", text.lookup(n) ?? "")) }
+    let over = atlas.notes.Notes {}
+    let _ = atlas.notes.apply(mut over, notes)
+    build([atlas.graph.build("x", "/x", atlas.scan.Tree { sources: move files }, over)], [], .Repo { repo: "x" })
+}
+priv fn lines(s: Scene) -> str {
+    let out: Vec<str> = []
+    for w in s.wires { if w.drawn { out.push("${s.tiles[w.from].id}${s.tiles[w.to].id}${if w.two { "=" } else if w.back { "<" } else { "" }}") } }
+    out.sort()
+    std.text.join(out, " ")
+}
+
+test "two boxes that use each other share one two-way line" {
     provide { std.tasks.PoolTasks } {
-        let r = atlas.graph.build("x", "/x", atlas.scan.Tree { sources: [src("a/a.ts", "import '../b/b'"), src("b/b.ts", "import '../a/a'")] }, atlas.notes.Notes {})
-        for w in build([r], [], .Repo { repo: "x" }).wires { assert w.drawn }
+        assert lines(web("ab ba bc", "")) == "ab= bc"
+    }
+}
+test "a loop of three keeps one line that runs back" {
+    provide { std.tasks.PoolTasks } {
+        let s = web("ab bc ca", "")
+        let back: u64 = 0
+        for w in s.wires { assert w.drawn; if w.back { back += 1 } else { assert s.tiles[w.from].x < s.tiles[w.to].x } }
+        assert back == 1
+    }
+}
+test "every other line runs left to right and starts and ends at its tiles" {
+    provide { std.tasks.PoolTasks } {
+        let s = web("ab ac bd cd de ad ae", "")
+        assert lines(s) == "ab ac bd cd de"
+        for k in 0..s.wires.len() {
+            let w = s.wires[k]
+            if !w.drawn { continue }
+            let p = s.bends[k]
+            assert p[0].0 > s.tiles[w.from].x && p[p.len() - 1].0 < s.tiles[w.to].x && p[p.len() - 1].1 == s.tiles[w.to].y
+            for i in 1..p.len() { assert p[i].0 > p[i - 1].0 }
+        }
+    }
+}
+test "a box nearly everything uses gets the strip below, without lines" {
+    provide { std.tasks.PoolTasks } {
+        let s = web("ab bc cd de ef az bz cz dz ez fz", "")
+        assert s.band.is_some() && lines(s) == "ab bc cd de ef"
+        for t in s.tiles { if t.id == "z" { for o in s.tiles { assert o.id == "z" || o.y < t.y } } }
+    }
+}
+test "a story decides which of two boxes comes first" {
+    provide { std.tasks.PoolTasks } {
+        let s = web("ab ba", "flow Go\nstep b > a | asks")
+        assert lines(s) == "ba=" && !s.guessed && s.flows[0].title == "Go"
+    }
+}
+test "without stories the longest way through stands in, and says so" {
+    provide { std.tasks.PoolTasks } {
+        let s = web("ab bc ad", "")
+        assert s.guessed && s.flows.len() == 1 && s.flows[0].steps.len() == 2 && s.flows[0].steps[1].text == "B uses C."
     }
 }
