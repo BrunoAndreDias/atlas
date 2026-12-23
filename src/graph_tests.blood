@@ -1,0 +1,91 @@
+namespace atlas.graph
+
+priv fn src(path: str, text: str) -> atlas.scan.Source { atlas.scan.Source { path: path.clone(), bytes: std.bytes.of_str(text) } }
+
+priv fn show(links: Vec<Link>) -> str {
+    let rows = links.map() { l => "${l.from}>${l.to} ${std.text.join(l.uses, "+")}" }
+    rows.sort()
+    std.text.join(rows, "|")
+}
+
+test "imports, aliases, packages and services become links between boxes" {
+    provide { std.tasks.PoolTasks } {
+        let t = atlas.scan.Tree {
+            sources: [
+                src("src/app/main.ts", "import { save } from '@/modules/store'\nimport { Track } from '../modules/track/index.js'\nimport { ui } from '@me/kit'\nfetch('/api/list')"),
+                src("src/modules/store/index.ts", "import { DatabaseSync } from 'node:sqlite'\nexport const save = () => 1"),
+                src("src/modules/track/index.ts", "export type Track = {}"),
+                src("packages/kit/src/index.ts", "export const ui = 1"),
+                src("server/serve.ts", "if (p === '/api/list') {}"),
+            ]
+            aliases: [atlas.scan.Alias { from: "@/*", to: "src/*" }]
+            packages: [atlas.scan.Alias { from: "@me/kit", to: "packages/kit" }]
+        }
+        let r = build("a", "/a", move t, atlas.notes.Notes {})
+        assert show(r.links) == "app>kit ui|app>server /api/list|app>store save|app>track Track|store>@SQLite "
+    }
+}
+test "python imports resolve from the package and from the root" {
+    let ix: Map<str, u64> = Map.new()
+    ix.insert("app/store/__init__.py", 0)
+    ix.insert("app/util.py", 1)
+    assert resolve("app/api/main.py", "..store", ix, [], []) == .Some(0)
+    assert resolve("app/api/main.py", "app.util", ix, [], []) == .Some(1)
+    assert resolve("app/api/main.py", "os", ix, [], []) == .None
+}
+test "a request to another repository links the two boxes" {
+    provide { std.tasks.PoolTasks } {
+        let none = atlas.notes.Notes {}
+        let a = build("web", "/w", atlas.scan.Tree { sources: [src("src/page/a.ts", "fetch(\"https://box.ts.net:9444/api/snapshot\")")] }, none)
+        let b = build("feed", "/f", atlas.scan.Tree { sources: [src("server/s.ts", "if (path === '/api/snapshot') {}")] }, none)
+        assert show(across([a, b])) == "web:page>feed:server /api/snapshot"
+    }
+}
+test "notes rename a box, move files into it and survive a round trip" {
+    provide { std.tasks.PoolTasks } {
+        let n = atlas.notes.Notes {}
+        let bad = atlas.notes.apply(mut n, "box db | Storage | SQLite | cylinder | src/a.ts | Keeps it.\nlink app > db | saves\nflow Save\nstep app > db | Writes a row\nwhat is this")
+        assert std.text.join(bad, ",") == "what is this"
+        let again = atlas.notes.Notes {}
+        assert atlas.notes.apply(mut again, atlas.notes.write(n)).is_empty()
+        assert atlas.notes.write(again) == atlas.notes.write(n)
+        let r = build("a", "/a", atlas.scan.Tree { sources: [src("src/a.ts", "export const x = 1"), src("app/b.ts", "import { x } from '../src/a'")] }, again)
+        assert r.boxes[0].name == "Storage" && r.boxes[0].files.len() == 1
+        assert r.links[0].label == "saves" && r.flows[0].steps.len() == 1
+    }
+}
+test "a tsconfig with comments and trailing commas still parses" {
+    assert atlas.scan.plain_json(std.bytes.of_str("{ // hi\n\"a//b\": [1,] /* x */ }")) == "{ \n\"a//b\": [1]  }"
+}
+test "request paths match served paths with parameters" {
+    assert path_match("/api/item/*", "/api/item/:id")
+    assert path_match("/api/item/4/x", "/api/item/*")
+    assert !path_match("/api/items", "/api/item/*")
+    assert !path_match("/api", "/api/item")
+}
+test "a wildcard route or a public site never links two repositories" {
+    provide { std.tasks.PoolTasks } {
+        assert !path_match("/in/someone", "/*")
+        assert !path_match("/*/x", "/api/x")
+        let none = atlas.notes.Notes {}
+        let a = build("web", "/w", atlas.scan.Tree { sources: [src("src/page/a.ts", "fetch('https://example.org/api/list')\nconst x = <a href=\"https://linkedin.com/in/me\"/>")] }, none)
+        let b = build("feed", "/f", atlas.scan.Tree { sources: [src("server/s.ts", "if (path === '/api/list') {}")] }, none)
+        assert across([a, b]).is_empty()
+    }
+}
+test "a folder with most of the files is split by its subfolders" {
+    let deep: Set<str> = Set.new()
+    deep.insert("apps/web")
+    assert group_of("apps/web/src/map/a.ts", deep) == "apps/web/src/map"
+    assert group_of("apps/web/main.ts", deep) == "apps/web"
+    assert group_of("apps/api/src/a.ts", deep) == "apps/api"
+}
+
+test "a front end behind a proxy links to the one repository that answers" {
+    provide { std.tasks.PoolTasks } {
+        let web = build("web", "/web", atlas.scan.Tree { sources: [atlas.scan.Source { path: "src/a.ts", bytes: std.bytes.of_str("fetch('/api/orders/' + id); fetch('/settings')") }] }, atlas.notes.Notes {})
+        let api = build("api", "/api", atlas.scan.Tree { sources: [atlas.scan.Source { path: "routes/o.py", bytes: std.bytes.of_str("@router.get('/api/orders/{id}')\ndef order(id): return 1\n@router.get('/settings')\ndef s(): return 1") }] }, atlas.notes.Notes {})
+        let links = across([web, api])
+        assert links.len() == 1 && links[0].uses.len() == 1 && links[0].uses[0] == "/api/orders/"
+    }
+}

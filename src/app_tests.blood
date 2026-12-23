@@ -1,0 +1,101 @@
+namespace atlas.app
+
+priv fn src(path: str, text: str) -> atlas.scan.Source { atlas.scan.Source { path: path.clone(), bytes: std.bytes.of_str(text) } }
+
+priv fn opened() -> State needs { std.tasks.Tasks } {
+    let n = atlas.notes.Notes {}
+    let _ = atlas.notes.apply(mut n, "box cart | Basket | | | |\nflow Buy\nstep app > cart | adds\nstep cart > db | saves")
+    let r = atlas.graph.build("shop", "/shop", atlas.scan.Tree { sources: [
+        src("src/app/main.ts", "import { a } from '../cart/cart'"), src("src/cart/cart.ts", "import { b } from '../db/db'\nexport const a = 1"), src("src/db/db.ts", "export const b = 1"),
+    ] }, n)
+    let s = State { repos: [move r] }
+    show(mut s, .Repo { repo: "shop" }, 1.0)
+    settle(mut s)
+    s
+}
+
+priv fn settle(mut s: State) {
+    for _ in 0..400 { if s.goal.is_none() && s.appear >= 1.0 { return }; advance(mut s) }
+}
+
+priv fn tell(mut s: State, move m: Msg) needs { std.sys.Fs, std.tasks.Tasks } {
+    let c = ui.Cmds.new<Msg>()
+    on(mut s, move m, mut c)
+}
+
+priv fn middle(s: State, id: str) -> (f32, f32) {
+    for t in s.scene.tiles { if t.id == id { let (x, y) = spot(t); return to_screen(s, x, y, 1200.0, 700.0) } }
+    (0.0, 0.0)
+}
+
+test "clicking a tile goes inside and Escape comes back" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = opened()
+        let (x, y) = middle(s, "cart")
+        tell(mut s, .Down { x, y })
+        tell(mut s, .Up { x, y, w: 1200.0, h: 700.0 })
+        settle(mut s)
+        assert s.place is .Inside { box_id, .. } && box_id == "cart"
+        tell(mut s, .Back)
+        settle(mut s)
+        assert s.place is .Repo { .. }
+        tell(mut s, .Back)
+        settle(mut s)
+        assert s.place is .World
+    }
+}
+test "scrolling in goes inside the tile under the pointer and scrolling out leaves" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = opened()
+        for _ in 0..12 {
+            let (x, y) = middle(s, "db")
+            if s.place is .Repo { .. } { tell(mut s, .Wheel { x, y, dx: 0.0, dy: -60.0, zoom: false, w: 1200.0, h: 700.0 }) }
+        }
+        settle(mut s)
+        assert s.place is .Inside { box_id, .. } && box_id == "db"
+        for _ in 0..6 { tell(mut s, .Wheel { x: 600.0, y: 350.0, dx: 0.0, dy: 60.0, zoom: false, w: 1200.0, h: 700.0 }) }
+        settle(mut s)
+        assert s.place is .Repo { .. }
+    }
+}
+test "dragging moves the map and does not open a tile" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = opened()
+        let (x, y) = middle(s, "cart")
+        let before = s.cam.x
+        tell(mut s, .Down { x, y })
+        tell(mut s, .Move { x: x + 50.0, y, w: 1200.0, h: 700.0 })
+        tell(mut s, .Up { x: x + 50.0, y, w: 1200.0, h: 700.0 })
+        settle(mut s)
+        assert s.place is .Repo { .. } && s.cam.x < before
+    }
+}
+test "a story walks its steps and stops at the end" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = opened()
+        tell(mut s, .Story { flow: 0 })
+        assert s.playing && s.step == 0
+        let old = s.turn
+        tell(mut s, .Next)
+        assert s.step == 1
+        // The timer of the first step fires late and must not skip a step or stop the story.
+        tell(mut s, .Timer { turn: old })
+        assert s.playing && s.step == 1
+        tell(mut s, .Timer { turn: s.turn })
+        assert !s.playing && s.step == 1
+        tell(mut s, .Back)
+        assert s.flow.is_none()
+    }
+}
+test "search finds a box by name and by the files in it, and Enter opens it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = opened()
+        tell(mut s, .Find)
+        tell(mut s, .Query { text: "bask" })
+        assert search(s).len() == 1
+        tell(mut s, .Query { text: "db.ts" })
+        assert search(s)[0].box_id == "db"
+        tell(mut s, .First)
+        assert s.place is .Inside { box_id, .. } && box_id == "db"
+    }
+}

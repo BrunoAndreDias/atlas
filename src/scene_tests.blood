@@ -1,0 +1,60 @@
+namespace atlas.scene
+
+priv fn src(path: str, text: str) -> atlas.scan.Source { atlas.scan.Source { path: path.clone(), bytes: std.bytes.of_str(text) } }
+
+priv fn sample() -> atlas.graph.Repo needs { std.tasks.Tasks } {
+    atlas.graph.build("shop", "/shop", atlas.scan.Tree { sources: [
+        src("src/app/main.ts", "import { a } from '../cart/cart'\nimport { b } from '../db/db'"),
+        src("src/cart/cart.ts", "import { b } from '../db/db'\nimport { p } from './price'\nexport const a = 1"),
+        src("src/cart/price.ts", "export const p = 1"),
+        src("src/db/db.ts", "import x from 'pg'\nexport const b = 1"),
+    ] }, atlas.notes.Notes {})
+}
+
+test "a link that a longer chain shows is kept but not drawn" {
+    provide { std.tasks.PoolTasks } {
+        let s = build([sample()], [], .Repo { repo: "shop" })
+        assert s.tiles.len() == 4 && s.wires.len() == 4
+        let hidden = 0u64
+        for w in s.wires { if !w.drawn { hidden += 1; assert s.tiles[w.from].id == "app" && s.tiles[w.to].id == "db" } }
+        assert hidden == 1
+    }
+}
+test "every tile gets its own place and the flow reads left to right" {
+    provide { std.tasks.PoolTasks } {
+        let s = build([sample()], [], .Repo { repo: "shop" })
+        for i in 0..s.tiles.len() { for k in i + 1..s.tiles.len() { assert s.tiles[i].col != s.tiles[k].col || s.tiles[i].row != s.tiles[k].row } }
+        let app: u64 = 9
+        let pg: u64 = 0
+        for t in s.tiles { if t.id == "app" { app = t.col } else if t.id == "@Postgres" { pg = t.col } }
+        assert app <= pg
+    }
+}
+test "inside a box its files show, with the boxes they talk to" {
+    provide { std.tasks.PoolTasks } {
+        let s = build([sample()], [], .Inside { repo: "shop", box_id: "cart", prefix: "" })
+        assert std.text.join(s.tiles.map() { t => t.name.clone() }, " ") == "cart.ts price.ts App Db"
+        assert s.wires.len() == 3
+    }
+}
+test "repositories show their shared services" {
+    provide { std.tasks.PoolTasks } {
+        let s = build([sample()], [], .World)
+        assert s.tiles.len() == 2 && s.tiles[1].name == "Postgres" && s.wires.len() == 1
+    }
+}
+test "a hidden box leaves the map and the counts" {
+    provide { std.tasks.PoolTasks } {
+        let n = atlas.notes.Notes {}
+        let _ = atlas.notes.apply(mut n, "hide b")
+        let r = atlas.graph.build("x", "/x", atlas.scan.Tree { sources: [src("a/a.ts", "import '../b/b'"), src("b/b.ts", "")] }, n)
+        assert r.shown() == 1
+        assert build([r], [], .Repo { repo: "x" }).tiles.len() == 1
+    }
+}
+test "two links in a loop never hide each other" {
+    provide { std.tasks.PoolTasks } {
+        let r = atlas.graph.build("x", "/x", atlas.scan.Tree { sources: [src("a/a.ts", "import '../b/b'"), src("b/b.ts", "import '../a/a'")] }, atlas.notes.Notes {})
+        for w in build([r], [], .Repo { repo: "x" }).wires { assert w.drawn }
+    }
+}

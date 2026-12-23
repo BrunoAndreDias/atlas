@@ -1,0 +1,138 @@
+/// The field notes: what a box, a repository or a file does, as short lines.
+namespace atlas.panel
+
+@derive(Copy, Eq)
+pub enum Kind { Title, Sub, Note, Head, Row, Code }
+
+pub struct Line { kind: Kind, text: str, side: str = "" }
+
+priv fn put(mut out: Vec<Line>, kind: Kind, text: str, side: str) { out.push(Line { kind, text: text.clone(), side: side.clone() }) }
+
+/// A headed list, cut after `max` rows with a count of the rest.
+priv fn list(mut out: Vec<Line>, head: str, rows: [(str, str)], kind: Kind, max: u64) {
+    if rows.len() == 0 { return }
+    put(mut out, .Head, head, if rows.len() > max { "${rows.len()}" } else { "" })
+    for i in 0..rows.len() {
+        if i == max { put(mut out, .Row, "and ${rows.len() - max} more", ""); return }
+        put(mut out, kind, rows[i].0, rows[i].1)
+    }
+}
+
+priv fn once(mut rows: Vec<(str, str)>, mut seen: Set<str>, a: str, b: str) { if seen.insert(a.clone()) { rows.push((a.clone(), b.clone())) } }
+
+pub fn build(s: atlas.app.State) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let repo = atlas.app.repo_of(s)
+    if atlas.scene.repo_at(s.repos, repo) is .Some(at) {
+        let r = s.repos[at]
+        if s.picked is .Some(i) {
+            if i < s.scene.tiles.len() {
+                if s.scene.tiles[i].file is .Some(f) { file(mut out, r, f); return out }
+                service(mut out, s, i)
+                return out
+            }
+        }
+        match s.place {
+            .Inside { box_id, prefix, .. } => {
+                for b in r.boxes { if b.id == box_id { box_notes(mut out, r, b, prefix) } }
+            }
+            _ => {
+                put(mut out, .Title, r.name, "")
+                put(mut out, .Sub, r.root, "")
+                let rows: Vec<(str, str)> = [("Files", "${r.files.len()}"), ("Lines", "${r.lines}"), ("Test files", "${r.tests}")]
+                list(mut out, "Size", rows, .Row, 9)
+                let big: Vec<(str, str)> = []
+                for b in r.boxes { if !b.hidden { big.push((b.name.clone(), "${b.files.len()}")) } }
+                list(mut out, "Boxes and their files", big, .Row, 30)
+            }
+        }
+        return out
+    }
+    if s.picked is .Some(i) { if i < s.scene.tiles.len() { service(mut out, s, i); return out } }
+    put(mut out, .Title, "All repositories", "")
+    let rows: Vec<(str, str)> = []
+    for r in s.repos { rows.push((r.name.clone(), "${r.lines} lines")) }
+    list(mut out, "On the map", rows, .Row, 30)
+    let links: Vec<(str, str)> = []
+    for l in s.cross { links.push(("${l.from} → ${l.to}", "")) }
+    list(mut out, "Links between them", links, .Row, 20)
+    out
+}
+
+/// An outside service: who uses it and for what.
+priv fn service(mut out: Vec<Line>, s: atlas.app.State, i: u64) {
+    put(mut out, .Title, s.scene.tiles[i].name, "")
+    put(mut out, .Sub, s.scene.tiles[i].sub, "")
+    let rows: Vec<(str, str)> = []
+    for w in s.scene.wires { if w.to == i { rows.push((s.scene.tiles[w.from].name.clone(), std.text.join(s.scene.links[w.link].uses, " "))) } }
+    list(mut out, "Used by", rows, .Row, 20)
+}
+
+/// The name a reader sees for the end of a link.
+priv fn name_of(r: atlas.graph.Repo, id: str) -> str {
+    for b in r.boxes { if b.id == id { return b.name.clone() } }
+    if id.starts_with("@") { id[1..id.len()].clone() } else { id.clone() }
+}
+
+priv fn box_notes(mut out: Vec<Line>, r: atlas.graph.Repo, b: atlas.graph.Component, prefix: str) {
+    put(mut out, .Title, if prefix.is_empty() { b.name } else { prefix }, "")
+    if !b.sub.is_empty() { put(mut out, .Sub, b.sub, "") }
+    if !b.note.is_empty() { put(mut out, .Note, b.note, "") }
+    let serves: Vec<(str, str)> = []
+    let calls: Vec<(str, str)> = []
+    let envs: Vec<(str, str)> = []
+    let files: Vec<(str, str)> = []
+    let s1: Set<str> = Set.new()
+    let s2: Set<str> = Set.new()
+    let s3: Set<str> = Set.new()
+    let base = atlas.scene.common_dir(b.files.map() { f => r.files[f].path.clone() })
+    let skip = if base.is_empty() { 0u64 } else { base.len() + 1 }
+    for f in b.files {
+        let path = r.files[f].path.clone()
+        if !prefix.is_empty() && !path.starts_with("$prefix/") { continue }
+        for x in r.files[f].facts.routes { once(mut serves, mut s1, x.path, "") }
+        for x in r.files[f].facts.calls { once(mut calls, mut s2, "${x.host}${x.path}", "") }
+        for x in r.files[f].facts.envs { once(mut envs, mut s3, x, "") }
+        files.push((path[skip..path.len()].clone(), "${r.files[f].facts.lines}"))
+    }
+    let uses: Vec<(str, str)> = []
+    let used: Vec<(str, str)> = []
+    for l in r.links {
+        let names = std.text.join(l.uses, " ")
+        if l.from == b.id { uses.push((name_of(r, l.to), names)) } else if l.to == b.id { used.push((name_of(r, l.from), names)) }
+    }
+    list(mut out, "Serves", serves, .Code, 8)
+    list(mut out, "Requests", calls, .Code, 8)
+    list(mut out, "Uses", uses, .Row, 8)
+    list(mut out, "Used by", used, .Row, 8)
+    list(mut out, "Settings", envs, .Code, 6)
+    list(mut out, "Files", files, .Code, 14)
+}
+
+priv fn file(mut out: Vec<Line>, r: atlas.graph.Repo, f: u64) {
+    let x = r.files[f]
+    put(mut out, .Title, atlas.work.name_of(x.path), "")
+    put(mut out, .Sub, x.path, "")
+    let made: Vec<(str, str)> = []
+    let own: Vec<(str, str)> = []
+    for y in x.facts.symbols { if y.exported { made.push((y.name.clone(), "line ${y.line}")) } else { own.push((y.name.clone(), "line ${y.line}")) } }
+    let serves: Vec<(str, str)> = []
+    let calls: Vec<(str, str)> = []
+    let envs: Vec<(str, str)> = []
+    for y in x.facts.routes { serves.push((y.path.clone(), "line ${y.line}")) }
+    for y in x.facts.calls { calls.push(("${y.host}${y.path}", "line ${y.line}")) }
+    for y in x.facts.envs { envs.push((y.clone(), "")) }
+    let uses: Vec<(str, str)> = []
+    let used: Vec<(str, str)> = []
+    for w in r.wires {
+        if w.from == f { uses.push((atlas.work.name_of(r.files[w.to].path), std.text.join(w.uses, " "))) }
+        if w.to == f { used.push((atlas.work.name_of(r.files[w.from].path), std.text.join(w.uses, " "))) }
+    }
+    list(mut out, "Exports", made, .Code, 12)
+    list(mut out, "Serves", serves, .Code, 8)
+    list(mut out, "Requests", calls, .Code, 8)
+    list(mut out, "Uses", uses, .Code, 8)
+    list(mut out, "Used by", used, .Code, 8)
+    list(mut out, "Settings", envs, .Code, 6)
+    list(mut out, "Inside", own, .Code, 8)
+}

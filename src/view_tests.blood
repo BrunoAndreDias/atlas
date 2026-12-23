@@ -1,0 +1,114 @@
+namespace atlas.view
+
+/// Drives the drawn window with pointer, wheel and key events, the way macOS delivers them.
+priv struct Post { s: atlas.app.State, inbox: Vec<atlas.app.Msg> = [] }
+priv struct Desk { w: ui.Scene<atlas.app.Msg>, p: Post, shell: ui.FakeShell }
+
+priv fn Desk.open() -> Desk needs { std.tasks.Tasks } {
+    let n = atlas.notes.Notes {}
+    let _ = atlas.notes.apply(mut n, "flow Buy\nstep app > cart | adds\nstep cart > app | done")
+    let src = atlas.scan.Tree { sources: [
+        atlas.scan.Source { path: "src/app/main.ts", bytes: std.bytes.of_str("import { a } from '../cart/cart'") },
+        atlas.scan.Source { path: "src/cart/cart.ts", bytes: std.bytes.of_str("export const a = 1") },
+    ] }
+    let s = atlas.app.State { repos: [atlas.graph.build("shop", "/shop", move src, n)] }
+    atlas.app.show(mut s, .Repo { repo: "shop" }, 1.0)
+    s.goal = .None
+    s.appear = 1.0
+    let d = Desk { w: ui.Scene.open<atlas.app.Msg>(1024, 1440.0, 900.0), p: Post { s: move s }, shell: ui.FakeShell {} }
+    d.frame()
+    d
+}
+
+priv fn Desk.frame(mut d: Desk) { let _ = d.w.step_with(d.p, mut d.shell, ui.OutlineText {}, |p, mut v| draw(p.s, mut v)) }
+
+priv fn Desk.send(mut d: Desk, ev: ui.Input) needs { std.sys.Fs, std.tasks.Tasks } {
+    d.w.input_with(mut d.p, ev, |p, mut v| draw(p.s, mut v), |mut p, move m, move c| { p.inbox.push(move m); c })
+    let got = move d.p.inbox
+    d.p.inbox = []
+    for m in move got {
+        let c = ui.Cmds.new<atlas.app.Msg>()
+        atlas.app.on(mut d.p.s, move m, mut c)
+        d.w.invalidate()
+        d.frame()
+        while c.pop() is .Some(e) { if e is .Focus { key } { d.w.input_with(mut d.p, .Focus { id: key }, |p, mut v| draw(p.s, mut v), |mut p, move m, move c| { p.inbox.push(move m); c }) } }
+    }
+    d.frame()
+}
+
+/// Lets the camera finish.
+priv fn Desk.settle(mut d: Desk) needs { std.sys.Fs, std.tasks.Tasks } {
+    for _ in 0..400 {
+        if d.p.s.goal.is_none() && d.p.s.appear >= 1.0 { break }
+        let c = ui.Cmds.new<atlas.app.Msg>()
+        atlas.app.on(mut d.p.s, .Tick, mut c)
+    }
+    d.w.invalidate()
+    d.frame()
+}
+
+priv fn Desk.find(d: Desk, id: str) -> (f32, f32) {
+    for t in d.p.s.scene.tiles {
+        if t.id == id {
+            let (mx, my) = atlas.app.spot(t)
+            let (x, y) = atlas.app.to_screen(d.p.s, mx, my, 1440.0, 900.0 - HEAD - FOOT)
+            return (x, y + HEAD)
+        }
+    }
+    (0.0, 0.0)
+}
+
+test "a real click on a tile opens it and the Escape key returns" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let d = Desk.open()
+        let (x, y) = d.find("cart")
+        d.send(.Move { x, y })
+        assert d.p.s.hover.is_some()
+        d.send(.Down { x, y })
+        d.send(.Up { x, y })
+        d.settle()
+        assert d.p.s.place is .Inside { box_id, .. } && box_id == "cart"
+        d.send(.Key { key: .Escape })
+        d.settle()
+        assert d.p.s.place is .Repo { .. }
+    }
+}
+test "the wheel zooms the map and the keys fit it again" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let d = Desk.open()
+        let (x, y) = d.find("cart")
+        d.send(.Wheel { x, y, dy: -40.0, precise: true })
+        assert d.p.s.cam.z > 1.05
+        d.send(.Key { key: .Char { ch: 48u32 } })
+        d.settle()
+        assert d.p.s.cam.z == 1.0
+    }
+}
+test "slash opens search, typing filters and Enter goes there" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let d = Desk.open()
+        d.send(.Key { key: .Char { ch: 47u32 } })
+        assert d.p.s.searching
+        d.send(.Commit { text: "cart" })
+        assert d.p.s.query == "cart"
+        d.send(.Key { key: .Enter })
+        d.settle()
+        assert d.p.s.place is .Inside { box_id, .. } && box_id == "cart"
+    }
+}
+test "clicking a story card plays it, and the tabs and buttons answer clicks without moving the map" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let d = Desk.open()
+        d.send(.Down { x: 300.0, y: 850.0 })
+        d.send(.Up { x: 300.0, y: 850.0 })
+        assert d.p.s.flow.is_some() && d.p.s.playing
+        d.send(.Key { key: .Right })
+        assert d.p.s.step == 1
+        d.send(.Key { key: .Escape })
+        d.settle()
+        // The edge of a button answers too, not only its text.
+        d.send(.Down { x: 41.0, y: HEAD + 32.0 })
+        d.send(.Up { x: 41.0, y: HEAD + 32.0 })
+        assert d.p.s.place is .World && !d.p.s.dragged
+    }
+}

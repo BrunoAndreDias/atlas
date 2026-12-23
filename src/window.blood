@@ -1,0 +1,37 @@
+/// Opens the window and keeps it running.
+namespace atlas.window
+
+priv fn spec() -> ui.app.WindowSpec {
+    ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size { w: 1440.0, h: 900.0 }, min: .Some(ui.app.Size { w: 820.0, h: 560.0 }) }, theme: .Light, capacity: 2048 }
+}
+
+/// Runs until the window closes. With a `picture` path it saves one image of the window and stops.
+pub fn open(home: str, start: atlas.scene.Place, picture: str, move first: Vec<atlas.app.Msg>) -> u8 needs { ui.WindowHost, std.sys.Fs, std.tasks.Tasks } {
+    let s = atlas.app.State { home: home.clone(), stamp: atlas.work.stamp(home) }
+    atlas.app.load(mut s)
+    atlas.app.show(mut s, start.clone(), 0.8)
+    let r = ui.app.Runner.open<ui.app.Main, atlas.app.Msg>()
+    defer r.close()
+    let turns: u64 = 0
+    let _ = r.next(mut s,
+        |_s, mut sh| sh.window_with(ui.app.MAIN, "Atlas", spec()),
+        |_id, s, mut v| atlas.view.draw(s, mut v),
+        |mut s, move m, mut c| atlas.app.on(mut s, move m, mut c))
+    for m in move first { let _ = r.send(mut s, ui.app.MAIN, move m, |mut s, move m, mut c| atlas.app.on(mut s, move m, mut c)) }
+    let _ = r.send(mut s, ui.app.MAIN, atlas.app.Msg.Watch, |mut s, move m, mut c| atlas.app.on(mut s, move m, mut c))
+    let _ = r.send(mut s, ui.app.MAIN, atlas.app.Msg.Tick, |mut s, move m, mut c| atlas.app.on(mut s, move m, mut c))
+    while r.next(mut s,
+        |_s, mut sh| sh.window_with(ui.app.MAIN, "Atlas", spec()),
+        |_id, s, mut v| atlas.view.draw(s, mut v),
+        |mut s, move m, mut c| atlas.app.on(mut s, move m, mut c)) {
+        if picture.is_empty() { continue }
+        turns += 1
+        if turns > 60 && s.goal.is_none() && s.appear >= 1.0 {
+            let ok = false
+            let _ = r.with_window(ui.app.MAIN) { mut sh => ok = sh.screenshot(picture) }
+            return if ok { 0u8 } else { 1u8 }
+        }
+        if turns > 2000 { return 1u8 }
+    }
+    0u8
+}

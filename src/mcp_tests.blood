@@ -1,0 +1,24 @@
+namespace atlas.mcp
+
+test "an agent adds a repo, reads it, names a box and reads the name back" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/r/shop/src/cart")?
+        std.sys.Fs.make_dir_all("/r/shop/src/db")?
+        std.sys.write_text("/r/shop/src/cart/a.ts", "import { put } from '../db/b'\nexport const pay = () => put()")?
+        std.sys.write_text("/r/shop/src/db/b.ts", "import pg from 'pg'\nexport const put = () => 1")?
+        assert write("/h", "", "repo /r/shop") == .Ok("added shop\n")
+        let ask = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"atlas_map\",\"arguments\":{\"repo\":\"shop\"}}}"
+        let before = answer("/h", ask) ?? ""
+        assert before.contains("cart > db") && before.contains("db > @Postgres") && before.contains("\"id\":7")
+        assert write("/h", "shop", "box db | Orders | Postgres | cylinder\nnope") == .Ok("saved\nnot understood: nope\n")
+        assert (answer("/h", ask) ?? "").contains("Orders: Postgres")
+    }
+}
+test "notifications get no answer and bad input gets an error" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        assert answer("/h", "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}").is_none()
+        assert (answer("/h", "{oops") ?? "").contains("-32700")
+        assert std.json.Value.parse(answer("/h", "{\"id\":1,\"method\":\"tools/list\"}") ?? "")?.is_object()
+        assert write("/h", "", "repo relative/path").is_err()
+    }
+}

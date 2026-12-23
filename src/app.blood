@@ -1,0 +1,400 @@
+/// What the window shows and how it reacts: camera, zooming into tiles, stories and search.
+namespace atlas.app
+
+pub const CELL_W: f32 = 236.0
+pub const CELL_H: f32 = 178.0
+pub const TOP: f32 = 56.0
+const ENTER_AT: f32 = 2.4
+const LEAVE_AT: f32 = 0.62
+const STEP_MS: i64 = 5000
+
+/// `x`, `y` is the map point in the middle of the window. `z` is 1 when the whole map fits.
+@derive(Copy)
+pub struct Camera { x: f32 = 0.0, y: f32 = 0.0, z: f32 = 1.0 }
+
+@derive(Copy)
+pub enum Then { Rest, Enter { tile: u64 }, Leave }
+
+pub struct Hit { repo: str, box_id: str, name: str, sub: str }
+
+pub struct State {
+    home: str = ""
+    repos: Vec<atlas.graph.Repo> = []
+    cross: Vec<atlas.graph.Link> = []
+    stamp: str = ""
+    place: atlas.scene.Place = .World
+    scene: atlas.scene.Scene = atlas.scene.Scene {}
+    cam: Camera = Camera {}
+    goal: Option<Camera> = .None
+    then: Then = .Rest
+    ticking: bool = false
+    appear: f32 = 1.0
+    hover: Option<u64> = .None
+    picked: Option<u64> = .None
+    notes_open: bool = false
+    down: bool = false
+    dragged: bool = false
+    px: f32 = 0.0
+    py: f32 = 0.0
+    flow: Option<u64> = .None
+    step: u64 = 0
+    playing: bool = false
+    /// Counts story steps, so a timer from an earlier step does nothing.
+    turn: u64 = 0
+    searching: bool = false
+    query: str = ""
+    /// Seconds since the code was read.
+    age: u64 = 0
+    /// Seconds since the reader did something.
+    idle: u64 = 0
+}
+
+pub enum Msg {
+    Down { x: f32, y: f32 }
+    Move { x: f32, y: f32, w: f32, h: f32 }
+    Up { x: f32, y: f32, w: f32, h: f32 }
+    Leave
+    Wheel { x: f32, y: f32, dx: f32, dy: f32, zoom: bool, w: f32, h: f32 }
+    Zoom { by: f32 }
+    Pan { dx: f32, dy: f32 }
+    Fit
+    Back
+    Open { repo: str, box_id: str }
+    World
+    Notes
+    Tick
+    Watch
+    Rescan
+    Story { flow: u64 }
+    Next
+    Previous
+    Play
+    Timer { turn: u64 }
+    Find
+    Query { text: str }
+    First
+    Space
+}
+
+/// Moving dots redraw the window all the time, so they rest when nobody is using it.
+pub fn lively(s: State) -> bool { s.playing || s.idle < 15 }
+
+pub fn fit(s: atlas.scene.Scene, w: f32, h: f32) -> f32 {
+    let a = (w - 24.0) / (s.cols.to_f32() * CELL_W)
+    let b = (h - TOP - 34.0) / (s.rows.to_f32() * CELL_H)
+    let k = if a < b { a } else { b }
+    if k > 1.3 { 1.3 } else if k < 0.05 { 0.05 } else { k }
+}
+
+pub fn centre(s: atlas.scene.Scene) -> (f32, f32) { (s.cols.to_f32() * CELL_W / 2.0, s.rows.to_f32() * CELL_H / 2.0) }
+
+/// Middle of a tile's top face on the map.
+pub fn spot(t: atlas.scene.Tile) -> (f32, f32) { ((t.col.to_f32() + 0.5) * CELL_W, (t.row.to_f32() + 0.5) * CELL_H - 14.0) }
+
+pub fn to_screen(s: State, x: f32, y: f32, w: f32, h: f32) -> (f32, f32) {
+    let k = fit(s.scene, w, h) * s.cam.z
+    ((x - s.cam.x) * k + w / 2.0, (y - s.cam.y) * k + (h + TOP - 30.0) / 2.0)
+}
+
+pub fn tile_at(s: State, x: f32, y: f32, w: f32, h: f32) -> Option<u64> {
+    let k = fit(s.scene, w, h) * s.cam.z
+    for i in 0..s.scene.tiles.len() {
+        let (tx, ty) = spot(s.scene.tiles[i])
+        let (sx, sy) = to_screen(s, tx, ty, w, h)
+        if (x - sx).abs() < 66.0 * k && y > sy - 62.0 * k && y < sy + 92.0 * k { return .Some(i) }
+    }
+    .None
+}
+
+fn rest(s: atlas.scene.Scene) -> Camera {
+    let (x, y) = centre(s)
+    Camera { x, y, z: 1.0 }
+}
+
+pub fn show(mut s: State, move place: atlas.scene.Place, from_z: f32) {
+    s.place = move place
+    s.scene = atlas.scene.build(s.repos, s.cross, s.place)
+    let full = rest(s.scene)
+    s.cam = Camera { z: from_z, ..full }
+    s.goal = .Some(full)
+    s.then = .Rest
+    s.appear = 0.0
+    s.hover = .None
+    s.picked = .None
+    s.notes_open = s.place is .Inside { .. }
+}
+
+/// The place a tile opens, if it holds anything.
+pub fn target(s: State, i: u64) -> Option<atlas.scene.Place> {
+    let t = s.scene.tiles[i]
+    if t.id.starts_with("@") || t.file.is_some() { return .None }
+    let cut = t.id.find(":") ?? t.id.len()
+    if cut < t.id.len() { return .Some(.Inside { repo: t.id[0..cut].clone(), box_id: t.id[cut + 1..t.id.len()].clone(), prefix: "" }) }
+    match s.place {
+        .World => .Some(.Repo { repo: t.id.clone() })
+        .Repo { repo } => .Some(.Inside { repo: repo.clone(), box_id: t.id.clone(), prefix: "" })
+        .Inside { repo, box_id, .. } => {
+            if t.role == .Neighbour { .Some(.Inside { repo: repo.clone(), box_id: t.id.clone(), prefix: "" }) }
+            else { .Some(.Inside { repo: repo.clone(), box_id: box_id.clone(), prefix: t.id.clone() }) }
+        }
+    }
+}
+
+priv fn enter(mut s: State, i: u64) {
+    if target(s, i).is_none() { return }
+    let (x, y) = spot(s.scene.tiles[i])
+    s.goal = .Some(Camera { x, y, z: if s.cam.z > 3.0 { s.cam.z } else { 3.0 } })
+    s.then = .Enter { tile: i }
+}
+
+priv fn up(mut s: State) {
+    if s.place is .World { s.goal = .Some(rest(s.scene)); return }
+    s.goal = .Some(Camera { z: 0.5, ..rest(s.scene) })
+    s.then = .Leave
+}
+
+/// Opens the level above and starts zoomed in on the tile the reader came from.
+priv fn leave(mut s: State) {
+    let from = ""
+    let place: atlas.scene.Place = match s.place {
+        .World => .World
+        .Repo { repo } => { from = repo.clone(); .World }
+        .Inside { repo, box_id, prefix } => {
+            if prefix.is_empty() { from = box_id.clone(); .Repo { repo: repo.clone() } }
+            else { from = prefix.clone(); .Inside { repo: repo.clone(), box_id: box_id.clone(), prefix: "" } }
+        }
+    }
+    show(mut s, move place, 1.0)
+    for t in s.scene.tiles {
+        if t.id == from { let (x, y) = spot(t); s.cam = Camera { x, y, z: 2.2 } }
+    }
+}
+
+pub fn repo_of(s: State) -> str {
+    match s.place { .World => "", .Repo { repo } => repo.clone(), .Inside { repo, .. } => repo.clone() }
+}
+
+pub fn flows(s: State) -> Vec<atlas.graph.Flow> {
+    let name = repo_of(s)
+    if atlas.scene.repo_at(s.repos, name) is .Some(r) { s.repos[r].flows.clone() } else { [] }
+}
+
+/// Tiles at both ends of the current story step.
+pub fn ends(s: State) -> (Option<u64>, Option<u64>) {
+    let .Some(f) = s.flow else { return (.None, .None) }
+    let all = flows(s)
+    if f >= all.len() || s.step >= all[f].steps.len() { return (.None, .None) }
+    let from: Option<u64> = .None
+    let to: Option<u64> = .None
+    for i in 0..s.scene.tiles.len() {
+        if s.scene.tiles[i].id == all[f].steps[s.step].from { from = .Some(i) }
+        if s.scene.tiles[i].id == all[f].steps[s.step].to { to = .Some(i) }
+    }
+    (from, to)
+}
+
+priv fn look(mut s: State) {
+    s.turn += 1
+    let (a, b) = ends(s)
+    let .Some(from) = (if a.is_some() { a } else { b }) else { return }
+    let to = b ?? from
+    let (ax, ay) = spot(s.scene.tiles[from])
+    let (bx, by) = spot(s.scene.tiles[to])
+    s.goal = .Some(Camera { x: (ax + bx) / 2.0, y: (ay + by) / 2.0, z: if s.scene.cols > 4 { 1.5 } else { 1.15 } })
+}
+
+priv fn stop(mut s: State) {
+    s.flow = .None
+    s.playing = false
+    s.turn += 1
+    s.goal = .Some(rest(s.scene))
+}
+
+/// Boxes and repositories whose name or id holds every word of the query.
+pub fn search(s: State) -> Vec<Hit> {
+    let out: Vec<Hit> = []
+    let q = std.text.ascii_lower_str(s.query.trim())
+    if q.is_empty() { return out }
+    for r in s.repos {
+        if std.text.ascii_lower_str(r.name).contains(q) { out.push(Hit { repo: r.name.clone(), box_id: "", name: r.name.clone(), sub: "repository" }) }
+        for b in r.boxes {
+            if b.hidden { continue }
+            let found = std.text.ascii_lower_str("${b.id} ${b.name} ${b.sub}").contains(q)
+            let sub = r.name.clone()
+            if !found {
+                for f in b.files { if !found && std.text.ascii_lower_str(r.files[f].path).contains(q) { found = true; sub = "${r.name} · ${atlas.work.name_of(r.files[f].path)}" } }
+            }
+            if found { out.push(Hit { repo: r.name.clone(), box_id: b.id.clone(), name: b.name.clone(), sub: move sub }) }
+            if out.len() >= 8 { return out }
+        }
+    }
+    out
+}
+
+pub fn load(mut s: State) needs { std.sys.Fs, std.tasks.Tasks } {
+    let all = atlas.work.load_all(s.home)
+    let cross = atlas.graph.across(all)
+    s.repos = move all
+    s.cross = move cross
+}
+
+/// Reads the code again and keeps the reader where they are.
+priv fn refresh(mut s: State) needs { std.sys.Fs, std.tasks.Tasks } {
+    load(mut s)
+    let scene = atlas.scene.build(s.repos, s.cross, s.place)
+    if scene.tiles.is_empty() && !(s.place is .World) { show(mut s, .World, 0.8); return }
+    let same = scene.tiles.len() == s.scene.tiles.len()
+    s.scene = move scene
+    s.hover = .None
+    if !same { s.picked = .None; s.goal = .Some(rest(s.scene)) }
+}
+
+priv fn clamp(v: f32, lo: f32, hi: f32) -> f32 { if v < lo { lo } else if v > hi { hi } else { v } }
+
+/// Zooms around a point of the window. Past the limits the reader goes into a tile or up a level.
+priv fn zoom(mut s: State, by: f32, x: f32, y: f32, w: f32, h: f32) {
+    if !(s.then is .Rest) { return }
+    let k = fit(s.scene, w, h)
+    let dx = x - w / 2.0
+    let dy = y - (h + TOP - 30.0) / 2.0
+    let wx = s.cam.x + dx / (k * s.cam.z)
+    let wy = s.cam.y + dy / (k * s.cam.z)
+    let z = clamp(s.cam.z * by, 0.4, 6.0)
+    s.cam = Camera { x: wx - dx / (k * z), y: wy - dy / (k * z), z }
+    s.goal = .None
+    if by > 1.0 && z > ENTER_AT { if tile_at(s, x, y, w, h) is .Some(i) { enter(mut s, i) } }
+    if by < 1.0 && z < LEAVE_AT && !(s.place is .World) { up(mut s) }
+}
+
+pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, std.tasks.Tasks } {
+    match move m {
+        .Tick => { s.ticking = false; advance(mut s) }
+        .Watch => {
+            c.after(std.time.millis(1000), .Watch)
+            s.idle += 1
+            s.age += 1
+            let stamp = atlas.work.stamp(s.home)
+            if stamp != s.stamp || s.age >= 30 { s.stamp = move stamp; s.age = 0; refresh(mut s) }
+            return
+        }
+        .Timer { turn } => { if turn == s.turn && s.playing { next(mut s) } else { return } }
+        other => { s.idle = 0; act(mut s, move other, mut c) }
+    }
+    if s.playing && s.goal.is_some() && !s.ticking { c.after(std.time.millis(STEP_MS), .Timer { turn: s.turn }) }
+    if !s.ticking && (s.goal.is_some() || s.appear < 1.0) { s.ticking = true; c.after(std.time.millis(12), .Tick) }
+}
+
+priv fn act(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, std.tasks.Tasks } {
+    match move m {
+        .Down { x, y } => { s.down = true; s.dragged = false; s.px = x; s.py = y }
+        .Move { x, y, w, h } => {
+            if s.down {
+                if !s.dragged && (x - s.px).abs() + (y - s.py).abs() < 4.0 { return }
+                let k = fit(s.scene, w, h) * s.cam.z
+                s.dragged = true
+                s.cam.x -= (x - s.px) / k
+                s.cam.y -= (y - s.py) / k
+                s.px = x
+                s.py = y
+                s.goal = .None
+            } else { s.hover = tile_at(s, x, y, w, h) }
+        }
+        .Up { x, y, w, h } => {
+            let click = s.down && !s.dragged
+            s.down = false
+            if !click { return }
+            s.searching = false
+            let hit = tile_at(s, x, y, w, h)
+            if hit is .Some(i) {
+                if target(s, i).is_some() { enter(mut s, i) } else { s.picked = .Some(i); s.notes_open = true }
+            } else { s.picked = .None }
+        }
+        .Leave => { if !s.down { s.hover = .None } }
+        .Wheel { x, y, dx, dy, zoom: _, w, h } => {
+            if dy != 0.0 { zoom(mut s, clamp(1.0 - dy * 0.0045, 0.8, 1.25), x, y, w, h) } else {
+                s.cam.x += dx / (fit(s.scene, w, h) * s.cam.z)
+                s.goal = .None
+            }
+        }
+        .Zoom { by } => {
+            let base = s.goal ?? s.cam
+            let z = base.z * by
+            if z < LEAVE_AT && !(s.place is .World) { up(mut s) } else { s.goal = .Some(Camera { z: clamp(z, 0.4, 6.0), ..base }) }
+        }
+        .Pan { dx, dy } => { let base = s.goal ?? s.cam; s.goal = .Some(Camera { x: base.x + dx, y: base.y + dy, z: base.z }) }
+        .Fit => s.goal = .Some(rest(s.scene))
+        .Back => {
+            if s.searching { s.searching = false } else if s.flow.is_some() { stop(mut s) } else if s.picked.is_some() { s.picked = .None } else { up(mut s) }
+        }
+        .Open { repo, box_id } => {
+            s.searching = false
+            s.query = ""
+            s.flow = .None
+            s.playing = false
+            if box_id.is_empty() { show(mut s, .Repo { repo: move repo }, 0.8) } else { show(mut s, .Inside { repo: move repo, box_id: move box_id, prefix: "" }, 0.8) }
+        }
+        .World => { s.flow = .None; s.playing = false; show(mut s, .World, 1.25) }
+        .Notes => s.notes_open = !s.notes_open
+        .Rescan => refresh(mut s)
+        .Story { flow } => {
+            if s.place is .Inside { repo, .. } { let r = repo.clone(); show(mut s, .Repo { repo: move r }, 1.0) }
+            s.flow = .Some(flow)
+            s.step = 0
+            s.playing = true
+            s.notes_open = false
+            look(mut s)
+        }
+        .Next => next(mut s)
+        .Previous => { if s.flow.is_some() && s.step > 0 { s.step -= 1; look(mut s) } }
+        .Play => play(mut s)
+        .Space => { if s.flow.is_some() { play(mut s) } }
+        .Find => { s.searching = true; s.query = ""; c.focus(ui.key("root").child("find-layer").child("find-box").child("find")) }
+        .Query { text } => s.query = move text
+        .First => {
+            let hits = search(s)
+            if s.searching && !hits.is_empty() {
+                s.searching = false
+                let repo = hits[0].repo.clone()
+                let id = hits[0].box_id.clone()
+                act(mut s, .Open { repo: move repo, box_id: move id }, mut c)
+            }
+        }
+        .Tick => {}
+        .Watch => {}
+        .Timer { .. } => {}
+    }
+}
+
+priv fn play(mut s: State) {
+    s.playing = !s.playing
+    if s.playing { look(mut s) } else { s.turn += 1 }
+}
+
+priv fn next(mut s: State) {
+    let .Some(f) = s.flow else { return }
+    let all = flows(s)
+    if f >= all.len() || s.step + 1 >= all[f].steps.len() { s.playing = false; s.turn += 1; return }
+    s.step += 1
+    look(mut s)
+}
+
+/// One frame of camera movement.
+priv fn advance(mut s: State) {
+    if s.appear < 1.0 { s.appear = clamp(s.appear + 0.09, 0.0, 1.0) }
+    let .Some(g) = s.goal else { return }
+    s.cam.x += (g.x - s.cam.x) * 0.2
+    s.cam.y += (g.y - s.cam.y) * 0.2
+    s.cam.z += (g.z - s.cam.z) * 0.2
+    // Moving into another level swaps early, while the camera is still fast.
+    let near = if s.then is .Rest { 0.004 } else { 0.35 }
+    if (g.z - s.cam.z).abs() / g.z < near && (g.x - s.cam.x).abs() < near * 200.0 && (g.y - s.cam.y).abs() < near * 200.0 {
+        s.goal = .None
+        let then = s.then
+        s.then = .Rest
+        match then {
+            .Rest => s.cam = g
+            .Enter { tile } => { if target(s, tile) is .Some(p) { let place = p.clone(); show(mut s, move place, 0.7) } }
+            .Leave => leave(mut s)
+        }
+    }
+}

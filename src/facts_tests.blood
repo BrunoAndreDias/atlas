@@ -1,0 +1,33 @@
+namespace atlas.facts
+
+priv fn ts(src: str) -> Facts { read(.Script, std.bytes.of_str(src)) }
+priv fn py(src: str) -> Facts { read(.Python, std.bytes.of_str(src)) }
+
+test "an import over several lines keeps its names" {
+    let f = ts("import {\n  save,\n  type Track,\n  load as open,\n} from './api'\nimport './x.css'\nexport * from \"./y\"\nconst z = await import('./z')")
+    assert f.imports.len() == 4
+    assert f.imports[0].spec == "./api"
+    assert std.text.join(f.imports[0].names, ",") == "save,Track,load"
+    assert f.imports[3].spec == "./z"
+}
+test "exports and plain functions are declared, local constants are not" {
+    let f = ts("export const save = (a: string) => 1\nconst hidden = 3\nexport default async function run() { function inner() {} }\nexport type T = { a: 1 }\nclass K {}")
+    assert std.text.join(f.symbols.map() { s => "${s.kind} ${s.name} ${s.exported}" }, "|") == "function save true|function run true|type T true|class K false"
+}
+test "requests and routes are told apart" {
+    let f = ts(r"if (path === '/api/list') {} fetch(`${base}/api/item/${id}?x=1`); app.get('/health', h); request<{ ok: true }>('/api/save'); if (/^\/api\/lists\/([^/]+)$/.test(p)) {} fetch('https://api.github.com/repos')")
+    assert std.text.join(f.routes.map() { e => e.path.clone() }, " ") == "/api/list /health /api/lists/*"
+    assert std.text.join(f.calls.map() { e => "${e.host}${e.path}" }, " ") == "*/api/item/* /api/save api.github.com/repos"
+}
+test "settings are listed once" {
+    let f = ts("process.env.PORT; process.env.PORT; import.meta.env.VITE_URL")
+    assert std.text.join(f.envs, " ") == "PORT VITE_URL"
+}
+test "python imports, routes, requests and settings" {
+    let f = py("import os, json as j\nfrom .store import (\n  save,\n  load as l,\n)\n@app.get(\"/items\")\ndef items():\n    return requests.get(\"http://localhost:9000/api/x\")\nKEY = os.environ[\"API_KEY\"]\nclass Box:\n    def inner(self): pass\n")
+    assert std.text.join(f.imports.map() { m => "${m.spec}:${std.text.join(m.names, "+")}" }, " ") == "os: json: .store:save+load"
+    assert f.routes.len() == 1 && f.routes[0].path == "/items"
+    assert f.calls.len() == 1 && f.calls[0].host == "localhost:9000"
+    assert std.text.join(f.envs, " ") == "API_KEY"
+    assert std.text.join(f.symbols.map() { s => s.name.clone() }, " ") == "items Box"
+}

@@ -1,0 +1,94 @@
+/// The MCP server: two tools over stdin and stdout, so an agent spends few tokens learning them.
+namespace atlas.mcp
+
+const TOOLS: str = r#"{"tools":[{"name":"atlas_map","description":"Read the architecture map, measured from code just now. No arguments: every repo and the links between them. repo: its boxes and links. repo+box: files, exports with lines, routes, calls. Use this instead of reading source files.","inputSchema":{"type":"object","properties":{"repo":{"type":"string"},"box":{"type":"string"}}}},{"name":"atlas_write","description":"Improve the map the user sees. Links come from code, so write only names, grouping and flows. One command per line:\nrepo /absolute/path (add a repo)\nbox ID | Name | 2-4 word subtitle | SF Symbol icon | paths it owns (a new ID with paths makes or splits a box; file, folder or prefix*) | one-sentence note\nlink FROM > TO | 1-2 word label (TO may be @Service or repo:box)\nhide ID\nflow Title, then its steps:\nstep FROM > TO | what happens\nEmpty cells keep their value. Aim for 6-18 boxes and 2-4 flows of 3-7 steps.","inputSchema":{"type":"object","properties":{"repo":{"type":"string"},"lines":{"type":"string"}},"required":["lines"]}}]}"#
+
+priv fn text_at(v: std.json.Value, key: str) -> str {
+    if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" }
+}
+
+priv fn call(home: str, tool: str, args: std.json.Value) -> Result<str, str> needs { std.sys.Fs, std.tasks.Tasks } {
+    let repo = text_at(args, "repo")
+    if tool == "atlas_map" {
+        if repo.is_empty() { return .Ok(atlas.report.repos(atlas.work.load_all(home))) }
+        for p in atlas.work.places(home) {
+            if p.name == repo {
+                let r = atlas.work.load(home, p)
+                let box_id = text_at(args, "box")
+                return .Ok(if box_id.is_empty() { atlas.report.repo(r) } else { atlas.report.detail(r, box_id) })
+            }
+        }
+        return .Err("No repo $repo on the map. Add it with atlas_write: repo /absolute/path")
+    }
+    if tool == "atlas_write" { return write(home, repo, text_at(args, "lines")) }
+    .Err("No tool $tool")
+}
+
+pub fn write(home: str, repo: str, lines: str) -> Result<str, str> needs { std.sys.Fs } {
+    let rest = ""
+    let done = ""
+    for line in lines.lines() {
+        if line.starts_with("repo ") {
+            let folder = line[5..line.len()].trim().clone()
+            let added = try { atlas.work.add(home, folder)? } catch { std.sys.IoError { .. } => .None }
+            if added is .Some(name) { done.push("added $name\n") } else { return .Err("Cannot add $folder: it needs to be an absolute path to a folder whose name is not on the map yet.") }
+        } else { rest.push(line); rest.push("\n") }
+    }
+    if rest.trim().is_empty() { return .Ok(done) }
+    let known = false
+    for p in atlas.work.places(home) { if p.name == repo { known = true } }
+    if !known { return .Err("Say which repo these lines are for.") }
+    let n = atlas.work.notes(home, repo)
+    let bad = atlas.notes.apply(mut n, rest)
+    try { atlas.work.save(home, repo, n)? } catch { std.sys.IoError { .. } => return .Err("Could not save to $home") }
+    done.push("saved\n")
+    for b in bad { done.push("not understood: $b\n") }
+    .Ok(done)
+}
+
+/// Answers one JSON-RPC line. `.None` for a notification.
+pub fn answer(home: str, line: str) -> Option<str> needs { std.sys.Fs, std.tasks.Tasks } {
+    let msg = try { std.json.Value.parse(line)? } catch {
+        std.json.Bad { .. } => return .Some("{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"parse error\"}}")
+    }
+    let id = if msg.get_view("id") is .Some(v) { v.encode() } else { return .None }
+    let verb = text_at(msg, "method")
+    let head = "{\"jsonrpc\":\"2.0\",\"id\":$id,"
+    if verb == "initialize" {
+        let version = "2025-06-18"
+        if msg.get_view("params") is .Some(p) { let asked = text_at(p, "protocolVersion"); if !asked.is_empty() { version = move asked } }
+        return .Some("$head\"result\":{\"protocolVersion\":${std.json.encode(version)},\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"atlas\",\"version\":\"0.1.0\"}}}")
+    }
+    if verb == "ping" { return .Some("$head\"result\":{}}") }
+    if verb == "tools/list" { return .Some("$head\"result\":$TOOLS}") }
+    if verb == "tools/call" {
+        let tool = ""
+        let args = std.json.Value.from_u64(0)
+        if msg.get_view("params") is .Some(p) {
+            tool = text_at(p, "name")
+            if p.get_view("arguments") is .Some(a) { args = a.to_owned() }
+        }
+        let (text, failed) = match move call(home, tool, args) { .Ok(t) => (t, false), .Err(e) => (e, true) }
+        return .Some("$head\"result\":{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(text)}}],\"isError\":$failed}}")
+    }
+    .Some("$head\"error\":{\"code\":-32601,\"message\":\"no such method\"}}")
+}
+
+pub fn serve(home: str) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let buf = std.bytes.Bytes.new()
+    loop {
+        let got = std.sys.Stdio.read_in(mut buf)?
+        let at: u64 = 0
+        loop {
+            let end = std.bytes.find_byte(buf.view_of(), at, buf.len(), '\n')
+            if end >= buf.len() { break }
+            let line = std.text.from_utf8_lossy(buf.view_of()[at..end])
+            at = end + 1
+            if !line.trim().is_empty() {
+                if answer(home, line) is .Some(reply) { std.sys.Stdio.write_out("$reply\n")? }
+            }
+        }
+        buf.consume(at)
+        if got == 0 { return }
+    }
+}

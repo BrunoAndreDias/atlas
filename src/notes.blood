@@ -1,0 +1,92 @@
+/// The short text an agent writes to name and explain the map. The same lines are kept on disk.
+///
+///     box store | Storage | SQLite | cylinder | src/db src/cache | Keeps every workout.
+///     link app > store | saves
+///     hide legacy
+///     flow Finish a workout
+///     step app > store | Saves the session
+namespace atlas.notes
+
+pub struct BoxNote { id: str, name: str = "", sub: str = "", icon: str = "", paths: Vec<str> = [], note: str = "" }
+pub struct Arrow { from: str, to: str, text: str }
+pub struct FlowNote { title: str, steps: Vec<Arrow> = [] }
+pub struct Notes { boxes: Vec<BoxNote> = [], links: Vec<Arrow> = [], hidden: Vec<str> = [], flows: Vec<FlowNote> = [] }
+
+priv fn cell(parts: [str], i: u64) -> str { if i < parts.len() { parts[i].trim().clone() } else { "" } }
+
+priv fn arrow(rest: str) -> Option<Arrow> {
+    let parts = rest.split("|")
+    let ends = parts[0].split(">")
+    if ends.len() != 2 { return .None }
+    let from = ends[0].trim().clone()
+    let to = ends[1].trim().clone()
+    if from.is_empty() || to.is_empty() { return .None }
+    .Some(Arrow { from, to, text: cell(parts, 1) })
+}
+
+/// Applies `text` to `n`. A line about something already there replaces it. Returns the lines it could not read.
+pub fn apply(mut n: Notes, text: str) -> Vec<str> {
+    let bad: Vec<str> = []
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        let cut = line.find(" ") ?? line.len()
+        let verb = line[0..cut].clone()
+        let rest = line[cut..line.len()].trim().clone()
+        let ok = false
+        if verb == "box" {
+            let p = rest.split("|")
+            let id = cell(p, 0)
+            if !id.is_empty() {
+                let b = BoxNote { id: id.clone(), name: cell(p, 1), sub: cell(p, 2), icon: cell(p, 3), note: cell(p, 5) }
+                for w in cell(p, 4).split(" ") { if !w.is_empty() { b.paths.push(w.clone()) } }
+                for old in n.boxes {
+                    if old.id == id {
+                        if b.name.is_empty() { b.name = old.name.clone() }
+                        if b.sub.is_empty() { b.sub = old.sub.clone() }
+                        if b.icon.is_empty() { b.icon = old.icon.clone() }
+                        if b.note.is_empty() { b.note = old.note.clone() }
+                        if b.paths.is_empty() { b.paths = old.paths.clone() }
+                    }
+                }
+                n.boxes.retain() { x => x.id != id }
+                n.hidden.retain() { x => x != id }
+                n.boxes.push(move b)
+                ok = true
+            }
+        } else if verb == "link" {
+            if arrow(rest) is .Some(a) {
+                n.links.retain() { x => x.from != a.from || x.to != a.to }
+                n.links.push(Arrow { from: a.from.clone(), to: a.to.clone(), text: a.text.clone() })
+                ok = true
+            }
+        } else if verb == "hide" && !rest.is_empty() {
+            if !n.hidden.contains(rest) { n.hidden.push(rest.clone()) }
+            ok = true
+        } else if verb == "flow" && !rest.is_empty() {
+            n.flows.retain() { x => x.title != rest }
+            n.flows.push(FlowNote { title: rest.clone() })
+            ok = true
+        } else if verb == "step" && !n.flows.is_empty() {
+            if arrow(rest) is .Some(a) {
+                let last = n.flows.len() - 1
+                n.flows[last].steps.push(Arrow { from: a.from.clone(), to: a.to.clone(), text: a.text.clone() })
+                ok = true
+            }
+        }
+        if !ok { bad.push(line.clone()) }
+    }
+    bad
+}
+
+pub fn write(n: Notes) -> str {
+    let out = ""
+    for b in n.boxes { out.push("box ${b.id} | ${b.name} | ${b.sub} | ${b.icon} | ${std.text.join(b.paths, " ")} | ${b.note}\n") }
+    for l in n.links { out.push("link ${l.from} > ${l.to} | ${l.text}\n") }
+    for h in n.hidden { out.push("hide $h\n") }
+    for f in n.flows {
+        out.push("flow ${f.title}\n")
+        for s in f.steps { out.push("step ${s.from} > ${s.to} | ${s.text}\n") }
+    }
+    out
+}

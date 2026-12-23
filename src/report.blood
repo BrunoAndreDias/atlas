@@ -1,0 +1,92 @@
+/// The map as short text for an agent. Every line earns its tokens: ids, counts and names, no prose.
+namespace atlas.report
+
+priv fn some(names: [str], most: u64) -> str {
+    let out = ""
+    let n: u64 = 0
+    for x in names {
+        if n == most { out.push(" +${names.len() - most}"); break }
+        if n > 0 { out.push(" ") }
+        out.push(x)
+        n += 1
+    }
+    out
+}
+
+/// The names other boxes use most, which say what a box is for better than its whole export list.
+priv fn key_names(r: atlas.graph.Repo, id: str) -> Vec<str> {
+    let count: Map<str, u64> = Map.new()
+    for l in r.links {
+        if l.to == id && l.kind == .Import { for u in l.uses { count.insert(u.clone(), (count.lookup(u) ?? 0) + 1) } }
+    }
+    let names = count.keys_view().to_vec()
+    names.sort_by() { a, b => (count.lookup(b) ?? 0).cmp(count.lookup(a) ?? 0) }
+    names
+}
+
+priv fn link_line(l: atlas.graph.Link, most: u64) -> str {
+    let kind = match l.kind { .Import => "", .Request => " http", .Service => "", .Package => " package", .Manual => " note" }
+    let out = "${l.from} > ${l.to}$kind"
+    if !l.label.is_empty() { out.push(" \"${l.label}\"") }
+    if !l.uses.is_empty() && most > 0 { out.push(": ${some(l.uses, most)}") }
+    out.push("\n")
+    out
+}
+
+pub fn repos(all: [atlas.graph.Repo]) -> str {
+    if all.len() == 0 { return "No repos yet. Add one with atlas_write: repo /absolute/path\n" }
+    let out = "repos (files, lines, boxes, named by an agent)\n"
+    for r in all {
+        let named: u64 = 0
+        for b in r.boxes { if !b.sub.is_empty() || !b.note.is_empty() { named += 1 } }
+        out.push("${r.name} ${r.files.len()} ${r.lines} ${r.shown()} $named\n")
+    }
+    let links = atlas.graph.across(all)
+    if !links.is_empty() { out.push("between repos\n") }
+    for l in links { out.push(link_line(l, 4)) }
+    out
+}
+
+pub fn repo(r: atlas.graph.Repo) -> str {
+    let out = "${r.name}: ${r.files.len()} files, ${r.lines} lines, ${r.tests} tests\nboxes: id path files | names others use\n"
+    for b in r.boxes {
+        if b.hidden { continue }
+        let names = key_names(r, b.id)
+        if names.is_empty() { for f in b.files { for s in r.files[f].facts.symbols { if s.exported && names.len() < 3 { names.push(s.name.clone()) } } } }
+        out.push("${b.id} ${b.path} ${b.files.len()} | ${some(names, 4)}")
+        if !b.sub.is_empty() { out.push(" | ${b.name}: ${b.sub}") }
+        out.push("\n")
+    }
+    out.push("links\n")
+    // Plain imports share one line per box; anything with a label or a path gets its own.
+    for b in r.boxes {
+        let to = ""
+        for l in r.links { if l.from == b.id && l.label.is_empty() && (l.kind == .Import || l.uses.is_empty()) { to.push(" ${l.to}") } }
+        if !to.is_empty() { out.push("${b.id} >$to\n") }
+    }
+    for l in r.links { if !l.label.is_empty() || !(l.kind == .Import || l.uses.is_empty()) { out.push(link_line(l, if l.kind == .Import { 0 } else { 3 })) } }
+    for f in r.flows { out.push("flow ${f.title} (${f.steps.len()} steps)\n") }
+    out
+}
+
+pub fn detail(r: atlas.graph.Repo, id: str) -> str {
+    for b in r.boxes {
+        if b.id != id { continue }
+        let out = "${b.id} ${b.name} ${b.path}\n"
+        if !b.note.is_empty() { out.push("${b.note}\n") }
+        for f in b.files {
+            let file = r.files[f]
+            let names: Vec<str> = []
+            for s in file.facts.symbols { if s.exported { names.push("${s.name}:${s.line}") } }
+            out.push("${file.path} ${file.facts.lines}")
+            if !names.is_empty() { out.push(" | ${some(names, 12)}") }
+            out.push("\n")
+            if !file.facts.routes.is_empty() { out.push("  serves ${some(file.facts.routes.map() { e => e.path.clone() }, 12)}\n") }
+            if !file.facts.calls.is_empty() { out.push("  calls ${some(file.facts.calls.map() { e => "${e.host}${e.path}" }, 12)}\n") }
+            if !file.facts.envs.is_empty() { out.push("  env ${some(file.facts.envs, 12)}\n") }
+        }
+        for l in r.links { if l.from == id || l.to == id { out.push(link_line(l, 12)) } }
+        return out
+    }
+    "No box $id in ${r.name}.\n"
+}
