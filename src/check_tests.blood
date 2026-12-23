@@ -1,0 +1,68 @@
+namespace atlas.mcp
+
+priv fn shop() needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    for d in ["/r/shop/src/cart", "/r/shop/src/db", "/r/shop/src/odd", "/r/feed/src/list"] { std.sys.Fs.make_dir_all(d)? }
+    std.sys.write_text("/r/shop/src/cart/a.ts", "import { put } from '../db/b'\nexport const pay = () => put()")?
+    std.sys.write_text("/r/shop/src/db/b.ts", "import pg from 'pg'\nexport const put = () => 1")?
+    std.sys.write_text("/r/shop/src/odd/c.ts", "export const odd = 1")?
+    std.sys.write_text("/r/feed/src/list/a.ts", "export const list = 1")?
+    let _ = write("/h", "", "repo /r/shop\nrepo /r/feed")
+}
+priv fn said(lines: str) -> str needs { std.sys.Fs, std.tasks.Tasks } {
+    match write("/h", "shop", lines) { .Ok(t) => t, .Err(e) => "error $e" }
+}
+priv fn kept() -> str needs { std.sys.Fs } { atlas.notes.write(atlas.work.notes("/h", "shop")) }
+
+test "a misspelled box is refused with the nearest name" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        shop()?
+        assert said("box carts | Basket") == "nothing saved\nnot saved: box carts | Basket: no box carts, did you mean cart?\n"
+        assert said("box cart | Basket\nlink basket > db | pays") == "saved\nnot saved: link basket > db | pays: no box basket, did you mean cart?\n"
+        assert said("hide warehouse").contains("no box warehouse\n")
+        assert kept() == "box cart | Basket |  |  |  | \n"
+    }
+}
+test "one bad step holds back its whole flow and keeps the old one" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        shop()?
+        assert said("flow Pay\nstep cart > db | Saves it") == "saved\n"
+        let reply = said("flow Pay\nstep cart > dbb | New\nstep db > @Postgres | Stores\nflow Look\nstep cart > db | Reads")
+        assert reply.contains("no box dbb, did you mean db? (send its whole flow again)")
+        assert kept() == "flow Pay\nstep cart > db | Saves it\nflow Look\nstep cart > db | Reads\n"
+    }
+}
+test "steps after a refused flow never join another flow" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        shop()?
+        assert said("flow Pay\nstep cart > db | Saves it") == "saved\n"
+        let _ = said("flow Look\nstep cart > dbb | x\nlink cart > db | reads\nstep cart > db | y\nflow\nstep cart > db | z")
+        assert kept() == "link cart > db | reads\nflow Pay\nstep cart > db | Saves it\n"
+    }
+}
+test "boxes made in the same call count, and paths have to hold files" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        shop()?
+        assert said("link pay > db | saves\nbox pay | Pay | | | src/cart | Takes money") == "saved\n"
+        assert said("box x | X | | | src/nowhere |").contains("no source file in src/nowhere")
+        assert said("link cart > db | old name").contains("no box cart")
+    }
+}
+test "a hidden box cannot be in a story until a box line shows it" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        shop()?
+        assert said("hide odd") == "saved\n"
+        assert said("link cart > odd | x").contains("box odd is hidden")
+        assert said("box odd | Odd\nlink cart > odd | x") == "saved\n"
+    }
+}
+test "services and other repositories are checked too" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        shop()?
+        assert said("link db > @postgres | saves").contains("the code already links @Postgres")
+        assert said("flow A\nstep db > @Redis | x").contains("no link to @Redis, write its link line first")
+        assert said("link db > @Redis | caches\nflow A\nstep db > @Redis | x") == "saved\n"
+        assert said("link cart > feed:lst | asks").contains("no box feed:lst, did you mean feed:list?")
+        assert said("flow B\nstep cart > feed:list | x").contains("no link to feed:list")
+        assert said("link cart > feed:list | asks\nflow B\nstep cart > feed:list | x") == "saved\n"
+    }
+}
