@@ -65,7 +65,6 @@ pub fn repo(r: atlas.graph.Repo) -> str {
         if !to.is_empty() { out.push("${b.id} >$to\n") }
     }
     for l in r.links { if !l.label.is_empty() || !(l.kind == .Import || l.uses.is_empty()) { out.push(link_line(l, if l.kind == .Import { 0 } else { 3 })) } }
-    for f in r.flows { out.push("flow ${f.title} (${f.steps.len()} steps)\n") }
     out
 }
 
@@ -98,7 +97,7 @@ priv fn offers(r: atlas.graph.Repo, files: [u64]) -> Vec<str> {
     names
 }
 
-/// The routes, requests and settings of some files. A folded folder keeps these, because stories are written from them.
+/// The routes, requests and settings of some files. A folded folder keeps these, because they show what it connects to.
 priv fn edges(r: atlas.graph.Repo, files: [u64]) -> str {
     let serves: Vec<str> = []
     let calls: Vec<str> = []

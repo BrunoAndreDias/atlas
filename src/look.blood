@@ -19,7 +19,6 @@ pub struct Look {
     /// The open tab and its text.
     mint: ui.Color
     deep: ui.Color
-    accent: ui.Color
     /// The icon on a coloured square.
     on_tint: ui.Color
     /// What tile faces fade into.
@@ -37,13 +36,13 @@ priv fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
 pub fn light() -> Look {
     Look {
         dark: false, ink: rgb(0x14213du32), soft: rgb(0x4a5b78u32), paper: rgb(0xffffffu32), ground: rgb(0xf3f7feu32), line: rgb(0xd3deebu32), hover: rgb(0xeef3fau32),
-        dot: ui.Color.from_rgb(0xb9c9deu32, 0.75), mint: rgb(0xc9f2e1u32), deep: rgb(0x0b5c46u32), accent: rgb(0x0b7a5cu32), on_tint: rgb(0xffffffu32), base: 0xffffffu32, glow: 0.13, shade: 1.0
+        dot: ui.Color.from_rgb(0xb9c9deu32, 0.75), mint: rgb(0xc9f2e1u32), deep: rgb(0x0b5c46u32), on_tint: rgb(0xffffffu32), base: 0xffffffu32, glow: 0.13, shade: 1.0
     }
 }
 pub fn dark() -> Look {
     Look {
         dark: true, ink: rgb(0xf1f1f2u32), soft: rgb(0xa3a5aau32), paper: rgb(0x1b1c1fu32), ground: rgb(0x111214u32), line: rgb(0x303236u32), hover: rgb(0x292b2fu32),
-        dot: ui.Color.from_rgb(0x5a5d64u32, 0.5), mint: rgb(0x35373cu32), deep: rgb(0xffffffu32), accent: rgb(0x3ddba4u32), on_tint: rgb(0x111214u32), base: 0x17181bu32, glow: 0.07, shade: 4.0
+        dot: ui.Color.from_rgb(0x5a5d64u32, 0.5), mint: rgb(0x35373cu32), deep: rgb(0xffffffu32), on_tint: rgb(0x111214u32), base: 0x17181bu32, glow: 0.07, shade: 4.0
     }
 }
 
