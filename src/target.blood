@@ -43,6 +43,8 @@ pub fn abroad(repos: [atlas.graph.Repo], home: u64, c: atlas.facts.Endpoint) -> 
     // A front end behind a proxy asks for `/api/x` without a host. One word, such as `/settings`, is likelier its own page.
     if c.host.is_empty() && c.path.split("/").len() < 3 { return .None }
     if !(of_call(repos[home].files, c) is .Unknown) { return .None }
+    // A hidden box answers nothing, but a path it serves is still this repository's own.
+    for f in repos[home].files { for r in f.facts.routes { if r.path.len() > 1 && path_match(c.path, r.path).is_some() { return .None } } }
     let hit: Option<(u64, u64)> = .None
     for b in 0..repos.len() {
         if b == home { continue }
@@ -213,7 +215,8 @@ priv fn path_match(call: str, route: str) -> Option<(u64, u64)> {
         let wild = b[i].contains("*") || b[i].starts_with(":") || b[i].starts_with("$") || b[i].starts_with("{") || b[i].starts_with("<")
         if wild && i + 1 == b.len() { return .Some((exact, guessed)) }
         if !wild && a[i] != b[i] && !a[i].contains("*") { return .None }
-        if !wild { if a[i] == b[i] { exact += 1 } else { guessed += 1 } }
+        // `users*` is `users` with something known only at run time after it, such as a query string.
+        if !wild { if a[i] == b[i] || (!b[i].is_empty() && a[i] == "${b[i]}*") { exact += 1 } else { guessed += 1 } }
         i += 1
     }
     if a.len() == b.len() { .Some((exact, guessed)) } else { .None }

@@ -127,3 +127,27 @@ test "an id known only at run time goes to the parameter route, not a fixed word
     assert of_call(files, atlas.facts.Endpoint { host: "", path: "/api/item/*", line: 1 }) is .File { at } && at == 0
     assert of_call(files, atlas.facts.Endpoint { host: "", path: "/api/item/export", line: 1 }) is .File { at } && at == 1
 }
+/// The route that answers `call` when each of `routes` is served by its own file, or nothing.
+priv fn winner(routes: [str], call: str) -> str {
+    let files: Vec<atlas.graph.File> = []
+    for route in routes {
+        let facts = atlas.facts.Facts { routes: [atlas.facts.Endpoint { host: "", path: route.clone(), line: 1 }] }
+        files.push(atlas.graph.File { path: "a.ts", box_ix: 0, facts: move facts })
+    }
+    if of_call(files, atlas.facts.Endpoint { host: "", path: call.clone(), line: 1 }) is .File { at } { routes[at].clone() } else { "" }
+}
+test "which route wins: words spelled the same, then no guessed word, then length" {
+    for c in [
+        ("/api/users", "/api/users/:x", "/api/*", "/api/*"),
+        ("/api/item/new", "/api/item/:itemId", "/api/item/new", "/api/item/new"),
+        ("/api/item/*", "/api/item/:id", "/api/item/export", "/api/item/:id"),
+        ("/api/users*", "/api/*", "/api/users", "/api/users"),
+        ("/api/users*", "/api/:name", "/api/users", "/api/users"),
+        ("/api/users*", "/api/*", "/api/orders", "/api/*"),
+        ("/api/users*.json", "/api/*", "/api/users", "/api/*"),
+        ("/api/item/*", "/api/item/", "/api/item/:id", "/api/item/:id"),
+    ] {
+        assert winner([c.1.clone(), c.2.clone()], c.0) == c.3
+        assert winner([c.2.clone(), c.1.clone()], c.0) == c.3
+    }
+}

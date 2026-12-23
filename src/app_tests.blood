@@ -413,3 +413,19 @@ test "hiding the box the reader is in goes back to its repository" {
         assert s.place is .Repo { repo } && repo == "shop"
     }
 }
+test "the tile of another repository opens that repository" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let none = atlas.notes.Notes {}
+        let shop = atlas.graph.build("shop", "/shop", atlas.scan.Tree { sources: [src("src/cart/a.ts", "import x from 'feed'\nimport y from 'db'"), src("src/db/b.ts", "")] }, none)
+        let feed = atlas.graph.build("feed", "/feed", atlas.scan.Tree { packages: [atlas.scan.Alias { from: "feed", to: "" }] }, none)
+        let repos: Vec<atlas.graph.Repo> = [move shop, move feed]
+        let cross = atlas.graph.across(repos)
+        let s = State { repos: move repos, cross: move cross }
+        show(mut s, .Repo { repo: "shop" }, .None)
+        let seen: u64 = 0
+        for i in 0..s.scene.tiles.len() {
+            if s.scene.tiles[i].id == "feed" { seen += 1; assert target(s, i) is .Some(.Repo { repo }) && repo == "feed" }
+        }
+        assert seen == 1
+    }
+}

@@ -110,6 +110,12 @@ pub fn repo_at(repos: [atlas.graph.Repo], name: str) -> Option<u64> {
     .None
 }
 
+/// True when a tile called `id` in repository `home` stands for a whole other repository. A box of `home` comes first.
+pub fn is_other_repo(repos: [atlas.graph.Repo], home: str, id: str) -> bool {
+    if repo_at(repos, home) is .Some(r) { for b in repos[r].boxes { if b.id == id && !b.hidden { return false } } }
+    id != home && repo_at(repos, id).is_some()
+}
+
 /// Where a reader has to go when what they are in is no longer shown.
 pub fn way_out(repos: [atlas.graph.Repo], at: Place) -> Option<Place> {
     if at is .Inside { repo, box_id, .. } {

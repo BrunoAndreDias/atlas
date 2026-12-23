@@ -156,3 +156,12 @@ test "a host known only in part is not answered by a local route" {
         assert show(r.links) == "web>@api /api/users|web>api /api/users"
     }
 }
+test "a path only a hidden box serves at home is not asked of another repository" {
+    provide { std.tasks.PoolTasks } {
+        let n = atlas.notes.Notes {}
+        let _ = atlas.notes.apply(mut n, "hide api")
+        let web = build("web", "/w", atlas.scan.Tree { sources: [src("api/a.ts", "app.get('/api/users', f)"), src("page/p.ts", "fetch('/api/users')")] }, n)
+        let other = build("other", "/o", atlas.scan.Tree { sources: [src("server/s.ts", "if (p === '/api/users') {}")] }, atlas.notes.Notes {})
+        assert across([web, other]).is_empty()
+    }
+}

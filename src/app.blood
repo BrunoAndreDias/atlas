@@ -232,6 +232,7 @@ pub fn target(s: State, i: u64) -> Option<atlas.scene.Place> {
     if t.id.starts_with("@") || t.file.is_some() { return .None }
     let cut = t.id.find(":") ?? t.id.len()
     if cut < t.id.len() { return .Some(.Inside { repo: t.id[0..cut].clone(), box_id: t.id[cut + 1..t.id.len()].clone(), prefix: "" }) }
+    if t.role == .Neighbour && atlas.scene.is_other_repo(s.repos, repo_of(s), t.id) { return .Some(.Repo { repo: t.id.clone() }) }
     match s.place {
         .World => .Some(.Repo { repo: t.id.clone() })
         .Repo { repo } => .Some(.Inside { repo: repo.clone(), box_id: t.id.clone(), prefix: "" })
