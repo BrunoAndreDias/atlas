@@ -372,3 +372,29 @@ test "a touch of the wheel leaves the notes as they were" {
         }
     }
 }
+test "a touch of the wheel keeps the chosen file" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = opened()
+        tell(mut s, .Open { repo: "shop", box_id: "cart" })
+        settle(mut s)
+        let (x, y) = middle(s, "src/cart/cart.ts")
+        tell(mut s, .Down { x, y })
+        tell(mut s, .Up { x, y, w: 1200.0, h: 700.0 })
+        let before = s.picked
+        assert before.is_some()
+        wheel(mut s, 600.0, 350.0, 10.0, 1)
+        settle(mut s)
+        assert s.place is .Inside { .. } && s.picked == before && s.notes_open
+    }
+}
+test "a scroll out that starts right after a jump from search still leaves" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = opened()
+        tell(mut s, .Open { repo: "shop", box_id: "cart" })
+        settle(mut s)
+        tell(mut s, .Open { repo: "shop", box_id: "db" })
+        wheel(mut s, 600.0, 350.0, 60.0, 90)
+        settle(mut s)
+        assert s.place is .Repo { .. }
+    }
+}

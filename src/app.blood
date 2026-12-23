@@ -49,6 +49,8 @@ pub struct State {
     notes_open: bool = false
     /// Whether the notes were open on the screen being left, for a reader who turns back.
     notes_were: bool = false
+    /// The tile picked on the screen being left.
+    picked_was: Option<u64> = .None
     down: bool = false
     dragged: bool = false
     px: f32 = 0.0
@@ -172,6 +174,7 @@ pub fn show(mut s: State, move place: atlas.scene.Place, via: Option<u64>) {
     s.again = false
     s.moves += 1
     s.hover = .None
+    s.picked_was = s.picked
     s.picked = .None
     s.notes_were = s.notes_open
     s.notes_open = s.place is .Inside { .. }
@@ -201,6 +204,9 @@ priv fn turn_back(mut s: State) {
     let notes = s.notes_open
     s.notes_open = s.notes_were
     s.notes_were = notes
+    let picked = s.picked
+    s.picked = s.picked_was
+    s.picked_was = picked
 }
 
 /// Pulls the running change of screen towards `goal`.
@@ -318,7 +324,7 @@ priv fn roll(mut s: State, dy: f32, x: f32, y: f32, w: f32, h: f32) {
     s.spent = false
     if s.trip is .Some(t) {
         // Without a tile there is nothing to pull, so the screen fades by itself and a wheel that keeps rolling out stops there.
-        if t.tile.is_none() { s.spent = !inward; return }
+        if t.tile.is_none() { s.spent = s.wheeled && !inward; return }
         let depth = t.depth.at(s.now)
         let goal = t.goal()
         let wrong = t.inward != inward
@@ -344,7 +350,7 @@ priv fn roll(mut s: State, dy: f32, x: f32, y: f32, w: f32, h: f32) {
     }
     if s.place is .World { return }
     up(mut s)
-    if s.trip is .Some(t) && t.tile.is_none() { s.spent = true; return }
+    if s.trip is .Some(t) && t.tile.is_none() { s.wheeled = true; s.spent = true; return }
     push(mut s, by)
 }
 
