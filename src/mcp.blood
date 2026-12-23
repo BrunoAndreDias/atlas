@@ -59,21 +59,42 @@ pub fn write(home: str, repo: str, lines: str) -> Result<str, str> needs { std.s
     let names: Vec<str> = []
     for p in atlas.work.places(home) { if p.name == repo { root = p.root.clone() }; names.push(p.name.clone()) }
     if root.is_empty() { return .Err("Say which repo these lines are for.") }
-    let trial = atlas.work.notes(home, repo)
-    let _ = atlas.notes.apply(mut trial, rest)
-    let tree = try { atlas.scan.read(root)? } catch { std.sys.IoError { .. } => return .Err("Cannot read $root") }
-    let r = atlas.graph.build(repo, root, move tree, trial)
-    let others = if atlas.check.looks_far(rest, names) {
-        match far(home, r, trial) { .Ok(f) => f, .Err(e) => return .Err(e) }
-    } else { atlas.check.Far {} }
-    let sifted = atlas.check.sift(rest, r, others)
+    let saved = atlas.work.notes(home, repo)
+    let .Some(before) = tried(home, repo, root, "") else { return .Err("Cannot read $root") }
+    let keep = rest
+    let refused: Vec<str> = []
+    for stage in [atlas.check.Stage.Paths, atlas.check.Stage.Boxes, atlas.check.Stage.Links, atlas.check.Stage.Steps] {
+        loop {
+            let .Some(r) = tried(home, repo, root, keep) else { return .Err("Cannot read $root") }
+            let others = if (stage == .Links || stage == .Steps) && atlas.check.looks_far(keep, names) {
+                let trial = atlas.work.notes(home, repo)
+                let _ = atlas.notes.apply(mut trial, keep)
+                match far(home, r, trial) { .Ok(f) => f, .Err(e) => return .Err(e) }
+            } else { atlas.check.Far {} }
+            let atlas.check.Sifted { keep: left, bad } = atlas.check.sift(keep, r, others, saved, stage)
+            keep = move left
+            let again = stage == .Boxes && !bad.is_empty()
+            for b in move bad { refused.push(move b) }
+            // Without a refused box line, another box may own other files.
+            if !again { break }
+        }
+    }
     let n = atlas.work.notes(home, repo)
-    let bad = atlas.notes.apply(mut n, sifted.keep)
+    let bad = atlas.notes.apply(mut n, keep)
     try { atlas.work.save(home, repo, n)? } catch { std.sys.IoError { .. } => return .Err("Could not save to $home") }
-    done.push(if sifted.keep.trim().is_empty() { "nothing saved\n" } else { "saved\n" })
+    done.push(if keep.trim().is_empty() { "nothing saved\n" } else { "saved\n" })
     for b in bad { done.push("not understood: $b\n") }
-    for b in sifted.bad { done.push("not saved: $b\n") }
+    for b in refused { done.push("not saved: $b\n") }
+    if tried(home, repo, root, "") is .Some(after) { for l in atlas.check.lost(before, after, n) { done.push("no longer on the map: $l\n") } }
     .Ok(done)
+}
+
+/// The repository as it would be with `lines` added to its saved notes. `.None` when its folder cannot be read.
+priv fn tried(home: str, repo: str, root: str, lines: str) -> Option<atlas.graph.Repo> needs { std.sys.Fs, std.tasks.Tasks } {
+    let trial = atlas.work.notes(home, repo)
+    let _ = atlas.notes.apply(mut trial, lines)
+    let tree = try { atlas.scan.read(root)? } catch { std.sys.IoError { .. } => return .None }
+    .Some(atlas.graph.build(repo, root, move tree, trial))
 }
 
 /// Answers one JSON-RPC line. `.None` for a notification.
