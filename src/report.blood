@@ -88,5 +88,15 @@ pub fn detail(r: atlas.graph.Repo, id: str) -> str {
         for l in r.links { if l.from == id || l.to == id { out.push(link_line(l, 12)) } }
         return out
     }
+    for f in 0..r.files.len() { if r.files[f].path == id { return changes(r, f) } }
     "No box $id in ${r.name}.\n"
+}
+
+/// What depends on one file: the direct ones by path, the rest as a count for each box.
+priv fn changes(r: atlas.graph.Repo, f: u64) -> str {
+    let x = atlas.reach.walk(r, f)
+    let out = "${r.files[f].path}: ${x.total} dependents, ${x.direct} direct\n"
+    for i in 0..r.files.len() { if x.steps[i] == 1 { out.push("${r.files[i].path}\n") } }
+    for i in 0..r.boxes.len() { if x.boxes[i] > 0 { out.push("${r.boxes[i].id} ${x.boxes[i]} of ${r.boxes[i].files.len()}\n") } }
+    out
 }

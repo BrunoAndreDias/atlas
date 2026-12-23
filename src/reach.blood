@@ -1,0 +1,112 @@
+/// What depends on one file: the files that import or request it, and the files that depend on those.
+namespace atlas.reach
+
+pub struct Reach {
+    file: u64
+    /// Links from each file to the chosen one on the shortest way. 0 for a file that does not depend on it, and for the file itself.
+    steps: Vec<u64>
+    /// Files that depend on it in each box, in the order of the repository's boxes.
+    boxes: Vec<u64>
+    direct: u64 = 0
+    total: u64 = 0
+}
+
+pub fn Reach.holds(x: Reach, f: u64) -> bool { x.steps[f] > 0 }
+
+pub fn walk(r: atlas.graph.Repo, file: u64) -> Reach {
+    let users: Vec<Vec<u64>> = []
+    let x = Reach { file, steps: [], boxes: [] }
+    for _ in r.files { users.push([]); x.steps.push(0) }
+    for _ in r.boxes { x.boxes.push(0) }
+    for w in r.wires { users[w.to].push(w.from) }
+    let queue: Vec<u64> = [file]
+    let at: u64 = 0
+    while at < queue.len() {
+        let f = queue[at]
+        at += 1
+        for u in users[f] {
+            if u == file || x.steps[u] > 0 { continue }
+            x.steps[u] = x.steps[f] + 1
+            x.boxes[r.files[u].box_ix] += 1
+            x.total += 1
+            if f == file { x.direct += 1 }
+            queue.push(u)
+        }
+    }
+    x
+}
+
+/// The file with its folder in front, as in `lib/save.ts`, because many files share a name.
+pub fn short(path: str) -> str {
+    let up = atlas.graph.parent(path)
+    if up.is_empty() { path.clone() } else { "${atlas.work.name_of(up)}/${atlas.work.name_of(path)}" }
+}
+
+/// The tile that stands for file `f`. Inside a box, a box without a tile gets one.
+priv fn tile_of(mut s: atlas.scene.Scene, r: atlas.graph.Repo, at: atlas.scene.Place, f: u64) -> Option<u64> {
+    let b = r.boxes[r.files[f].box_ix]
+    let .Inside { box_id, .. } = at else { return atlas.scene.index_of(s, b.id) }
+    if b.id == box_id {
+        for i in 0..s.tiles.len() {
+            let t = s.tiles[i]
+            if t.role == .Main && (t.file == .Some(f) || (t.file.is_none() && r.files[f].path.starts_with("${t.id}/"))) { return .Some(i) }
+        }
+    }
+    if b.hidden { return atlas.scene.index_of(s, b.id) }
+    .Some(atlas.scene.near(mut s, r, f))
+}
+
+/// Marks the tiles and links of a screen that lead to the chosen file, and adds the ones the screen leaves out.
+pub fn light(mut s: atlas.scene.Scene, r: atlas.graph.Repo, at: atlas.scene.Place, x: Reach) {
+    let before = s.tiles.len()
+    let tiles: Vec<Option<u64>> = []
+    for f in 0..r.files.len() { tiles.push(if f == x.file || x.holds(f) { tile_of(mut s, r, at, f) } else { .None }) }
+    atlas.scene.seat(mut s, before)
+    let count: Vec<u64> = []
+    for _ in s.tiles { count.push(0) }
+    for f in 0..tiles.len() { if x.holds(f) { if tiles[f] is .Some(i) { count[i] += 1 } } }
+    for i in 0..count.len() {
+        if count[i] == 0 { continue }
+        s.tiles[i].glow = .Far
+        s.tiles[i].say = if s.tiles[i].file is .Some(f) { if x.steps[f] == 1 { "uses it directly" } else { "through other files" } }
+            else if at is .Repo { .. } { "${count[i]} of ${atlas.scene.plural(size(r, s.tiles[i].id), "file")}" }
+            else { atlas.scene.plural(count[i], "file") }
+    }
+    if tiles[x.file] is .Some(i) {
+        s.tiles[i].glow = .Near
+        s.tiles[i].say = if s.tiles[i].file.is_some() { "you change this" } else { "you change ${atlas.work.name_of(r.files[x.file].path)}" }
+    }
+    // With nothing to light, the rest of the map stays as it was.
+    if x.total == 0 { return }
+    s.traced = true
+    let known: Map<str, u64> = Map.new()
+    for k in 0..s.wires.len() { known.insert("${s.wires[k].from}>${s.wires[k].to}", k) }
+    for w in r.wires {
+        let last = w.to == x.file
+        if !x.holds(w.from) || !(last || x.holds(w.to)) { continue }
+        let .Some(a) = tiles[w.from] else { continue }
+        let .Some(b) = tiles[w.to] else { continue }
+        if a == b { continue }
+        let key = "$a>$b"
+        let k = if known.lookup(key) is .Some(i) { i } else {
+            s.links.push(atlas.graph.Link { from: s.tiles[a].id.clone(), to: s.tiles[b].id.clone(), kind: w.kind, label: "", uses: w.uses.clone(), count: 1 })
+            s.wires.push(atlas.scene.Wire { from: a, to: b, link: s.links.len() - 1, drawn: false })
+            if !s.bends.is_empty() { s.bends.push([]) }
+            known.insert(move key, s.wires.len() - 1)
+            s.wires.len() - 1
+        }
+        if last { s.wires[k].glow = .Near } else if s.wires[k].glow == .Off { s.wires[k].glow = .Far }
+    }
+}
+
+priv fn size(r: atlas.graph.Repo, id: str) -> u64 {
+    for b in r.boxes { if b.id == id { return b.files.len() } }
+    0
+}
+
+/// Takes the marks off a screen.
+pub fn dim(mut s: atlas.scene.Scene) {
+    s.traced = false
+    for i in 0..s.tiles.len() { s.tiles[i].glow = .Off; s.tiles[i].say = "" }
+    for i in 0..s.wires.len() { s.wires[i].glow = .Off }
+}

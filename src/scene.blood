@@ -7,6 +7,10 @@ pub enum Place { World, Repo { repo: str }, Inside { repo: str, box_id: str, pre
 @derive(Copy, Eq)
 pub enum Role { Main, Outside, Neighbour }
 
+/// What a tile or a link has to do with the chosen file. `Near` is the file itself or a direct link to it. `Far` is everything else that depends on it.
+@derive(Copy, Eq)
+pub enum Glow { Off, Near, Far }
+
 pub struct Tile {
     id: str
     name: str
@@ -21,11 +25,14 @@ pub struct Tile {
     y: f32 = 0.0
     /// Index of the file this tile stands for, when it is one file.
     file: Option<u64> = .None
+    glow: Glow = .Off
+    /// Shown in place of `sub` while the tile glows.
+    say: str = ""
 }
 
 /// `two` when the tiles use each other. `back` when the link runs right to left.
 @derive(Copy)
-pub struct Wire { from: u64, to: u64, link: u64, drawn: bool, two: bool = false, back: bool = false }
+pub struct Wire { from: u64, to: u64, link: u64, drawn: bool, two: bool = false, back: bool = false, glow: Glow = .Off }
 
 pub struct Scene {
     tiles: Vec<Tile> = []
@@ -42,6 +49,8 @@ pub struct Scene {
     flows: Vec<atlas.graph.Flow> = []
     /// The flow was worked out from the links, not written by anyone.
     guessed: bool = false
+    /// What does not glow is faded.
+    traced: bool = false
 }
 
 const CELL_W: f32 = 236.0
@@ -78,9 +87,9 @@ priv fn tile(id: str, name: str, sub: str, icon: str, role: Role) -> Tile {
     Tile { id: id.clone(), name: name.clone(), sub: sub.clone(), icon: if icon.is_empty() { icon_for(id) } else { icon.clone() }, tint: tint_for(id), role }
 }
 
-priv fn plural(n: u64, one: str) -> str { if n == 1 { "1 $one" } else { "$n ${one}s" } }
+pub fn plural(n: u64, one: str) -> str { if n == 1 { "1 $one" } else { "$n ${one}s" } }
 
-priv fn index_of(s: Scene, id: str) -> Option<u64> {
+pub fn index_of(s: Scene, id: str) -> Option<u64> {
     for i in 0..s.tiles.len() { if s.tiles[i].id == id { return .Some(i) } }
     .None
 }
@@ -269,11 +278,40 @@ priv fn inside(r: atlas.graph.Repo, box_id: str, prefix: str) -> Scene {
 }
 
 /// The tile of the neighbouring box that holds file `f`.
-priv fn near(mut s: Scene, r: atlas.graph.Repo, f: u64) -> u64 {
+pub fn near(mut s: Scene, r: atlas.graph.Repo, f: u64) -> u64 {
     let b = r.boxes[r.files[f].box_ix]
     if index_of(s, b.id) is .Some(i) { return i }
     s.tiles.push(tile(b.id, b.name, "nearby box", b.icon, .Neighbour))
     s.tiles.len() - 1
+}
+
+/// Gives the tiles from `first` on a free place on the grid, so the others stay where they are.
+pub fn seat(mut s: Scene, first: u64) {
+    let cols = (s.w / CELL_W + 0.5).to_u64()
+    let rows = (s.h / CELL_H + 0.5).to_u64()
+    for i in first..s.tiles.len() {
+        let free: Option<(u64, u64)> = .None
+        while free.is_none() {
+            for c in 0..cols {
+                for r in 0..rows {
+                    let taken = false
+                    for k in 0..i { if s.tiles[k].col == c && s.tiles[k].row == r { taken = true } }
+                    if !taken && free.is_none() { free = .Some((c, r)) }
+                }
+            }
+            if free.is_none() { if cols > rows * 2 { rows += 1 } else { cols += 1 } }
+        }
+        let (c, r) = free ?? (0, 0)
+        sit(mut s, i, c, r)
+    }
+    if first < s.tiles.len() { s.w = cols.to_f32() * CELL_W; s.h = rows.to_f32() * CELL_H }
+}
+
+priv fn sit(mut s: Scene, i: u64, col: u64, row: u64) {
+    s.tiles[i].col = col
+    s.tiles[i].row = row
+    s.tiles[i].x = (col.to_f32() + 0.5) * CELL_W
+    s.tiles[i].y = (row.to_f32() + 0.5) * CELL_H - 14.0
 }
 
 /// Leaves out an import that a longer chain of imports already shows, so the picture stays readable. Hovering brings it back.
@@ -392,12 +430,7 @@ priv fn place(mut s: Scene) {
         }
         if !better { break }
     }
-    for i in 0..n {
-        s.tiles[i].col = at[i] / rows
-        s.tiles[i].row = at[i] % rows
-        s.tiles[i].x = (s.tiles[i].col.to_f32() + 0.5) * CELL_W
-        s.tiles[i].y = (s.tiles[i].row.to_f32() + 0.5) * CELL_H - 14.0
-    }
+    for i in 0..n { sit(mut s, i, at[i] / rows, at[i] % rows) }
     s.w = cols.to_f32() * CELL_W
     s.h = rows.to_f32() * CELL_H
 }
