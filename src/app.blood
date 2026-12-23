@@ -101,6 +101,35 @@ pub fn sights(s: State, now: u64, w: f32, h: f32) -> (atlas.motion.Sight, Option
     (atlas.motion.sight(s.scene, cam, w, h), .None)
 }
 
+/// One screen to draw. `open` is the tile the reader is going into or coming out of, and `current` is false for the screen being left.
+pub struct Board {
+    scene: view atlas.scene.Scene
+    place: view atlas.scene.Place
+    sight: atlas.motion.Sight
+    open: Option<u64>
+    current: bool
+}
+
+/// The screens to draw, the lower one first.
+pub fn boards(s: State, now: u64, w: f32, h: f32) -> Vec<Board> from { s } {
+    let (new, before) = sights(s, now, w, h)
+    let out: Vec<Board> = []
+    if s.trip is .Some(t) {
+        let open: Option<u64> = if t.tile is .Some(i) { .Some(i) } else { .None }
+        if before is .Some(old) {
+            // The inner screen lies on top of the outer one, whichever of them is being left.
+            if t.inward || open.is_none() {
+                out.push(Board { scene: t.scene, place: t.place, sight: old, open, current: false })
+                out.push(Board { scene: s.scene, place: s.place, sight: new, open: .None, current: true })
+            } else {
+                out.push(Board { scene: s.scene, place: s.place, sight: new, open, current: true })
+                out.push(Board { scene: t.scene, place: t.place, sight: old, open: .None, current: false })
+            }
+        }
+    } else { out.push(Board { scene: s.scene, place: s.place, sight: new, open: .None, current: true }) }
+    out
+}
+
 pub fn moving(s: State) -> bool { s.glide.is_some() || s.trip.is_some() }
 
 pub fn tile_at(s: State, v: atlas.motion.Sight, x: f32, y: f32) -> Option<u64> {

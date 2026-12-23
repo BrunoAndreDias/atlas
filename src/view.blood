@@ -76,18 +76,7 @@ priv fn stage(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.St
     v.stack("stage", ui.Box { w: .Fixed { pt: full }, h: .Fixed { pt: h }, style: bed }) { mut v =>
         if before is .Some(old) { dots(mut v, "dots-old", l, old, full, h, 1.0 - now.alpha) }
         dots(mut v, "dots", l, now, full, h, if before.is_some() { now.alpha } else { 1.0 })
-        if s.trip is .Some(t) {
-            if before is .Some(old) {
-                // The inner screen lies on top of the outer one, whichever of them is being left.
-                if t.inward || t.tile.is_none() {
-                    board(mut v, "old", l, s, t.scene, t.place, old, full, h, t.tile, false)
-                    board(mut v, "map", l, s, s.scene, s.place, now, full, h, .None, true)
-                } else {
-                    board(mut v, "map", l, s, s.scene, s.place, now, full, h, t.tile, true)
-                    board(mut v, "old", l, s, t.scene, t.place, old, full, h, .None, false)
-                }
-            }
-        } else { board(mut v, "map", l, s, s.scene, s.place, now, full, h, .None, true) }
+        for b in atlas.app.boards(s, v.now_ns, w, h) { board(mut v, if b.current { "map" } else { "old" }, l, s, b.scene, b.place, b.sight, full, h, b.open, b.current) }
         tabs(mut v, l, s, w)
         corner(mut v, l, s, h)
         if open > 0.01 { notes(mut v, l, s, full + (SIDE + 40.0) * (1.0 - open), h) }
