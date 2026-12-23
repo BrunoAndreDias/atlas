@@ -9,9 +9,11 @@ priv fn Desk.open() -> Desk needs { std.tasks.Tasks } {
         atlas.scan.Source { path: "src/app/main.ts", bytes: std.bytes.of_str("import { a } from '../cart/cart'") },
         atlas.scan.Source { path: "src/cart/cart.ts", bytes: std.bytes.of_str("export const a = 1") },
     ] }
-    let s = atlas.app.State { repos: [atlas.graph.build("shop", "/shop", move src, atlas.notes.Notes {})] }
+    let s = atlas.app.State { nav: atlas.nav.Nav.new([atlas.graph.build("shop", "/shop", move src, atlas.notes.Notes {})]) }
     atlas.app.show(mut s, .Repo { repo: "shop" }, .None)
-    s.trip = .None
+    // Past the opening movement.
+    s.nav.set_now(3_000_000_000)
+    atlas.app.land(mut s)
     let d = Desk { w: ui.Scene.open<atlas.app.Msg>(1024, 1440.0, 900.0), p: Post { s: move s }, shell: ui.FakeShell {} }
     d.frame()
     d
@@ -35,16 +37,16 @@ priv fn Desk.send(mut d: Desk, ev: ui.Input) needs { std.sys.Fs, std.tasks.Tasks
 
 /// Lets the camera finish.
 priv fn Desk.settle(mut d: Desk) needs { std.sys.Fs, std.tasks.Tasks } {
-    for _ in 0..3 { d.p.s.now += 3_000_000_000; atlas.app.land(mut d.p.s) }
+    for _ in 0..3 { d.p.s.nav.set_now(d.p.s.nav.now() + 3_000_000_000); atlas.app.land(mut d.p.s) }
     d.w.invalidate()
     d.frame()
 }
 
 priv fn Desk.find(d: Desk, id: str) -> (f32, f32) {
-    for t in d.p.s.scene.tiles {
+    for t in d.p.s.nav.scene().tiles {
         if t.id == id {
             let (mx, my) = atlas.motion.spot(t)
-            let (x, y) = atlas.app.sights(d.p.s, d.p.s.now, 1440.0, 900.0 - HEAD - FOOT).0.to(mx, my)
+            let (x, y) = d.p.s.nav.sights(d.p.s.nav.now(), 1440.0, 900.0 - HEAD - FOOT).0.to(mx, my)
             return (x, y + HEAD)
         }
     }
@@ -60,10 +62,10 @@ test "a real click on a tile opens it and the Escape key returns" {
         d.send(.Down { x, y })
         d.send(.Up { x, y })
         d.settle()
-        assert d.p.s.place is .Inside { box_id, .. } && box_id == "cart"
+        assert d.p.s.nav.place() is .Inside { box_id, .. } && box_id == "cart"
         d.send(.Key { key: .Escape })
         d.settle()
-        assert d.p.s.place is .Repo { .. }
+        assert d.p.s.nav.place() is .Repo { .. }
     }
 }
 test "the keys zoom and fit the map, and the wheel zooms without going into a tile" {
@@ -72,13 +74,13 @@ test "the keys zoom and fit the map, and the wheel zooms without going into a ti
         let (x, y) = d.find("cart")
         d.send(.Key { key: .Char { ch: 61u32 } })
         d.settle()
-        assert d.p.s.cam.z > 1.05
+        assert d.p.s.nav.camera(d.p.s.nav.now()).z > 1.05
         d.send(.Key { key: .Char { ch: 48u32 } })
         d.settle()
-        assert d.p.s.cam.z == 1.0
+        assert d.p.s.nav.camera(d.p.s.nav.now()).z == 1.0
         d.send(.Wheel { x, y, dy: -40.0, precise: true })
         d.settle()
-        assert d.p.s.place is .Repo { .. } && d.p.s.cam.z > 1.05
+        assert d.p.s.nav.place() is .Repo { .. } && d.p.s.nav.camera(d.p.s.nav.now()).z > 1.05
     }
 }
 test "slash opens search, typing filters and Enter goes there" {
@@ -90,7 +92,7 @@ test "slash opens search, typing filters and Enter goes there" {
         assert d.p.s.query == "cart"
         d.send(.Key { key: .Enter })
         d.settle()
-        assert d.p.s.place is .Inside { box_id, .. } && box_id == "cart"
+        assert d.p.s.nav.place() is .Inside { box_id, .. } && box_id == "cart"
     }
 }
 test "the edge of a tab answers a click without moving the map" {
@@ -98,6 +100,6 @@ test "the edge of a tab answers a click without moving the map" {
         let d = Desk.open()
         d.send(.Down { x: 41.0, y: HEAD + 32.0 })
         d.send(.Up { x: 41.0, y: HEAD + 32.0 })
-        assert d.p.s.place is .World && !d.p.s.dragged
+        assert d.p.s.nav.place() is .World && !d.p.s.dragged
     }
 }

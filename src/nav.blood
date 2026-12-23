@@ -1,0 +1,441 @@
+/// Moving around the map: the camera, the glide, the change from one screen to another and the timing of the wheel.
+namespace atlas.nav
+
+/// How strongly a change of screen is pulled along: by a click, by a turning wheel, and once the wheel is still.
+priv const CLICK: f32 = 5.0
+priv const WHEEL: f32 = 13.0
+priv const FREE: f32 = 5.5
+/// Part of the way to the next screen for one point of wheel.
+priv const REACH: f32 = 0.0024
+/// The wheel is still after this long, and the map goes on to the nearest screen by itself.
+priv const STILL: u64 = 110_000_000
+
+/// A wheel that keeps rolling out once the map fits does nothing until it has been still this long.
+priv const CALM: u64 = 150_000_000
+
+/// The map, and where the reader is on it. Call `set_now` before anything that moves.
+pub struct Nav {
+    repos: Vec<atlas.graph.Repo> = []
+    cross: Vec<atlas.graph.Link> = []
+    /// The map of each repository, drawn inside its tile on the way in and out.
+    insides: Vec<atlas.scene.Scene> = []
+    priv place: atlas.scene.Place = .World
+    priv scene: atlas.scene.Scene = atlas.scene.Scene {}
+    /// Nanoseconds.
+    priv now: u64 = 0
+    /// The camera at rest. While `glide` runs, `camera` tells where it is.
+    priv cam: atlas.motion.Camera = atlas.motion.Camera {}
+    priv glide: Option<atlas.motion.Glide> = .None
+    priv trip: Option<atlas.motion.Trip> = .None
+    /// Counts movements, so the window knows when to start drawing every frame.
+    priv moves: u64 = 0
+    priv wheel_at: u64 = 0
+    /// The wheel is moving between two screens right now.
+    priv rolling: bool = false
+    /// The wheel, not Escape or a click, started the running change of screen.
+    priv wheeled: bool = false
+    /// Escape was pressed on the way out, so the next level follows.
+    priv again: bool = false
+    /// The repository the reader came out of, ringed on the overview.
+    priv came: Option<u64> = .None
+    /// The wheel zoomed out until the map fitted and is still rolling.
+    priv spent: bool = false
+    /// What happened to the screen since `changes` was last asked, in order.
+    priv log: Vec<Change> = []
+}
+
+/// What a reader's own marks on a screen have to follow.
+pub enum Change {
+    /// Another screen opened. `inside` when it shows the files of a box.
+    Opened { inside: bool }
+    /// The change of screen turned around, back to the screen it was leaving.
+    Turned
+    /// The code was read again under the open screen. `same` when it still has as many tiles.
+    Rebuilt { same: bool }
+}
+
+/// What Escape was used for. `Search` and `Pick` are for the caller to close.
+@derive(Copy, Eq)
+pub enum Back { Search, Pick, Moved }
+
+/// One screen to draw. `open` is the tile the reader is going into or coming out of, and `current` is false for the screen being left.
+pub struct Board {
+    scene: view atlas.scene.Scene
+    place: view atlas.scene.Place
+    sight: atlas.motion.Sight
+    open: Option<u64>
+    current: bool
+}
+
+pub fn Nav.new(move repos: Vec<atlas.graph.Repo>) -> Nav { Nav { repos: move repos } }
+
+pub fn Nav.set_now(mut n: Nav, now: u64) { n.now = now }
+pub fn Nav.now(n: Nav) -> u64 { n.now }
+
+pub fn Nav.place(n: Nav) -> view atlas.scene.Place from { n } { n.place }
+pub fn Nav.scene(n: Nav) -> view atlas.scene.Scene from { n } { n.scene }
+pub fn Nav.came(n: Nav) -> Option<u64> { n.came }
+pub fn Nav.moves(n: Nav) -> u64 { n.moves }
+pub fn Nav.moving(n: Nav) -> bool { n.glide.is_some() || n.trip.is_some() }
+
+pub fn Nav.repo(n: Nav) -> str {
+    match n.place { .World => "", .Repo { repo } => repo.clone(), .Inside { repo, .. } => repo.clone() }
+}
+
+pub fn Nav.camera(n: Nav, now: u64) -> atlas.motion.Camera { if n.glide is .Some(g) { g.at(now) } else { n.cam } }
+
+/// Where the open screen is drawn, and the one being left when there is one.
+pub fn Nav.sights(n: Nav, now: u64, w: f32, h: f32) -> (atlas.motion.Sight, Option<atlas.motion.Sight>) {
+    let cam = n.camera(now)
+    if n.trip is .Some(t) {
+        let (old, new) = atlas.motion.pair(t, now, n.scene, cam, w, h)
+        return (new, .Some(old))
+    }
+    (atlas.motion.sight(n.scene, cam, w, h), .None)
+}
+
+/// The screens to draw, the lower one first.
+pub fn Nav.boards(n: Nav, now: u64, w: f32, h: f32) -> Vec<Board> from { n } {
+    let (new, before) = n.sights(now, w, h)
+    let out: Vec<Board> = []
+    if n.trip is .Some(t) {
+        let open: Option<u64> = if t.tile is .Some(i) { .Some(i) } else { .None }
+        if before is .Some(old) {
+            // The inner screen lies on top of the outer one, whichever of them is being left.
+            if t.inward || open.is_none() {
+                out.push(Board { scene: t.scene, place: t.place, sight: old, open, current: false })
+                out.push(Board { scene: n.scene, place: n.place, sight: new, open: .None, current: true })
+            } else {
+                out.push(Board { scene: n.scene, place: n.place, sight: new, open, current: true })
+                out.push(Board { scene: t.scene, place: t.place, sight: old, open: .None, current: false })
+            }
+        }
+    } else { out.push(Board { scene: n.scene, place: n.place, sight: new, open: .None, current: true }) }
+    out
+}
+
+/// How far the running change of screen is, from 0 on the outer screen to 1 on the inner one. `.None` when none runs.
+pub fn Nav.depth(n: Nav) -> Option<f32> { if n.trip is .Some(t) { .Some(t.depth.at(n.now)) } else { .None } }
+
+/// The tile drawn at a point of the window, when the open screen is drawn as `v`. None during a change of screen.
+pub fn Nav.tile_at(n: Nav, v: atlas.motion.Sight, x: f32, y: f32) -> Option<u64> {
+    if n.trip.is_some() { return .None }
+    let k = v.k
+    for i in 0..n.scene.tiles.len() {
+        let (tx, ty) = atlas.motion.spot(n.scene.tiles[i])
+        let (sx, sy) = v.to(tx, ty)
+        if (x - sx).abs() < 66.0 * k && y > sy - 62.0 * k && y < sy + 92.0 * k { return .Some(i) }
+    }
+    .None
+}
+
+/// The tile under a point of a window of this size, right now.
+pub fn Nav.under(n: Nav, x: f32, y: f32, w: f32, h: f32) -> Option<u64> { n.tile_at(n.sights(n.now, w, h).0, x, y) }
+
+/// Milliseconds until every movement has ended.
+pub fn Nav.wait_ms(n: Nav) -> i64 {
+    let end = n.now
+    if n.glide is .Some(g) { end = std.num.max(end, g.clock.end()) }
+    if n.trip is .Some(t) { end = std.num.max(end, if n.rolling { n.wheel_at + STILL } else { t.depth.end(n.now) }) }
+    ((end - n.now) / 1_000_000).to_i64() + 1
+}
+
+/// Hands over what happened to the screen, and forgets it.
+pub fn Nav.changes(mut n: Nav) -> Vec<Change> { std.mem.take(mut n.log) }
+
+/// Puts repositories on the map. The open screen stays as it was built.
+pub fn Nav.load(mut n: Nav, move repos: Vec<atlas.graph.Repo>) {
+    let cross = atlas.graph.across(repos)
+    n.insides = []
+    for r in repos { n.insides.push(atlas.scene.build(repos, cross, .Repo { repo: r.name.clone() })) }
+    n.repos = move repos
+    n.cross = move cross
+}
+
+/// Takes the code as read again and keeps the reader where they are.
+pub fn Nav.reload(mut n: Nav, move repos: Vec<atlas.graph.Repo>) {
+    n.load(move repos)
+    let scene = atlas.scene.build(n.repos, n.cross, n.place)
+    if scene.tiles.is_empty() && !(n.place is .World) { n.show(.World, .None); return }
+    let same = scene.tiles.len() == n.scene.tiles.len()
+    n.scene = move scene
+    n.log.push(.Rebuilt { same })
+    if !same { n.move_to(atlas.motion.rest(n.scene), 450, .Soft) }
+}
+
+/// Opens a screen. It grows out of its tile (`via`, or the one that holds it), shrinks back into it, or fades in when neither screen holds the other.
+pub fn Nav.show(mut n: Nav, move place: atlas.scene.Place, via: Option<u64>) {
+    let next = atlas.scene.build(n.repos, n.cross, place)
+    let into = if via.is_some() { via } else { holder(n.scene, n.place, place) }
+    let out: Option<u64> = if into.is_some() { .None } else { holder(next, place, n.place) }
+    let cam = n.camera(n.now)
+    let old = move n.scene
+    n.scene = move next
+    let left = move n.place
+    n.place = move place
+    let start: f32 = if out.is_some() { 1.0 } else { 0.0 }
+    let near = false
+    n.cam = atlas.motion.rest(n.scene)
+    n.came = .None
+    if out is .Some(i) {
+        // Out of a repository the reader first sees it among its neighbours. One more step shows everything.
+        if n.place is .World && n.scene.tiles.len() > 1 { near = true }
+        if near { let (x, y) = atlas.motion.spot(n.scene.tiles[i]); n.cam = atlas.motion.Camera { x, y, z: atlas.motion.NEAR }; n.came = .Some(i) }
+    }
+    n.trip = .Some(atlas.motion.Trip {
+        scene: move old, place: move left, cam, tile: if into.is_some() { into } else { out }, inward: into.is_some(), held: out.is_some() && !near, origin: start
+        depth: atlas.motion.Spring { from: start, goal: 1.0 - start, pull: if into.is_some() || out.is_some() { CLICK } else { 12.0 }, start: n.now }
+    })
+    n.glide = .None
+    n.rolling = false
+    n.wheeled = false
+    n.again = false
+    n.moves += 1
+    n.log.push(.Opened { inside: n.place is .Inside { .. } })
+}
+
+/// Opens what tile `i` holds. False when it holds nothing.
+pub fn Nav.enter(mut n: Nav, i: u64) -> bool {
+    let .Some(p) = n.target(i) else { return false }
+    let place = p.clone()
+    n.show(move place, .Some(i))
+    true
+}
+
+/// Escape. It takes back a running change of screen first, and goes up a level when the caller has nothing open either.
+pub fn Nav.back(mut n: Nav, searching: bool, picked: bool) -> Back {
+    n.wheeled = false
+    let leaving = false
+    let entering = false
+    if n.trip is .Some(t) { if t.tile.is_some() { leaving = !t.inward; entering = t.inward } }
+    if searching { return .Search }
+    if entering {
+        n.turn_back()
+        n.rolling = false
+        n.drive(0.0, CLICK, n.now)
+    } else if leaving {
+        n.rolling = false
+        n.drive(0.0, 9.0, n.now)
+        n.again = !(n.place is .World)
+    } else if picked { return .Pick } else { n.up() }
+    .Moved
+}
+
+/// Turns the wheel. Sideways moves the map. Up and down zooms this screen, and out of a screen that already fits it goes to the level above.
+pub fn Nav.wheel(mut n: Nav, dx: f32, dy: f32, x: f32, y: f32, w: f32, h: f32) {
+    if dy != 0.0 { n.roll(dy, x, y, w, h); return }
+    n.hold()
+    n.cam.x += dx / (atlas.motion.fit(n.scene, w, h) * n.cam.z)
+}
+
+/// Moves the map with the pointer, by points of the window.
+pub fn Nav.drag(mut n: Nav, dx: f32, dy: f32, w: f32, h: f32) {
+    n.hold()
+    let k = atlas.motion.fit(n.scene, w, h) * n.cam.z
+    n.cam.x -= dx / k
+    n.cam.y -= dy / k
+}
+
+/// Zooms one step about the middle. Out of a screen that fits, it goes to the level above.
+pub fn Nav.zoom(mut n: Nav, by: f32) {
+    if n.trip.is_some() { return }
+    let base = n.aim()
+    let z = base.z * by
+    if by < 1.0 && (z < 0.99 || n.place is .World) { n.up(); return }
+    n.came = .None
+    n.move_to(atlas.motion.Camera { z: atlas.motion.clamp(z, 1.0, 6.0), ..base }, 380, .Soft)
+}
+
+/// Moves the map by distances on the map.
+pub fn Nav.pan(mut n: Nav, dx: f32, dy: f32) {
+    let base = n.aim()
+    n.move_to(atlas.motion.Camera { x: base.x + dx, y: base.y + dy, z: base.z }, 260, .Quick)
+}
+
+/// Shows the whole screen.
+pub fn Nav.fit(mut n: Nav) {
+    n.came = .None
+    n.move_to(atlas.motion.rest(n.scene), 380, .Soft)
+}
+
+/// Lets time pass up to now and ends what has arrived.
+pub fn Nav.land(mut n: Nav) {
+    if n.glide is .Some(g) { if g.clock.done(n.now) { n.cam = g.to; n.glide = .None } }
+    n.release()
+    let over = false
+    if n.trip is .Some(t) { over = !n.rolling && t.depth.done(n.now) }
+    if over { n.arrive() }
+}
+
+priv fn Nav.move_to(mut n: Nav, to: atlas.motion.Camera, ms: u64, ease: atlas.motion.Ease) {
+    n.glide = .Some(atlas.motion.Glide { from: n.camera(n.now), to, clock: atlas.motion.Clock { start: n.now, ms, ease } })
+    n.moves += 1
+}
+
+/// Where the camera is heading, or where it stands.
+priv fn Nav.aim(n: Nav) -> atlas.motion.Camera { if n.glide is .Some(g) { g.to } else { n.cam } }
+
+/// The tile of `scene` that holds `inner`, when `scene` shows `outer`.
+priv fn holder(scene: atlas.scene.Scene, outer: atlas.scene.Place, inner: atlas.scene.Place) -> Option<u64> {
+    let id = match (outer, inner) {
+        (.World, .Repo { repo }) => repo.clone()
+        (.World, .Inside { repo, .. }) => repo.clone()
+        (.Repo { repo: a }, .Inside { repo: b, box_id, .. }) => if a == b { box_id.clone() } else { return .None }
+        (.Inside { repo: a, box_id: c, prefix: p }, .Inside { repo: b, box_id: d, prefix: q }) => {
+            if a != b || c != d || !p.is_empty() || q.is_empty() { return .None }
+            // A folder further down sits in the tile of the folder around it.
+            for i in 0..scene.tiles.len() {
+                let t = scene.tiles[i]
+                if t.role == .Main && t.file.is_none() && (t.id == q || q.starts_with("${t.id}/")) { return .Some(i) }
+            }
+            return .None
+        }
+        _ => return .None
+    }
+    for i in 0..scene.tiles.len() { if scene.tiles[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Turns a change of screen around. Nothing jumps, because both screens stay where they are.
+priv fn Nav.turn_back(mut n: Nav) {
+    let trip = move n.trip
+    n.trip = .None
+    let .Some(t) = move trip else { return }
+    let cam = n.camera(n.now)
+    let scene = move n.scene
+    let place = move n.place
+    let next = t.cam
+    let tile = t.tile
+    let held = t.held
+    let inward = !t.inward
+    let depth = t.depth
+    n.scene = move t.scene
+    n.place = move t.place
+    n.trip = .Some(atlas.motion.Trip { scene: move scene, place: move place, cam, tile, inward, held, depth, origin: depth.at(n.now) })
+    n.cam = next
+    n.came = .None
+    n.glide = .None
+    n.again = false
+    n.moves += 1
+    n.log.push(.Turned)
+}
+
+/// Pulls the running change of screen towards `goal`.
+priv fn Nav.drive(mut n: Nav, goal: f32, pull: f32, at: u64) {
+    let trip = move n.trip
+    n.trip = .None
+    let .Some(t) = move trip else { return }
+    t.depth = t.depth.to(goal, pull, at)
+    n.trip = .Some(move t)
+    n.moves += 1
+}
+
+/// A change of screen has ended.
+priv fn Nav.arrive(mut n: Nav) {
+    n.trip = .None
+    n.rolling = false
+    if n.again { n.again = false; n.up() }
+}
+
+/// The place a tile opens, if it holds anything.
+priv fn Nav.target(n: Nav, i: u64) -> Option<atlas.scene.Place> {
+    let t = n.scene.tiles[i]
+    if t.id.starts_with("@") || t.file.is_some() { return .None }
+    let cut = t.id.find(":") ?? t.id.len()
+    if cut < t.id.len() { return .Some(.Inside { repo: t.id[0..cut].clone(), box_id: t.id[cut + 1..t.id.len()].clone(), prefix: "" }) }
+    match n.place {
+        .World => .Some(.Repo { repo: t.id.clone() })
+        .Repo { repo } => .Some(.Inside { repo: repo.clone(), box_id: t.id.clone(), prefix: "" })
+        .Inside { repo, box_id, .. } => {
+            if t.role == .Neighbour { .Some(.Inside { repo: repo.clone(), box_id: t.id.clone(), prefix: "" }) }
+            else { .Some(.Inside { repo: repo.clone(), box_id: box_id.clone(), prefix: t.id.clone() }) }
+        }
+    }
+}
+
+/// One step out: to the whole map when the reader is close to a part of it, otherwise to the level above.
+priv fn Nav.up(mut n: Nav) {
+    let place: atlas.scene.Place = match n.place {
+        .World => { n.came = .None; n.move_to(atlas.motion.rest(n.scene), 650, .Soft); return }
+        .Repo { .. } => .World
+        .Inside { repo, box_id, prefix } => {
+            if prefix.is_empty() { .Repo { repo: repo.clone() } } else { .Inside { repo: repo.clone(), box_id: box_id.clone(), prefix: "" } }
+        }
+    }
+    n.show(move place, .None)
+}
+
+/// Zooms around a point of the window, on this screen only.
+priv fn Nav.zoom_at(mut n: Nav, by: f32, x: f32, y: f32, w: f32, h: f32) {
+    let k = atlas.motion.fit(n.scene, w, h)
+    let from = n.aim()
+    let dx = x - w / 2.0
+    let dy = y - atlas.motion.middle(h)
+    let z = atlas.motion.clamp(from.z * by, 1.0, 6.0)
+    if z == 1.0 { n.move_to(atlas.motion.rest(n.scene), 260, .Quick); return }
+    n.move_to(atlas.motion.Camera { x: from.x + dx / (k * from.z) - dx / (k * z), y: from.y + dy / (k * from.z) - dy / (k * z), z }, 130, .Quick)
+}
+
+/// Turns the wheel by `dy`. It zooms this screen and never goes into a tile. Out of a screen that already fits, it goes to the level above.
+priv fn Nav.roll(mut n: Nav, dy: f32, x: f32, y: f32, w: f32, h: f32) {
+    let quiet = n.now - n.wheel_at > CALM
+    n.wheel_at = n.now
+    let by = atlas.motion.clamp(0.0 - dy, -120.0, 120.0) * REACH
+    let inward = by > 0.0
+    if n.spent && !quiet && !inward { return }
+    n.spent = false
+    if n.trip is .Some(t) {
+        // Without a tile there is nothing to pull, so the screen fades by itself and a wheel that keeps rolling out stops there.
+        if t.tile.is_none() { n.spent = n.wheeled && !inward; return }
+        let depth = t.depth.at(n.now)
+        let goal = t.goal()
+        let wrong = t.inward != inward
+        let there = (depth - goal).abs() < 0.01
+        // The wheel goes back into a screen only when it was leaving that screen and the screen is still in view.
+        let back = n.wheeled && (!wrong || depth > 0.5)
+        if inward && !back {
+            n.rolling = false
+            if !there { n.drive(goal, WHEEL, n.now); return }
+        } else if wrong || !quiet || !there {
+            if wrong { n.turn_back(); n.rolling = false }
+            n.push(by)
+            return
+        }
+        n.arrive()
+        if n.trip.is_some() { return }
+    }
+    if inward { n.came = .None; n.zoom_at(1.0 + by * 1.9, x, y, w, h); return }
+    if n.aim().z > 1.0 {
+        n.zoom_at(1.0 + by * 1.9, x, y, w, h)
+        if n.aim().z == 1.0 { n.spent = true; n.came = .None }
+        return
+    }
+    if n.place is .World { return }
+    n.up()
+    if n.trip is .Some(t) && t.tile.is_none() { n.wheeled = true; n.spent = true; return }
+    n.push(by)
+}
+
+priv fn Nav.push(mut n: Nav, by: f32) {
+    let from: f32 = 0.0
+    if n.trip is .Some(t) { from = if n.rolling { t.depth.goal } else if n.moves > 0 && t.depth.start == n.now && t.depth.speed == 0.0 { t.depth.from } else { t.depth.ahead(n.now) } }
+    n.rolling = true
+    n.wheeled = true
+    n.drive(atlas.motion.clamp(from + by, 0.0, 1.0), WHEEL, n.now)
+}
+
+/// Lets the map go on by itself once the wheel is still. A mere touch goes back.
+priv fn Nav.release(mut n: Nav) {
+    let at = n.wheel_at + STILL
+    if !n.rolling || n.now < at { return }
+    n.rolling = false
+    let slight = false
+    if n.trip is .Some(t) { slight = (t.depth.goal - t.origin).abs() <= 0.06 && t.origin == 1.0 - t.goal() }
+    if slight { n.turn_back() }
+    let goal: f32 = 0.0
+    if n.trip is .Some(t) { goal = t.goal() }
+    n.drive(goal, FREE, at)
+}
+
+/// Stops the camera where it is, for a hand that takes over.
+priv fn Nav.hold(mut n: Nav) { n.cam = n.camera(n.now); n.glide = .None }

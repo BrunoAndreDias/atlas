@@ -8,7 +8,7 @@ priv fn opened() -> State needs { std.tasks.Tasks } {
     let r = atlas.graph.build("shop", "/shop", atlas.scan.Tree { sources: [
         src("src/app/main.ts", "import { a } from '../cart/cart'"), src("src/cart/cart.ts", "import { b } from '../db/db'\nexport const a = 1"), src("src/db/db.ts", "export const b = 1"),
     ] }, n)
-    let s = State { repos: [move r] }
+    let s = State { nav: atlas.nav.Nav.new([move r]) }
     show(mut s, .Repo { repo: "shop" }, .None)
     settle(mut s)
     s
@@ -16,7 +16,7 @@ priv fn opened() -> State needs { std.tasks.Tasks } {
 
 priv fn settle(mut s: State) {
     // The wheel comes to rest first, and then the map does.
-    for _ in 0..3 { s.now += 3_000_000_000; land(mut s) }
+    for _ in 0..3 { s.nav.set_now(s.nav.now() + 3_000_000_000); land(mut s) }
 }
 
 priv fn tell(mut s: State, move m: Msg) needs { std.sys.Fs, std.tasks.Tasks } {
@@ -25,7 +25,7 @@ priv fn tell(mut s: State, move m: Msg) needs { std.sys.Fs, std.tasks.Tasks } {
 }
 
 priv fn middle(s: State, id: str) -> (f32, f32) {
-    for t in s.scene.tiles { if t.id == id { let (x, y) = atlas.motion.spot(t); return sights(s, s.now, 1200.0, 700.0).0.to(x, y) } }
+    for t in s.nav.scene().tiles { if t.id == id { let (x, y) = atlas.motion.spot(t); return s.nav.sights(s.nav.now(), 1200.0, 700.0).0.to(x, y) } }
     (0.0, 0.0)
 }
 
@@ -36,17 +36,17 @@ test "clicking a tile goes inside and Escape comes back" {
         tell(mut s, .Down { x, y })
         tell(mut s, .Up { x, y, w: 1200.0, h: 700.0 })
         settle(mut s)
-        assert s.place is .Inside { box_id, .. } && box_id == "cart"
+        assert s.nav.place() is .Inside { box_id, .. } && box_id == "cart"
         tell(mut s, .Back)
         settle(mut s)
-        assert s.place is .Repo { .. }
+        assert s.nav.place() is .Repo { .. }
         tell(mut s, .Back)
         settle(mut s)
-        assert s.place is .World && s.came.is_none()
+        assert s.nav.place() is .World && s.nav.came().is_none()
     }
 }
 priv fn wheel(mut s: State, x: f32, y: f32, dy: f32, n: u64) needs { std.sys.Fs, std.tasks.Tasks } {
-    for _ in 0..n { s.now += 16_000_000; tell(mut s, .Wheel { x, y, dx: 0.0, dy, zoom: false, w: 1200.0, h: 700.0 }) }
+    for _ in 0..n { s.nav.set_now(s.nav.now() + 16_000_000); tell(mut s, .Wheel { x, y, dx: 0.0, dy, zoom: false, w: 1200.0, h: 700.0 }) }
 }
 
 test "scrolling in only zooms, on a tile and on the overview, and a click still goes inside" {
@@ -55,19 +55,19 @@ test "scrolling in only zooms, on a tile and on the overview, and a click still 
         let (x, y) = middle(s, "db")
         wheel(mut s, x, y, -60.0, 60)
         settle(mut s)
-        assert s.place is .Repo { .. } && s.trip.is_none() && s.cam.z == 6.0
+        assert s.nav.place() is .Repo { .. } && s.nav.depth().is_none() && s.nav.camera(s.nav.now()).z == 6.0
         let (x2, y2) = middle(s, "db")
         assert near(x, x2) && near(y, y2)
         tell(mut s, .Down { x, y })
         tell(mut s, .Up { x, y, w: 1200.0, h: 700.0 })
         settle(mut s)
-        assert s.place is .Inside { box_id, .. } && box_id == "db"
+        assert s.nav.place() is .Inside { box_id, .. } && box_id == "db"
         tell(mut s, .World)
         settle(mut s)
         let (rx, ry) = middle(s, "shop")
         wheel(mut s, rx, ry, -60.0, 60)
         settle(mut s)
-        assert s.place is .World && s.cam.z == 6.0
+        assert s.nav.place() is .World && s.nav.camera(s.nav.now()).z == 6.0
     }
 }
 test "scrolling out stops when the map fits, and a new scroll goes up a level" {
@@ -76,10 +76,10 @@ test "scrolling out stops when the map fits, and a new scroll goes up a level" {
         wheel(mut s, 300.0, 200.0, -60.0, 5)
         wheel(mut s, 300.0, 200.0, 60.0, 60)
         settle(mut s)
-        assert s.place is .Repo { .. } && s.cam.z == 1.0
+        assert s.nav.place() is .Repo { .. } && s.nav.camera(s.nav.now()).z == 1.0
         wheel(mut s, 300.0, 200.0, 60.0, 6)
         settle(mut s)
-        assert s.place is .World
+        assert s.nav.place() is .World
     }
 }
 test "scrolling in right after leaving a screen does not go back into it" {
@@ -89,10 +89,10 @@ test "scrolling in right after leaving a screen does not go back into it" {
             tell(mut s, .Open { repo: "shop", box_id: "cart" })
             settle(mut s)
             tell(mut s, .Back)
-            s.now += pause
+            s.nav.set_now(s.nav.now() + pause)
             wheel(mut s, 600.0, 350.0, -40.0, 90)
             settle(mut s)
-            assert s.place is .Repo { .. } && s.cam.z > 1.0
+            assert s.nav.place() is .Repo { .. } && s.nav.camera(s.nav.now()).z > 1.0
         }
         let s = opened()
         tell(mut s, .Open { repo: "shop", box_id: "cart" })
@@ -100,30 +100,30 @@ test "scrolling in right after leaving a screen does not go back into it" {
         wheel(mut s, 600.0, 350.0, 60.0, 20)
         wheel(mut s, 600.0, 350.0, -40.0, 90)
         settle(mut s)
-        assert s.place is .Repo { .. } && s.cam.z > 1.0
+        assert s.nav.place() is .Repo { .. } && s.nav.camera(s.nav.now()).z > 1.0
     }
 }
 test "scrolling back in after a short pause returns to the screen, and rings no box on it" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let s = opened()
-        s.repos.push(atlas.graph.build("till", "/till", atlas.scan.Tree { sources: [src("a/a.ts", "")] }, atlas.notes.Notes {}))
+        s.nav.repos.push(atlas.graph.build("till", "/till", atlas.scan.Tree { sources: [src("a/a.ts", "")] }, atlas.notes.Notes {}))
         wheel(mut s, 600.0, 350.0, 40.0, 1)
-        assert s.came.is_some()
-        s.now += 200_000_000
+        assert s.nav.came().is_some()
+        s.nav.set_now(s.nav.now() + 200_000_000)
         wheel(mut s, 600.0, 350.0, -40.0, 1)
         settle(mut s)
-        assert s.place is .Repo { .. } && s.came.is_none()
+        assert s.nav.place() is .Repo { .. } && s.nav.came().is_none()
     }
 }
 test "zooming in on the overview removes the ring" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let s = opened()
-        s.repos.push(atlas.graph.build("till", "/till", atlas.scan.Tree { sources: [src("a/a.ts", "")] }, atlas.notes.Notes {}))
+        s.nav.repos.push(atlas.graph.build("till", "/till", atlas.scan.Tree { sources: [src("a/a.ts", "")] }, atlas.notes.Notes {}))
         tell(mut s, .Back)
         settle(mut s)
-        assert s.came.is_some()
+        assert s.nav.came().is_some()
         wheel(mut s, 600.0, 350.0, -40.0, 1)
-        assert s.place is .World && s.came.is_none()
+        assert s.nav.place() is .World && s.nav.came().is_none()
     }
 }
 test "a small scroll right after a click does not cancel it" {
@@ -134,19 +134,19 @@ test "a small scroll right after a click does not cancel it" {
         tell(mut s, .Up { x, y, w: 1200.0, h: 700.0 })
         wheel(mut s, x, y, -5.0, 1)
         settle(mut s)
-        assert s.place is .Inside { .. }
+        assert s.nav.place() is .Inside { .. }
     }
 }
 test "dragging moves the map and does not open a tile" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let s = opened()
         let (x, y) = middle(s, "cart")
-        let before = s.cam.x
+        let before = s.nav.camera(s.nav.now()).x
         tell(mut s, .Down { x, y })
         tell(mut s, .Move { x: x + 50.0, y, w: 1200.0, h: 700.0 })
         tell(mut s, .Up { x: x + 50.0, y, w: 1200.0, h: 700.0 })
         settle(mut s)
-        assert s.place is .Repo { .. } && s.cam.x < before
+        assert s.nav.place() is .Repo { .. } && s.nav.camera(s.nav.now()).x < before
     }
 }
 /// Rolls the wheel for `n` events of 16 ms and returns the largest change of speed between two frames of 8 ms, as a part of the way per second.
@@ -156,10 +156,9 @@ priv fn rolled(mut s: State, n: u64, dy: f32, at: str) -> f32 needs { std.sys.Fs
     let speed: f32 = 0.0
     let jolt: f32 = 0.0
     for i in 0..300u64 {
-        s.now += 8_000_000
+        s.nav.set_now(s.nav.now() + 8_000_000)
         if i % 2 == 0 && i / 2 < n { tell(mut s, .Wheel { x, y, dx: 0.0, dy, zoom: false, w: 1200.0, h: 700.0 }) } else { land(mut s) }
-        let .Some(t) = s.trip else { last = .None; continue }
-        let d = t.depth.at(s.now)
+        let .Some(d) = s.nav.depth() else { last = .None; continue }
         if last is .Some(before) {
             let v = (d - before) / 0.008
             if (v - speed).abs() > jolt { jolt = (v - speed).abs() }
@@ -175,7 +174,7 @@ test "the wheel leaves a screen without jolts, also when it lets go" {
         tell(mut s, .Open { repo: "shop", box_id: "cart" })
         settle(mut s)
         assert rolled(mut s, 6, 35.0, "cart") < 0.35
-        assert s.place is .Repo { .. } && s.trip.is_none()
+        assert s.nav.place() is .Repo { .. } && s.nav.depth().is_none()
     }
 }
 test "a touch of the wheel goes back to where it was" {
@@ -184,7 +183,7 @@ test "a touch of the wheel goes back to where it was" {
         tell(mut s, .Open { repo: "shop", box_id: "cart" })
         settle(mut s)
         let _ = rolled(mut s, 1, 10.0, "cart")
-        assert s.place is .Inside { .. } && s.trip.is_none()
+        assert s.nav.place() is .Inside { .. } && s.nav.depth().is_none()
     }
 }
 test "turning the wheel back early returns to the screen without a jump" {
@@ -193,29 +192,29 @@ test "turning the wheel back early returns to the screen without a jump" {
         tell(mut s, .Open { repo: "shop", box_id: "cart" })
         settle(mut s)
         wheel(mut s, 600.0, 350.0, 40.0, 4)
-        let (outer, before) = sights(s, s.now, 1200.0, 700.0)
+        let (outer, before) = s.nav.sights(s.nav.now(), 1200.0, 700.0)
         let .Some(inner) = before else { assert false; return }
         tell(mut s, .Wheel { x: 600.0, y: 350.0, dx: 0.0, dy: -40.0, zoom: false, w: 1200.0, h: 700.0 })
-        let (inner2, after) = sights(s, s.now, 1200.0, 700.0)
+        let (inner2, after) = s.nav.sights(s.nav.now(), 1200.0, 700.0)
         let .Some(outer2) = after else { assert false; return }
         assert near(outer.x, outer2.x) && near(outer.k * 100.0, outer2.k * 100.0) && near(inner.y, inner2.y)
         wheel(mut s, 600.0, 350.0, -40.0, 4)
         settle(mut s)
-        assert s.place is .Inside { .. }
+        assert s.nav.place() is .Inside { .. }
     }
 }
 test "coming out of a repository keeps it in the middle first, and then shows the whole map" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let s = opened()
-        s.repos.push(atlas.graph.build("till", "/till", atlas.scan.Tree { sources: [src("a/a.ts", "")] }, atlas.notes.Notes {}))
+        s.nav.repos.push(atlas.graph.build("till", "/till", atlas.scan.Tree { sources: [src("a/a.ts", "")] }, atlas.notes.Notes {}))
         tell(mut s, .Back)
         settle(mut s)
-        assert s.place is .World && s.came == .Some(0)
+        assert s.nav.place() is .World && s.nav.came() == .Some(0)
         let (x, y) = middle(s, "shop")
         assert near(x, 600.0) && near(y, atlas.motion.middle(700.0))
         tell(mut s, .Back)
         settle(mut s)
-        assert s.cam.z == 1.0 && s.came.is_none()
+        assert s.nav.camera(s.nav.now()).z == 1.0 && s.nav.came().is_none()
     }
 }
 test "Escape twice in a row goes out two levels" {
@@ -224,10 +223,10 @@ test "Escape twice in a row goes out two levels" {
         tell(mut s, .Open { repo: "shop", box_id: "cart" })
         settle(mut s)
         tell(mut s, .Back)
-        s.now += 100_000_000
+        s.nav.set_now(s.nav.now() + 100_000_000)
         tell(mut s, .Back)
         settle(mut s)
-        assert s.place is .World
+        assert s.nav.place() is .World
     }
 }
 test "search finds a box by name and by the files in it, and Enter opens it" {
@@ -239,7 +238,7 @@ test "search finds a box by name and by the files in it, and Enter opens it" {
         tell(mut s, .Query { text: "db.ts" })
         assert search(s)[0].box_id == "db"
         tell(mut s, .First)
-        assert s.place is .Inside { box_id, .. } && box_id == "db"
+        assert s.nav.place() is .Inside { box_id, .. } && box_id == "db"
     }
 }
 
@@ -251,15 +250,15 @@ test "opening a tile starts where the map was, keeps the inner map on its tile a
         let (x, y) = middle(s, "cart")
         tell(mut s, .Down { x, y })
         tell(mut s, .Up { x, y, w: 1200.0, h: 700.0 })
-        let start = s.now
+        let start = s.nav.now()
         for i in 0..101u64 {
-            let (new, before) = sights(s, start + i * 30_000_000, 1200.0, 700.0)
+            let (new, before) = s.nav.sights(start + i * 30_000_000, 1200.0, 700.0)
             let .Some(old) = before else { assert false; return }
-            let .Some(t) = s.trip else { assert false; return }
-            let .Some(tile) = t.tile else { assert false; return }
-            let (tx, ty) = atlas.motion.spot(t.scene.tiles[tile])
+            let left = s.nav.boards(s.nav.now(), 1200.0, 700.0)
+            let .Some(tile) = left[0].open else { assert false; return }
+            let (tx, ty) = atlas.motion.spot(left[0].scene.tiles[tile])
             let (ox, oy) = old.to(tx, ty)
-            let (cx, cy) = atlas.motion.centre(s.scene)
+            let (cx, cy) = atlas.motion.centre(s.nav.scene())
             let (nx, ny) = new.to(cx, cy)
             assert near(ox, nx) && near(oy, ny)
             if i == 0 { assert near(ox, x) && near(oy, y) && old.alpha == 1.0 && new.alpha == 0.0 }
@@ -273,15 +272,15 @@ test "Escape halfway into a tile turns around without a jump" {
         let (x, y) = middle(s, "cart")
         tell(mut s, .Down { x, y })
         tell(mut s, .Up { x, y, w: 1200.0, h: 700.0 })
-        s.now += 250_000_000
-        let (inner, before) = sights(s, s.now, 1200.0, 700.0)
+        s.nav.set_now(s.nav.now() + 250_000_000)
+        let (inner, before) = s.nav.sights(s.nav.now(), 1200.0, 700.0)
         let .Some(outer) = before else { assert false; return }
         tell(mut s, .Back)
-        let (outer2, after) = sights(s, s.now, 1200.0, 700.0)
+        let (outer2, after) = s.nav.sights(s.nav.now(), 1200.0, 700.0)
         let .Some(inner2) = after else { assert false; return }
         assert near(outer.x, outer2.x) && near(outer.k * 100.0, outer2.k * 100.0) && near(inner.x, inner2.x) && near(inner.alpha * 100.0, inner2.alpha * 100.0)
         settle(mut s)
-        assert s.place is .Repo { .. } && s.trip.is_none()
+        assert s.nav.place() is .Repo { .. } && s.nav.depth().is_none()
     }
 }
 test "among files the wheel only zooms, and the point under the pointer stays in place on every frame" {
@@ -289,17 +288,17 @@ test "among files the wheel only zooms, and the point under the pointer stays in
         let s = opened()
         tell(mut s, .Open { repo: "shop", box_id: "cart" })
         settle(mut s)
-        let (before, _) = sights(s, s.now, 1200.0, 700.0)
+        let (before, _) = s.nav.sights(s.nav.now(), 1200.0, 700.0)
         let mx = (300.0 - before.x) / before.k
         for _ in 0..4 {
             tell(mut s, .Wheel { x: 300.0, y: 200.0, dx: 0.0, dy: -30.0, zoom: false, w: 1200.0, h: 700.0 })
             for _ in 0..3 {
-                s.now += 9_000_000
-                let (v, _) = sights(s, s.now, 1200.0, 700.0)
+                s.nav.set_now(s.nav.now() + 9_000_000)
+                let (v, _) = s.nav.sights(s.nav.now(), 1200.0, 700.0)
                 assert near(v.to(mx, 0.0).0, 300.0)
             }
         }
-        assert camera(s, s.now).z > 1.3
+        assert s.nav.camera(s.nav.now()).z > 1.3
     }
 }
 test "a wheel that keeps rolling out after a change of screen does not leave the new one" {
@@ -309,7 +308,7 @@ test "a wheel that keeps rolling out after a change of screen does not leave the
         settle(mut s)
         wheel(mut s, 600.0, 350.0, 40.0, 90)
         settle(mut s)
-        assert s.place is .Repo { .. } && s.cam.z == 1.0
+        assert s.nav.place() is .Repo { .. } && s.nav.camera(s.nav.now()).z == 1.0
     }
 }
 test "the window starts dark and the button switches it" {
@@ -327,36 +326,36 @@ priv fn deep() -> State needs { std.tasks.Tasks } {
     for i in 0..30u64 { files.push(src("src/big/a/b/f${i}.ts", "")); files.push(src("src/big/a/g${i}.ts", "")); files.push(src("src/big/h${i}.ts", "")) }
     // Enough other code that `big` stays one box.
     for i in 0..40u64 { for d in ["one", "two", "three", "four"] { files.push(src("src/$d/f${i}.ts", "")) } }
-    let s = State { repos: [atlas.graph.build("shop", "/shop", atlas.scan.Tree { sources: move files }, atlas.notes.Notes {})] }
+    let s = State { nav: atlas.nav.Nav.new([atlas.graph.build("shop", "/shop", atlas.scan.Tree { sources: move files }, atlas.notes.Notes {})]) }
     for prefix in ["", "src/big/a", "src/big/a/b"] { show(mut s, .Inside { repo: "shop", box_id: "big", prefix: prefix.clone() }, .None); settle(mut s) }
     s
 }
 test "scrolling out of a folder two levels down goes to its box, and a touch goes back" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let s = deep()
-        assert s.scene.tiles.len() == 30
+        assert s.nav.scene().tiles.len() == 30
         wheel(mut s, 600.0, 350.0, 10.0, 1)
         settle(mut s)
-        assert s.place is .Inside { prefix, .. } && prefix == "src/big/a/b"
+        assert s.nav.place() is .Inside { prefix, .. } && prefix == "src/big/a/b"
         wheel(mut s, 600.0, 350.0, 60.0, 90)
         settle(mut s)
-        assert s.place is .Inside { prefix, .. } && prefix.is_empty()
+        assert s.nav.place() is .Inside { prefix, .. } && prefix.is_empty()
     }
 }
 test "scrolling out of a box that has no tile goes up one level and stops there" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let s = opened()
-        for b in mut s.repos[0].boxes { if b.id == "cart" { b.hidden = true } }
+        for b in mut s.nav.repos[0].boxes { if b.id == "cart" { b.hidden = true } }
         tell(mut s, .Open { repo: "shop", box_id: "cart" })
         settle(mut s)
         wheel(mut s, 600.0, 350.0, 60.0, 5)
-        s.now += 200_000_000
+        s.nav.set_now(s.nav.now() + 200_000_000)
         wheel(mut s, 600.0, 350.0, 60.0, 200)
         settle(mut s)
-        assert s.place is .Repo { .. }
+        assert s.nav.place() is .Repo { .. }
         wheel(mut s, 600.0, 350.0, 60.0, 6)
         settle(mut s)
-        assert s.place is .World
+        assert s.nav.place() is .World
     }
 }
 test "a touch of the wheel leaves the notes as they were" {
@@ -368,7 +367,7 @@ test "a touch of the wheel leaves the notes as they were" {
             if !open { tell(mut s, .Notes) }
             wheel(mut s, 600.0, 350.0, 10.0, 1)
             settle(mut s)
-            assert s.place is .Inside { .. } && s.notes_open == open
+            assert s.nav.place() is .Inside { .. } && s.notes_open == open
         }
     }
 }
@@ -384,7 +383,7 @@ test "a touch of the wheel keeps the chosen file" {
         assert before.is_some()
         wheel(mut s, 600.0, 350.0, 10.0, 1)
         settle(mut s)
-        assert s.place is .Inside { .. } && s.picked == before && s.notes_open
+        assert s.nav.place() is .Inside { .. } && s.picked == before && s.notes_open
     }
 }
 test "a scroll out that starts right after a jump from search still leaves" {
@@ -395,6 +394,6 @@ test "a scroll out that starts right after a jump from search still leaves" {
         tell(mut s, .Open { repo: "shop", box_id: "db" })
         wheel(mut s, 600.0, 350.0, 60.0, 90)
         settle(mut s)
-        assert s.place is .Repo { .. }
+        assert s.nav.place() is .Repo { .. }
     }
 }
