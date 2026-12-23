@@ -21,6 +21,8 @@ blood build atlas.main --release -o ./atlas
 
 Click a tile or scroll into it to go from all repositories to one, then to a box and its files. Esc goes back.
 
+The window is dark. The button at the top right switches to light, and Atlas remembers the choice.
+
 | Key | Does |
 |---|---|
 | `/` | Search boxes, files and repositories |

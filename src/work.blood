@@ -73,3 +73,13 @@ pub fn stamp(home: str) -> str needs { std.sys.Fs } {
     }
     out
 }
+
+pub fn light_theme(home: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.read_text("$home/theme")?.trim() == "light" } catch { std.sys.IoError { .. } => false, std.Malformed { .. } => false }
+}
+
+/// Remembers the theme for the next start. A folder that cannot be written only loses that.
+pub fn keep_theme(home: str, light: bool) needs { std.sys.Fs } {
+    if home.is_empty() { return }
+    let _ = try { std.sys.Fs.make_dir_all(home)?; std.sys.Fs.write_atomic("$home/theme", if light { "light" } else { "dark" })?; true } catch { std.sys.IoError { .. } => false }
+}

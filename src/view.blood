@@ -4,25 +4,10 @@ namespace atlas.view
 const HEAD: f32 = 60.0
 const FOOT: f32 = 118.0
 const SIDE: f32 = 320.0
-const TINTS: [u32; 8] = [0x2f5fc4u32, 0x0b7285u32, 0x6d3fc0u32, 0xb8440cu32, 0x0b7a5cu32, 0xb8196bu32, 0x9a5b05u32, 0x0a67a3u32]
+/// Redraws every frame for as long as the longest movement takes.
+const PUMP: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.7, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.7, bounce: 0.0 } }
 
-priv fn rgb(hex: u32, a: f32) -> ui.Color { ui.Color.from_rgb(hex, a) }
-priv fn ink() -> ui.Color { rgb(0x14213du32, 1.0) }
-priv fn soft() -> ui.Color { rgb(0x4a5b78u32, 1.0) }
-priv fn paper() -> ui.Color { rgb(0xffffffu32, 1.0) }
-priv fn ground() -> ui.Color { rgb(0xf3f7feu32, 1.0) }
-priv fn line() -> ui.Color { rgb(0xd3deebu32, 1.0) }
-priv fn mint() -> ui.Color { rgb(0xc9f2e1u32, 1.0) }
-priv fn deep() -> ui.Color { rgb(0x0b5c46u32, 1.0) }
-priv fn tint(i: u64, a: f32) -> ui.Color { rgb(TINTS[i % 8], a) }
-priv fn whiten(white: f32, v: u32) -> u32 { (v.to_f32() + (255.0 - v.to_f32()) * white).to_u32() }
-priv fn mixed(i: u64, white: f32, a: f32) -> ui.Color {
-    let c = TINTS[i % 8]
-    let r = whiten(white, (c >> 16u32) & 255u32)
-    let g = whiten(white, (c >> 8u32) & 255u32)
-    let b = whiten(white, c & 255u32)
-    rgb((r << 16u32) | (g << 8u32) | b, a)
-}
+priv fn look_of(s: atlas.app.State) -> atlas.look.Look { if s.light { atlas.look.light() } else { atlas.look.dark() } }
 
 priv fn type_of<M>(mut v: ui.View<M>, size: f32, face: u8, color: ui.Color) -> ui.StyleId {
     v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(color) })
@@ -32,7 +17,9 @@ pub fn draw(s: atlas.app.State, mut v: ui.View<atlas.app.Msg>) {
     let w = v.width()
     let h = v.height()
     let stories = atlas.app.flows(s)
-    let foot = if s.flow.is_some() || !stories.is_empty() { FOOT } else { 0.0 }
+    let l = look_of(s)
+    let _ = v.spring("pump", s.moves.to_f32(), PUMP)
+    let foot = FOOT * v.spring("foot", if s.flow.is_some() || !stories.is_empty() { 1.0 } else { 0.0 }, ui.motion.REFLOW)
     let stage_h = h - HEAD - foot
     let none = ui.Mods {}
     v.key(.Escape, none, .Back)
@@ -52,60 +39,56 @@ pub fn draw(s: atlas.app.State, mut v: ui.View<atlas.app.Msg>) {
         v.key(.Up, ui.Mods { shift: true }, .Pan { dx: 0.0, dy: -120.0 })
         v.key(.Down, ui.Mods { shift: true }, .Pan { dx: 0.0, dy: 120.0 })
     }
-    let back = v.style(ui.Style { bg: .Some(paper()) })
+    let back = v.style(ui.Style { bg: .Some(l.paper) })
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: back }) { mut v =>
         v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            header(mut v, s)
-            stage(mut v, s, w, stage_h)
-            if foot > 0.0 { footer(mut v, s, stories, w) }
+            header(mut v, l, s)
+            stage(mut v, l, s, w, stage_h)
+            if foot > 0.5 { footer(mut v, l, s, stories, w) }
         }
-        if s.searching { find(mut v, s, w) }
+        if s.searching { find(mut v, l, s, w) }
     }
 }
 
-priv fn header(mut v: ui.View<atlas.app.Msg>, s: atlas.app.State) {
-    let brand = type_of(mut v, 20.0, ui.FACE_BOLD, ink())
-    let sub = type_of(mut v, 14.0, ui.FACE_SEMIBOLD, soft())
-    let bar = v.style(ui.Style { bg: .Some(paper()), border: .Some(line()), border_w: 0.0 })
-    let button = v.style(ui.Style { hover_bg: .Some(rgb(0xeef3fau32, 1.0)), radius: 8.0 })
+priv fn header(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.State) {
+    let brand = type_of(mut v, 20.0, ui.FACE_BOLD, l.ink)
+    let sub = type_of(mut v, 14.0, ui.FACE_SEMIBOLD, l.soft)
+    let bar = v.style(ui.Style { bg: .Some(l.paper), border: .Some(l.line), border_w: 0.0 })
+    let button = v.style(ui.Style { hover_bg: .Some(l.hover), radius: 8.0 })
     v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: HEAD }, gap: 12.0, align: .Center, pad: ui.Insets.xy(32.0, 0.0), style: bar }) { mut v =>
-        v.icon("logo", "square.stack.3d.up.fill", ui.Size { w: 26.0, h: 26.0 }, ui.IconSpec { pt_size: 21.0, weight: 2u8, tint: .Color { color: ink() } })
+        v.icon("logo", "square.stack.3d.up.fill", ui.Size { w: 26.0, h: 26.0 }, ui.IconSpec { pt_size: 21.0, weight: 2u8, tint: .Color { color: l.ink } })
         v.text("brand", "Atlas", brand)
         v.text("where", match s.place { .World => "How everything connects", .Repo { repo } => "How $repo works", .Inside { repo, .. } => "How $repo works" }, sub)
         v.row("gap", ui.Box { w: .Fill }) { mut _v => }
-        for b in [("magnifyingglass", "Search"), ("book", "Field notes"), ("arrow.clockwise", "Read code again")] {
+        for b in [("magnifyingglass", "Search"), ("book", "Field notes"), ("arrow.clockwise", "Read code again"), (if s.light { "moon" } else { "sun.max" }, if s.light { "Dark" } else { "Light" })] {
             v.row(b.1, ui.Box { w: .Hug, h: .Hug, gap: 7.0, align: .Center, pad: ui.Insets.xy(11.0, 7.0), style: button }) { mut v =>
-                v.on_click(if b.1 == "Search" { atlas.app.Msg.Find } else if b.1 == "Field notes" { atlas.app.Msg.Notes } else { atlas.app.Msg.Rescan })
-                v.icon("i", b.0, ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { pt_size: 13.0, weight: 1u8, tint: .Color { color: ink() } })
+                v.on_click(if b.1 == "Search" { atlas.app.Msg.Find } else if b.1 == "Field notes" { atlas.app.Msg.Notes } else if b.1 == "Read code again" { atlas.app.Msg.Rescan } else { atlas.app.Msg.Theme })
+                v.icon("i", b.0, ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { pt_size: 13.0, weight: 1u8, tint: .Color { color: l.ink } })
                 v.text("t", b.1, sub)
             }
         }
     }
 }
 
-priv fn stage(mut v: ui.View<atlas.app.Msg>, s: atlas.app.State, w: f32, h: f32) {
-    let bed = v.style(ui.Style { bg: .Some(ground()), clip_children: true, border: .Some(line()), border_w: 1.0 })
+priv fn stage(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.State, w: f32, h: f32) {
+    let bed = v.style(ui.Style { bg: .Some(l.ground), clip_children: true, border: .Some(l.line), border_w: 1.0 })
     // The notes cover the right side, so the map fits in what is left.
     let full = w
-    let w = if s.notes_open { full - SIDE - 40.0 } else { full }
-    let k = atlas.app.fit(s.scene, w, h) * s.cam.z
-    let focus = s.hover
+    let open = v.spring("notes-open", if s.notes_open { 1.0 } else { 0.0 }, ui.motion.REFLOW)
+    let w = full - (SIDE + 40.0) * open
+    let (now, before) = atlas.app.sights(s, v.now_ns, w, h)
     let (from, to) = atlas.app.ends(s)
     v.stack("stage", ui.Box { w: .Fixed { pt: full }, h: .Fixed { pt: h }, style: bed }) { mut v =>
-        dots(mut v, s, full, h)
-        let fade = v.style(ui.Style { opacity: s.appear })
-        v.stack("map", ui.Box { w: .Fill, h: .Fill, style: fade }) { mut v =>
-            wires(mut v, s, w, h, k, focus, from, to)
-            for i in 0..s.scene.tiles.len() {
-                let quiet = if from.is_some() || to.is_some() { from != .Some(i) && to != .Some(i) } else if focus is .Some(f) { f != i && !joined(s, f, i) } else { false }
-                tile(mut v, s, i, w, h, k, quiet)
-            }
-            labels(mut v, s, w, h, k, focus, from, to)
+        if before is .Some(old) { dots(mut v, "dots-old", l, old, full, h, 1.0 - now.alpha) }
+        dots(mut v, "dots", l, now, full, h, if before.is_some() { now.alpha } else { 1.0 })
+        if s.trip is .Some(t) {
+            if before is .Some(old) { board(mut v, "old", l, s, t.scene, old, full, h, .None, .None, .None) }
         }
-        tabs(mut v, s, w)
-        corner(mut v, s, h)
-        if s.notes_open { notes(mut v, s, full, h) }
-        if s.scene.tiles.is_empty() { empty(mut v) }
+        board(mut v, "map", l, s, s.scene, now, full, h, s.hover, from, to)
+        tabs(mut v, l, s, w)
+        corner(mut v, l, s, h)
+        if open > 0.01 { notes(mut v, l, s, full + (SIDE + 40.0) * (1.0 - open), h) }
+        if s.repos.is_empty() { empty(mut v, l) }
     }
     v.on_input(|move ev| {
         let x = ev.x
@@ -113,7 +96,7 @@ priv fn stage(mut v: ui.View<atlas.app.Msg>, s: atlas.app.State, w: f32, h: f32)
         let zoom = ev.mods.cmd
         match ev.kind {
             .Down { button, .. } => if button == .Left { .Send(.Down { x, y }) } else { .Pass }
-            .Move => if s.down || atlas.app.tile_at(s, x, y, w, h) != s.hover { .Send(.Move { x, y, w, h }) } else { .Pass }
+            .Move => if s.down || atlas.app.tile_at(s, now, x, y) != s.hover { .Send(.Move { x, y, w, h }) } else { .Pass }
             .Up { .. } => .Send(.Up { x, y, w, h })
             .Cancel => .Send(.Leave)
             .Leave => .Send(.Leave)
@@ -123,25 +106,45 @@ priv fn stage(mut v: ui.View<atlas.app.Msg>, s: atlas.app.State, w: f32, h: f32)
     })
 }
 
-priv fn joined(s: atlas.app.State, a: u64, b: u64) -> bool {
-    for l in s.scene.wires { if (l.from == a && l.to == b) || (l.from == b && l.to == a) { return true } }
+/// One screen of the map.
+priv fn board(mut v: ui.View<atlas.app.Msg>, key: str, l: atlas.look.Look, s: atlas.app.State, sc: atlas.scene.Scene, g: atlas.motion.Sight, w: f32, h: f32, focus: Option<u64>, from: Option<u64>, to: Option<u64>) {
+    if g.alpha <= 0.0 { return }
+    let fade = v.style(ui.Style { opacity: g.alpha })
+    v.stack(key, ui.Box { w: .Fill, h: .Fill, style: fade }) { mut v =>
+        wires(mut v, l, sc, g, w, h, atlas.app.lively(s), focus, from, to)
+        for i in 0..sc.tiles.len() {
+            let quiet = if from.is_some() || to.is_some() { from != .Some(i) && to != .Some(i) } else if focus is .Some(f) { f != i && !joined(sc, f, i) } else { false }
+            tile(mut v, l, sc, g, i, w, h, quiet, focus == .Some(i) || (key == "map" && s.picked == .Some(i)))
+        }
+        labels(mut v, l, sc, g, focus, from, to)
+    }
+}
+
+priv fn joined(sc: atlas.scene.Scene, a: u64, b: u64) -> bool {
+    for e in sc.wires { if (e.from == a && e.to == b) || (e.from == b && e.to == a) { return true } }
     false
 }
 
-priv fn dots(mut v: ui.View<atlas.app.Msg>, s: atlas.app.State, w: f32, h: f32) {
-    let step: f32 = 24.0
-    let (ox, oy) = atlas.app.to_screen(s, 0.0, 0.0, w, h)
-    let x0 = ox - std.f32.floor(ox / step) * step
-    let y0 = oy - std.f32.floor(oy / step) * step
-    v.stack("dots", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        let y = y0
-        while y < h {
-            let x = x0
-            while x < w {
-                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, 1.6, 1.6), fill: rgb(0xb9c9deu32, 0.75), radius: 0.8 })
-                x += step
+/// The dotted ground. It zooms with the map, and new dots fade in between the old ones as they move apart.
+priv fn dots(mut v: ui.View<atlas.app.Msg>, key: str, l: atlas.look.Look, g: atlas.motion.Sight, w: f32, h: f32, alpha: f32) {
+    if alpha <= 0.0 { return }
+    let wide = 24.0 * g.k
+    while wide < 24.0 { wide *= 2.0 }
+    while wide >= 48.0 { wide /= 2.0 }
+    let step = wide / 2.0
+    let between = l.dot.with_alpha(l.dot.a * alpha * (wide - 24.0) / 24.0)
+    let whole = l.dot.with_alpha(l.dot.a * alpha)
+    v.stack(key, ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        let row = std.f32.floor(-g.y / step)
+        while row * step + g.y < h {
+            let col = std.f32.floor(-g.x / step)
+            let even = std.f32.floor(row / 2.0) * 2.0 == row
+            while col * step + g.x < w {
+                let fill = if even && std.f32.floor(col / 2.0) * 2.0 == col { whole } else { between }
+                if fill.a > 0.01 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(col * step + g.x, row * step + g.y, 1.6, 1.6), fill, radius: 0.8 }) }
+                col += 1.0
             }
-            y += step
+            row += 1.0
         }
     }
 }
@@ -150,73 +153,74 @@ priv fn dots(mut v: ui.View<atlas.app.Msg>, s: atlas.app.State, w: f32, h: f32) 
 @derive(Copy)
 priv struct Path { a: ui.canvas.Pt, b: ui.canvas.Pt, c: ui.canvas.Pt, d: ui.canvas.Pt, e: ui.canvas.Pt, straight: bool }
 
-priv fn path_of(s: atlas.app.State, l: atlas.scene.Wire, w: f32, h: f32, k: f32) -> Path {
-    let p = s.scene.tiles[l.from]
-    let q = s.scene.tiles[l.to]
-    let (px, py) = atlas.app.spot(p)
-    let (qx, qy) = atlas.app.spot(q)
-    let (ax, ay) = atlas.app.to_screen(s, px, py, w, h)
-    let (bx, by) = atlas.app.to_screen(s, qx, qy, w, h)
+priv fn path_of(sc: atlas.scene.Scene, e: atlas.scene.Wire, g: atlas.motion.Sight) -> Path {
+    let k = g.k
+    let p = sc.tiles[e.from]
+    let q = sc.tiles[e.to]
+    let (px, py) = atlas.motion.spot(p)
+    let (qx, qy) = atlas.motion.spot(q)
+    let (ax, ay) = g.to(px, py)
+    let (bx, by) = g.to(qx, qy)
     let side = 50.0 * k
     let right: f32 = if bx > ax { 1.0 } else { -1.0 }
     // The way back between the same two tiles runs a little lower, so both stay visible.
     let twin = false
-    for o in s.scene.wires { if o.from == l.to && o.to == l.from && o.drawn { twin = true } }
-    let shift: f32 = if twin { if l.from < l.to { -7.0 * k } else { 7.0 * k } } else { 0.0 }
+    for o in sc.wires { if o.from == e.to && o.to == e.from && o.drawn { twin = true } }
+    let shift: f32 = if twin { if e.from < e.to { -7.0 * k } else { 7.0 * k } } else { 0.0 }
     let across = if p.col > q.col { p.col - q.col } else { q.col - p.col }
     if p.row == q.row && across == 1 {
         let a = ui.canvas.Pt.new(ax + side * right, ay + shift)
-        let e = ui.canvas.Pt.new(bx - side * right, by + shift)
-        let m = ui.canvas.Pt.new((a.x + e.x) / 2.0, a.y)
-        return Path { a, b: m, c: m, d: m, e, straight: true }
+        let z = ui.canvas.Pt.new(bx - side * right, by + shift)
+        let m = ui.canvas.Pt.new((a.x + z.x) / 2.0, a.y)
+        return Path { a, b: m, c: m, d: m, e: z, straight: true }
     }
     if p.row == q.row {
         let top = ay - 78.0 * k + shift
         let a = ui.canvas.Pt.new(ax + 30.0 * k * right, ay - 14.0 * k)
-        let e = ui.canvas.Pt.new(bx - 30.0 * k * right, by - 14.0 * k)
+        let z = ui.canvas.Pt.new(bx - 30.0 * k * right, by - 14.0 * k)
         let m = ui.canvas.Pt.new((ax + bx) / 2.0, top)
-        return Path { a, b: ui.canvas.Pt.new(a.x + 40.0 * k * right, top), c: m, d: ui.canvas.Pt.new(e.x - 40.0 * k * right, top), e, straight: false }
+        return Path { a, b: ui.canvas.Pt.new(a.x + 40.0 * k * right, top), c: m, d: ui.canvas.Pt.new(z.x - 40.0 * k * right, top), e: z, straight: false }
     }
     if across == 0 {
         let out = ax + 112.0 * k + shift
         let a = ui.canvas.Pt.new(ax + side, ay)
-        let e = ui.canvas.Pt.new(bx + side, by)
-        return Path { a, b: ui.canvas.Pt.new(out, ay), c: ui.canvas.Pt.new(out, (ay + by) / 2.0), d: ui.canvas.Pt.new(out, by), e, straight: false }
+        let z = ui.canvas.Pt.new(bx + side, by)
+        return Path { a, b: ui.canvas.Pt.new(out, ay), c: ui.canvas.Pt.new(out, (ay + by) / 2.0), d: ui.canvas.Pt.new(out, by), e: z, straight: false }
     }
     let a = ui.canvas.Pt.new(ax + side * right, ay + shift)
-    let e = ui.canvas.Pt.new(bx - side * right, by + shift)
+    let z = ui.canvas.Pt.new(bx - side * right, by + shift)
     // Turns beside the first tile rather than on top of one in between.
     let x = ax + 118.0 * k * right + shift
-    Path { a, b: ui.canvas.Pt.new(x, a.y), c: ui.canvas.Pt.new(x, (a.y + e.y) / 2.0), d: ui.canvas.Pt.new(x, e.y), e, straight: false }
+    Path { a, b: ui.canvas.Pt.new(x, a.y), c: ui.canvas.Pt.new(x, (a.y + z.y) / 2.0), d: ui.canvas.Pt.new(x, z.y), e: z, straight: false }
 }
 
-priv fn lit(l: atlas.scene.Wire, focus: Option<u64>, from: Option<u64>, to: Option<u64>) -> f32 {
-    if from.is_some() || to.is_some() { return if from == .Some(l.from) && to == .Some(l.to) { 1.0 } else if l.drawn { 0.12 } else { 0.0 } }
-    if focus is .Some(f) { return if l.from == f || l.to == f { 1.0 } else if l.drawn { 0.14 } else { 0.0 } }
-    if l.drawn { 0.85 } else { 0.0 }
+priv fn lit(e: atlas.scene.Wire, focus: Option<u64>, from: Option<u64>, to: Option<u64>) -> f32 {
+    if from.is_some() || to.is_some() { return if from == .Some(e.from) && to == .Some(e.to) { 1.0 } else if e.drawn { 0.12 } else { 0.0 } }
+    if focus is .Some(f) { return if e.from == f || e.to == f { 1.0 } else if e.drawn { 0.14 } else { 0.0 } }
+    if e.drawn { 0.85 } else { 0.0 }
 }
 
-priv fn wires(mut v: ui.View<atlas.app.Msg>, s: atlas.app.State, w: f32, h: f32, k: f32, focus: Option<u64>, from: Option<u64>, to: Option<u64>) {
+priv fn wires(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, sc: atlas.scene.Scene, g: atlas.motion.Sight, w: f32, h: f32, live: bool, focus: Option<u64>, from: Option<u64>, to: Option<u64>) {
     // One canvas holds 256 strokes and a link needs at most 8.
-    let live = atlas.app.lively(s)
+    let k = g.k
     let at: u64 = 0
-    while at < s.scene.wires.len() {
-        let end = std.num.min(at + 30, s.scene.wires.len())
-        v.canvas("w$at", ui.Size { w: w + (if s.notes_open { SIDE + 40.0 } else { 0.0 }), h }, |mut c, _t| {
+    while at < sc.wires.len() {
+        let end = std.num.min(at + 30, sc.wires.len())
+        v.canvas("w$at", ui.Size { w, h }, |mut c, _t| {
             for i in at..end {
-                let l = s.scene.wires[i]
-                let a = lit(l, focus, from, to)
+                let e = sc.wires[i]
+                let a = lit(e, focus, from, to)
                 if a <= 0.0 { continue }
-                let p = path_of(s, l, w, h, k)
-                let ti = s.scene.tiles[l.from].tint
-                let tj = s.scene.tiles[l.to].tint
+                let p = path_of(sc, e, g)
+                let ti = sc.tiles[e.from].tint
+                let tj = sc.tiles[e.to].tint
                 let wide: f32 = if a >= 1.0 { 2.0 } else { 1.5 }
-                let one = ui.canvas.StrokeStyle { width: wide, ink: mixed(ti, 0.3, a), dash_period: 9.0, dash_duty: 0.72, caps: ui.CAP_DASH }
-                let two = ui.canvas.StrokeStyle { ink: mixed(tj, 0.3, a), ..one }
+                let one = ui.canvas.StrokeStyle { width: wide, ink: l.mixed(ti, 0.3, a), dash_period: 9.0, dash_duty: 0.72, caps: ui.CAP_DASH }
+                let two = ui.canvas.StrokeStyle { ink: l.mixed(tj, 0.3, a), ..one }
                 let far = ui.canvas.Pt.dist(p.a, p.c)
                 if !(far > 1.0) { continue }
                 let bead = 0.8 / far
-                let run = ui.canvas.StrokeStyle { width: 6.5, ink: tint(ti, 1.0), s0: 0.0, s1: bead, caps: ui.CAP_ROUND, drift: .Slide { period_ns: 2_600_000_000 } }
+                let run = ui.canvas.StrokeStyle { width: 6.5, ink: l.tint(ti, 1.0), s0: 0.0, s1: bead, caps: ui.CAP_ROUND, drift: .Slide { period_ns: 2_600_000_000 } }
                 if p.straight {
                     c.line(p.a, p.c, one)
                     c.line(p.c, p.e, two)
@@ -224,13 +228,13 @@ priv fn wires(mut v: ui.View<atlas.app.Msg>, s: atlas.app.State, w: f32, h: f32,
                 } else {
                     c.quad_bezier(p.a, p.b, p.c, one)
                     c.quad_bezier(p.c, p.d, p.e, two)
-                    if a > 0.5 && live { c.quad_bezier(p.a, p.b, p.c, run); c.quad_bezier(p.c, p.d, p.e, ui.canvas.StrokeStyle { ink: tint(tj, 1.0), ..run }) }
+                    if a > 0.5 && live { c.quad_bezier(p.a, p.b, p.c, run); c.quad_bezier(p.c, p.d, p.e, ui.canvas.StrokeStyle { ink: l.tint(tj, 1.0), ..run }) }
                 }
                 // The arrow sits just before the tile it points at.
                 let right: f32 = if p.d.x < p.e.x || (p.straight && p.a.x < p.e.x) { 1.0 } else { -1.0 }
                 let down: f32 = if p.d.y < p.e.y - 20.0 * k { 1.0 } else { 0.0 }
                 let z = 6.0 * (if k < 0.6 { 0.6 } else { k })
-                let head = ui.canvas.StrokeStyle { width: wide + 0.3, ink: mixed(tj, 0.1, a), caps: ui.CAP_ROUND }
+                let head = ui.canvas.StrokeStyle { width: wide + 0.3, ink: l.mixed(tj, 0.1, a), caps: ui.CAP_ROUND }
                 let tip = ui.canvas.Pt { x: p.e.x - 3.0 * right, y: p.e.y }
                 if down > 0.0 && (p.d.x - p.e.x).abs() < 60.0 * k {
                     c.line(ui.canvas.Pt { x: tip.x - z, y: tip.y - z * 1.2 }, tip, head)
@@ -245,31 +249,32 @@ priv fn wires(mut v: ui.View<atlas.app.Msg>, s: atlas.app.State, w: f32, h: f32,
     }
 }
 
-priv fn words(l: atlas.graph.Link, full: bool) -> str {
-    if !l.label.is_empty() { return l.label.clone() }
-    if l.kind == .Request { return if l.uses.len() == 1 { shorten(l.uses[0], 26) } else { "${l.uses.len()} requests" } }
-    if l.kind == .Package { return "package" }
-    if !full || l.uses.is_empty() { return "" }
-    let first = shorten(l.uses[0], 22)
-    if l.uses.len() == 1 { first } else { "$first +${l.uses.len() - 1}" }
+priv fn words(e: atlas.graph.Link, full: bool) -> str {
+    if !e.label.is_empty() { return e.label.clone() }
+    if e.kind == .Request { return if e.uses.len() == 1 { shorten(e.uses[0], 26) } else { "${e.uses.len()} requests" } }
+    if e.kind == .Package { return "package" }
+    if !full || e.uses.is_empty() { return "" }
+    let first = shorten(e.uses[0], 22)
+    if e.uses.len() == 1 { first } else { "$first +${e.uses.len() - 1}" }
 }
 
-priv fn labels(mut v: ui.View<atlas.app.Msg>, s: atlas.app.State, w: f32, h: f32, k: f32, focus: Option<u64>, from: Option<u64>, to: Option<u64>) {
-    if k < 0.45 && focus.is_none() && from.is_none() { return }
-    let size = if k * 12.0 > 13.0 { 13.0 } else if k * 12.0 < 10.0 { 10.0 } else { k * 12.0 }
+priv fn labels(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, sc: atlas.scene.Scene, g: atlas.motion.Sight, focus: Option<u64>, from: Option<u64>, to: Option<u64>) {
+    let k = g.k
+    if k / g.grow < 0.45 && focus.is_none() && from.is_none() { return }
+    let size = atlas.motion.clamp(k * 12.0, 10.0 * g.grow, 13.0 * g.grow)
     let font = ui.Font.aligned(size, ui.FACE_MONO, .Center)
     v.stack("labels", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        for l in s.scene.wires {
-            let a = lit(l, focus, from, to)
+        for e in sc.wires {
+            let a = lit(e, focus, from, to)
             if a < 0.5 { continue }
-            let text = words(s.scene.links[l.link], a >= 1.0)
+            let text = words(sc.links[e.link], a >= 1.0)
             if text.is_empty() { continue }
-            let p = path_of(s, l, w, h, k)
+            let p = path_of(sc, e, g)
             let wide = v.measure_text(text, font) + 12.0
             let y = if p.straight { p.c.y - size - 9.0 } else { p.c.y - size * 0.7 }
             let at = ui.Rect.new(p.c.x - wide / 2.0, y, wide, size * 1.45)
-            let _ = v.paint_rect(ui.PaintRect { at, fill: rgb(0xf3f7feu32, 0.94), radius: 5.0 })
-            let _ = v.paint_text(text, ui.PaintText { at, color: soft(), font })
+            let _ = v.paint_rect(ui.PaintRect { at, fill: l.ground.with_alpha(0.94), radius: 5.0 })
+            let _ = v.paint_text(text, ui.PaintText { at, color: l.soft, font })
         }
     }
 }
@@ -279,71 +284,72 @@ priv fn labels(mut v: ui.View<atlas.app.Msg>, s: atlas.app.State, w: f32, h: f32
 priv struct Spot { x: f32, y: f32, k: f32 }
 priv fn Spot.at(o: Spot, dx: f32, dy: f32) -> ui.canvas.Pt { ui.canvas.Pt { x: o.x + dx * o.k, y: o.y + dy * o.k } }
 
-priv fn tile(mut v: ui.View<atlas.app.Msg>, s: atlas.app.State, i: u64, w: f32, h: f32, k: f32, quiet: bool) {
-    let t = s.scene.tiles[i]
-    let (mx, my) = atlas.app.spot(t)
-    let (x, y) = atlas.app.to_screen(s, mx, my, w, h)
+priv fn tile(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, sc: atlas.scene.Scene, g: atlas.motion.Sight, i: u64, w: f32, h: f32, quiet: bool, raised: bool) {
+    let k = g.k
+    let t = sc.tiles[i]
+    let (mx, my) = atlas.motion.spot(t)
+    let (x, y) = g.to(mx, my)
     if x < -120.0 * k || x > w + 120.0 * k || y < -110.0 * k || y > h + 80.0 * k { return }
     let a: f32 = if quiet { 0.28 } else { 1.0 }
-    let up: f32 = if s.hover == .Some(i) || s.picked == .Some(i) { 3.0 * k } else { 0.0 }
+    let up: f32 = if raised { 3.0 * k } else { 0.0 }
     let n = t.tint
     let o = Spot { x, y, k }
-    v.canvas("t$i", ui.Size { w: w + (if s.notes_open { SIDE + 40.0 } else { 0.0 }), h }, |mut c, _t| {
-        for g in 0..12u64 {
-            let p = g.to_f32() * 0.5235988
-            let q = (g.to_f32() + 1.0) * 0.5235988
+    v.canvas("t$i", ui.Size { w, h }, |mut c, _t| {
+        for part in 0..24u64 {
+            let p = part.to_f32() * 0.2617994
+            let q = (part.to_f32() + 1.0) * 0.2617994
             let r: f32 = if up > 0.0 { 118.0 } else { 100.0 }
-            c.tri(o.at(0.0, 8.0), o.at(std.f32.cos(p) * r, 8.0 + std.f32.sin(p) * r * 0.8), o.at(std.f32.cos(q) * r, 8.0 + std.f32.sin(q) * r * 0.8), tint(n, 0.13 * a), tint(n, 0.0), tint(n, 0.0), 0u32)
+            c.tri(o.at(0.0, 8.0), o.at(std.f32.cos(p) * r, 8.0 + std.f32.sin(p) * r * 0.8), o.at(std.f32.cos(q) * r, 8.0 + std.f32.sin(q) * r * 0.8), l.tint(n, l.glow * a), l.tint(n, 0.0), l.tint(n, 0.0), 0u32)
         }
-        let edge = ui.canvas.StrokeStyle { width: if k > 1.0 { 1.3 } else { 1.0 }, ink: mixed(n, 0.25, a), caps: ui.CAP_ROUND }
+        let edge = ui.canvas.StrokeStyle { width: if k > 1.0 { 1.3 } else { 1.0 }, ink: l.mixed(n, 0.25, a), caps: ui.CAP_ROUND }
         // Neighbours and outside services are one thin slab, so what belongs here stands out.
         for step in (if t.role == .Main { 0u64 } else { 2u64 })..3u64 {
             let d = (2 - step).to_f32() * 8.0
             let lo = d + 6.0
-            let pale = mixed(n, 0.93, a)
-            let mid = mixed(n, 0.80, a)
+            let pale = l.mixed(n, 0.93, a)
+            let mid = l.mixed(n, 0.80, a)
             c.tri(o.at(-48.0, d), o.at(0.0, d + 24.0), o.at(0.0, lo + 24.0), pale, pale, mid, 0u32)
             c.tri(o.at(-48.0, d), o.at(0.0, lo + 24.0), o.at(-48.0, lo), pale, mid, pale, 0u32)
             c.tri(o.at(48.0, d), o.at(0.0, d + 24.0), o.at(0.0, lo + 24.0), mid, mid, mid, 0u32)
             c.tri(o.at(48.0, d), o.at(0.0, lo + 24.0), o.at(48.0, lo), mid, mid, mid, 0u32)
-            let top = mixed(n, if step == 2 { 0.62 } else { 0.86 }, a)
-            c.tri(o.at(-48.0, d), o.at(0.0, d - 24.0), o.at(48.0, d), mixed(n, 0.88, a), top, top, 0u32)
-            c.tri(o.at(-48.0, d), o.at(0.0, d + 24.0), o.at(48.0, d), mixed(n, 0.88, a), mixed(n, 0.9, a), top, 0u32)
+            let top = l.mixed(n, if step == 2 { 0.62 } else { 0.86 }, a)
+            c.tri(o.at(-48.0, d), o.at(0.0, d - 24.0), o.at(48.0, d), l.mixed(n, 0.88, a), top, top, 0u32)
+            c.tri(o.at(-48.0, d), o.at(0.0, d + 24.0), o.at(48.0, d), l.mixed(n, 0.88, a), l.mixed(n, 0.9, a), top, 0u32)
             c.line(o.at(-48.0, d), o.at(0.0, d + 24.0), edge)
             c.line(o.at(0.0, d + 24.0), o.at(48.0, d), edge)
             c.line(o.at(-48.0, lo), o.at(0.0, lo + 24.0), edge)
             c.line(o.at(0.0, lo + 24.0), o.at(48.0, lo), edge)
             c.line(o.at(-48.0, d), o.at(-48.0, lo), edge)
             c.line(o.at(48.0, d), o.at(48.0, lo), edge)
-            let lamp = ui.canvas.StrokeStyle { width: 1.6 * k, ink: tint(n, 0.8 * a), caps: ui.CAP_ROUND }
+            let lamp = ui.canvas.StrokeStyle { width: 1.6 * k, ink: l.tint(n, 0.8 * a), caps: ui.CAP_ROUND }
             c.line(o.at(17.0, d + 18.6), o.at(24.0, d + 15.1), lamp)
             c.line(o.at(29.0, d + 12.6), o.at(31.0, d + 11.6), lamp)
         }
         c.line(o.at(-48.0, 0.0), o.at(0.0, -24.0), edge)
         c.line(o.at(0.0, -24.0), o.at(48.0, 0.0), edge)
     })
-    let big = (if k * 18.0 < 11.0 { 11.0 } else { k * 18.0 })
-    let small = (if k * 13.5 < 9.5 { 9.5 } else { k * 13.5 })
+    let big = (if k * 18.0 < 11.0 * g.grow { 11.0 * g.grow } else { k * 18.0 })
+    let small = (if k * 13.5 < 9.5 * g.grow { 9.5 * g.grow } else { k * 13.5 })
     v.stack_at("n", i, ui.Box { w: .Fill, h: .Fill }) { mut v =>
         let q = 46.0 * k
         let top = y - 56.0 * k - up
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - q / 2.0 + 2.0 * k, top + 2.0 * k, q, q), fill: mixed(n, 0.55, a), radius: 11.0 * k })
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - q / 2.0, top, q, q), fill: if quiet { mixed(n, 0.65, 1.0) } else { tint(n, 1.0) }, radius: 11.0 * k, border_w: 1.2 * k, border_color: mixed(n, 0.35, a) })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - q / 2.0 + 2.0 * k, top + 2.0 * k, q, q), fill: l.mixed(n, 0.55, a), radius: 11.0 * k })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - q / 2.0, top, q, q), fill: if quiet { l.mixed(n, 0.65, 1.0) } else { l.tint(n, 1.0) }, radius: 11.0 * k, border_w: 1.2 * k, border_color: l.mixed(n, 0.35, a) })
         let font = ui.Font.aligned(big, ui.FACE_BOLD, .Center)
         let room = CELL * k - 6.0
         let name = fitted(mut v, t.name, font, room)
         let nw = v.measure_text(name, font) + 8.0
         let ny = y + 46.0 * k
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - nw / 2.0, ny + 2.0, nw, big * 1.2 + small * 1.2), fill: rgb(0xf3f7feu32, 0.8), radius: 6.0 })
-        let _ = v.paint_text(name, ui.PaintText { at: ui.Rect.new(x - room / 2.0, ny, room, big * 1.35), color: ink().with_alpha(a), font })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - nw / 2.0, ny + 2.0, nw, big * 1.2 + small * 1.2), fill: l.ground.with_alpha(if l.dark { 0.45 } else { 0.8 }), radius: 6.0 })
+        let _ = v.paint_text(name, ui.PaintText { at: ui.Rect.new(x - room / 2.0, ny, room, big * 1.35), color: l.ink.with_alpha(a), font })
         let under = ui.Font.aligned(small, ui.FACE_REGULAR, .Center)
         let sub = fitted(mut v, t.sub, under, room)
-        let _ = v.paint_text(sub, ui.PaintText { at: ui.Rect.new(x - room / 2.0, ny + big * 1.3, room, small * 1.4), color: soft().with_alpha(a), font: under })
+        let _ = v.paint_text(sub, ui.PaintText { at: ui.Rect.new(x - room / 2.0, ny + big * 1.3, room, small * 1.4), color: l.soft.with_alpha(a), font: under })
         // Padding places the icon and cannot be negative, so one that crosses the left or top edge is left out.
         let left = x - q / 2.0
         if left >= 0.0 && top >= 0.0 {
             v.row("at", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }) { mut v =>
-                v.icon("i", t.icon, ui.Size { w: q, h: q }, ui.IconSpec { pt_size: 22.0 * k, weight: 1u8, tint: .Color { color: paper() } })
+                v.icon("i", t.icon, ui.Size { w: q, h: q }, ui.IconSpec { pt_size: 22.0 * k, weight: 1u8, tint: .Color { color: l.on_tint } })
             }
         }
     }
@@ -371,16 +377,16 @@ priv fn fitted(mut v: ui.View<atlas.app.Msg>, text: str, font: ui.Font, room: f3
     text.clone()
 }
 
-priv fn pill<M>(mut v: ui.View<M>) -> ui.StyleId {
-    v.style(ui.Style { bg: .Some(paper()), border: .Some(line()), border_w: 1.0, radius: 11.0, shadow_blur: 10.0, shadow_dy: 3.0, shadow_alpha: 0.06 })
+priv fn pill<M>(mut v: ui.View<M>, l: atlas.look.Look) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(l.paper), border: .Some(l.line), border_w: 1.0, radius: 11.0, shadow_blur: 10.0, shadow_dy: 3.0, shadow_alpha: 0.06 * l.shade })
 }
 
-priv fn tabs(mut v: ui.View<atlas.app.Msg>, s: atlas.app.State, w: f32) {
-    let shell = pill(mut v)
-    let on_tab = v.style(ui.Style { bg: .Some(mint()), radius: 8.0 })
-    let off_tab = v.style(ui.Style { hover_bg: .Some(rgb(0xeef3fau32, 1.0)), radius: 8.0 })
-    let on_text = type_of(mut v, 13.0, ui.FACE_SEMIBOLD, deep())
-    let off_text = type_of(mut v, 13.0, ui.FACE_SEMIBOLD, soft())
+priv fn tabs(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.State, w: f32) {
+    let shell = pill(mut v, l)
+    let on_tab = v.style(ui.Style { bg: .Some(l.mint), radius: 8.0 })
+    let off_tab = v.style(ui.Style { hover_bg: .Some(l.hover), radius: 8.0 })
+    let on_text = type_of(mut v, 13.0, ui.FACE_SEMIBOLD, l.deep)
+    let off_text = type_of(mut v, 13.0, ui.FACE_SEMIBOLD, l.soft)
     let font = ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
     let here = atlas.app.repo_of(s)
     v.row("tabs-layer", ui.Box { w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets { left: 32.0, top: 12.0, right: 0.0, bottom: 0.0 } }) { mut v =>
@@ -388,7 +394,7 @@ priv fn tabs(mut v: ui.View<atlas.app.Msg>, s: atlas.app.State, w: f32) {
             let used: f32 = 150.0
             v.row("all", ui.Box { w: .Hug, h: .Hug, gap: 7.0, align: .Center, pad: ui.Insets.xy(12.0, 7.0), style: if here.is_empty() { on_tab } else { off_tab } }) { mut v =>
                 v.on_click(.World)
-                v.icon("i", "square.stack.3d.up", ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { pt_size: 13.0, weight: 1u8, tint: .Color { color: if here.is_empty() { deep() } else { soft() } } })
+                v.icon("i", "square.stack.3d.up", ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { pt_size: 13.0, weight: 1u8, tint: .Color { color: if here.is_empty() { l.deep } else { l.soft } } })
                 v.text("t", "Overview", if here.is_empty() { on_text } else { off_text })
             }
             for r in s.repos {
@@ -402,10 +408,10 @@ priv fn tabs(mut v: ui.View<atlas.app.Msg>, s: atlas.app.State, w: f32) {
             }
         }
         if s.place is .Inside { box_id, prefix, .. } {
-            let dark = type_of(mut v, 13.0, ui.FACE_SEMIBOLD, ink())
+            let dark = type_of(mut v, 13.0, ui.FACE_SEMIBOLD, l.ink)
             v.row("crumb", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets.xy(13.0, 11.0), style: shell }) { mut v =>
                 v.on_click(.Back)
-                v.icon("i", "arrow.up.left", ui.Size { w: 14.0, h: 14.0 }, ui.IconSpec { pt_size: 11.0, weight: 2u8, tint: .Color { color: deep() } })
+                v.icon("i", "arrow.up.left", ui.Size { w: 14.0, h: 14.0 }, ui.IconSpec { pt_size: 11.0, weight: 2u8, tint: .Color { color: l.deep } })
                 let name = atlas.graph.title(box_id)
                 if atlas.scene.repo_at(s.repos, here) is .Some(r) { for b in s.repos[r].boxes { if b.id == box_id { name = b.name.clone() } } }
                 v.text("t", if prefix.is_empty() { name } else { "$name / ${atlas.work.name_of(prefix)}" }, dark)
@@ -414,56 +420,56 @@ priv fn tabs(mut v: ui.View<atlas.app.Msg>, s: atlas.app.State, w: f32) {
     }
 }
 
-priv fn corner(mut v: ui.View<atlas.app.Msg>, s: atlas.app.State, h: f32) {
-    let shell = pill(mut v)
-    let hint = type_of(mut v, 12.5, ui.FACE_REGULAR, soft())
-    let mono = type_of(mut v, 11.5, ui.FACE_TABULAR_MONO, ink())
-    let key = v.style(ui.Style { hover_bg: .Some(rgb(0xeef3fau32, 1.0)), radius: 8.0 })
+priv fn corner(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.State, h: f32) {
+    let shell = pill(mut v, l)
+    let hint = type_of(mut v, 12.5, ui.FACE_REGULAR, l.soft)
+    let mono = type_of(mut v, 11.5, ui.FACE_TABULAR_MONO, l.ink)
+    let key = v.style(ui.Style { hover_bg: .Some(l.hover), radius: 8.0 })
     v.row("corner", ui.Box { w: .Fill, h: .Hug, align: .Center, pad: ui.Insets { left: 32.0, top: h - 54.0, right: 32.0, bottom: 0.0 } }) { mut v =>
         v.text("hint", if s.flow.is_some() { "Space to play or pause · ← → to step · Esc to stop" } else { "Drag to pan · Scroll into a tile or click it to zoom in · Esc to go back" }, hint)
         v.row("gap", ui.Box { w: .Fill }) { mut _v => }
         v.row("zoom", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center, pad: ui.Insets.all(4.0), style: shell }) { mut v =>
             for b in [("minus", 0.74f32), ("plus", 1.35f32), ("viewfinder", 0.0f32)] {
-                if b.0 == "plus" { v.row("pct", ui.Box { w: .Fixed { pt: 48.0 }, h: .Hug, justify: .Center }) { mut v => v.text("t", "${(s.cam.z * 100.0 + 0.5).to_u64()}%", mono) } }
+                if b.0 == "plus" { v.row("pct", ui.Box { w: .Fixed { pt: 48.0 }, h: .Hug, justify: .Center }) { mut v => v.text("t", "${(atlas.app.camera(s, v.now_ns).z * 100.0 + 0.5).to_u64()}%", mono) } }
                 v.row(b.0, ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 30.0 }, align: .Center, justify: .Center, style: key }) { mut v =>
                     v.on_click(if b.1 == 0.0 { atlas.app.Msg.Fit } else { atlas.app.Msg.Zoom { by: b.1 } })
-                    v.icon("i", b.0, ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { pt_size: 13.0, weight: 2u8, tint: .Color { color: ink() } })
+                    v.icon("i", b.0, ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { pt_size: 13.0, weight: 2u8, tint: .Color { color: l.ink } })
                 }
             }
         }
     }
 }
 
-priv fn notes(mut v: ui.View<atlas.app.Msg>, s: atlas.app.State, w: f32, h: f32) {
-    let shell = pill(mut v)
-    let title = type_of(mut v, 18.0, ui.FACE_BOLD, ink())
-    let sub = type_of(mut v, 12.5, ui.FACE_REGULAR, soft())
-    let head = type_of(mut v, 11.0, ui.FACE_BOLD, deep())
-    let row = type_of(mut v, 13.0, ui.FACE_REGULAR, ink())
-    let code = type_of(mut v, 11.5, ui.FACE_MONO, ink())
-    let side = type_of(mut v, 11.5, ui.FACE_REGULAR, soft())
+priv fn notes(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.State, w: f32, h: f32) {
+    let shell = pill(mut v, l)
+    let title = type_of(mut v, 18.0, ui.FACE_BOLD, l.ink)
+    let sub = type_of(mut v, 12.5, ui.FACE_REGULAR, l.soft)
+    let head = type_of(mut v, 11.0, ui.FACE_BOLD, l.deep)
+    let row = type_of(mut v, 13.0, ui.FACE_REGULAR, l.ink)
+    let code = type_of(mut v, 11.5, ui.FACE_MONO, l.ink)
+    let side = type_of(mut v, 11.5, ui.FACE_REGULAR, l.soft)
     let inner = SIDE - 36.0
     v.row("notes-layer", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: w - SIDE - 32.0, top: 12.0, right: 32.0, bottom: 0.0 } }) { mut v =>
         v.col("notes", ui.Box { w: .Fixed { pt: SIDE }, h: .Fixed { pt: h - 80.0 }, style: shell }) { mut v =>
             v.scroll("scroll", ui.Box { w: .Fill, h: .Fill, gap: 3.0, pad: ui.Insets.all(18.0) }) { mut v =>
                 let lines = atlas.panel.build(s)
                 for i in 0..lines.len() {
-                    let l = lines[i]
-                    let (style, font) = match l.kind {
+                    let n = lines[i]
+                    let (style, font) = match n.kind {
                         .Title => (title, ui.Font.sized(18.0, ui.FACE_BOLD)), .Sub => (sub, ui.Font.sized(12.5, ui.FACE_REGULAR)), .Note => (row, ui.Font.sized(13.0, ui.FACE_REGULAR))
                         .Head => (head, ui.Font.sized(11.0, ui.FACE_BOLD)), .Row => (row, ui.Font.sized(13.0, ui.FACE_REGULAR)), .Code => (code, ui.Font.sized(11.5, ui.FACE_MONO))
                     }
-                    if l.kind == .Note { v.text_box("note$i", l.text, .Fixed { pt: inner }, .Hug, style); continue }
-                    let above: f32 = if l.kind == .Head { 13.0 } else { 0.0 }
+                    if n.kind == .Note { v.text_box("note$i", n.text, .Fixed { pt: inner }, .Hug, style); continue }
+                    let above: f32 = if n.kind == .Head { 13.0 } else { 0.0 }
                     v.row_at("line", i, ui.Box { w: .Fixed { pt: inner }, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { left: 0.0, top: above, right: 0.0, bottom: 1.0 } }) { mut v =>
-                        let share = if l.side.is_empty() { inner } else { inner * 0.62 }
-                        let text = fitted(mut v, if l.kind == .Head { std.text.ascii_upper_str(l.text) } else { l.text.clone() }, font, share)
+                        let share = if n.side.is_empty() { inner } else { inner * 0.62 }
+                        let text = fitted(mut v, if n.kind == .Head { std.text.ascii_upper_str(n.text) } else { n.text.clone() }, font, share)
                         let taken = v.measure_text(text, font)
                         v.text("a", text, style)
-                        if !l.side.is_empty() {
+                        if !n.side.is_empty() {
                             v.row("gap", ui.Box { w: .Fill }) { mut _v => }
                             let small = ui.Font.sized(11.5, ui.FACE_REGULAR)
-                            v.text("b", fitted(mut v, l.side, small, inner - taken - 24.0), side)
+                            v.text("b", fitted(mut v, n.side, small, inner - taken - 24.0), side)
                         }
                     }
                 }
@@ -473,18 +479,18 @@ priv fn notes(mut v: ui.View<atlas.app.Msg>, s: atlas.app.State, w: f32, h: f32)
     }
 }
 
-priv fn footer(mut v: ui.View<atlas.app.Msg>, s: atlas.app.State, stories: [atlas.graph.Flow], w: f32) {
-    let small = type_of(mut v, 11.5, ui.FACE_BOLD, soft())
-    let strong = type_of(mut v, 15.0, ui.FACE_BOLD, ink())
-    let body = type_of(mut v, 14.0, ui.FACE_REGULAR, soft())
-    let card = v.style(ui.Style { bg: .Some(paper()), border: .Some(line()), hover_border: .Some(rgb(0x0b7a5cu32, 1.0)), border_w: 1.0, radius: 11.0 })
+priv fn footer(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.State, stories: [atlas.graph.Flow], w: f32) {
+    let small = type_of(mut v, 11.5, ui.FACE_BOLD, l.soft)
+    let strong = type_of(mut v, 15.0, ui.FACE_BOLD, l.ink)
+    let body = type_of(mut v, 14.0, ui.FACE_REGULAR, l.soft)
+    let card = v.style(ui.Style { bg: .Some(l.paper), border: .Some(l.line), hover_border: .Some(l.accent), border_w: 1.0, radius: 11.0 })
     v.col("foot", ui.Box { w: .Fill, h: .Fixed { pt: FOOT }, gap: 9.0, pad: ui.Insets { left: 32.0, top: 14.0, right: 32.0, bottom: 12.0 } }) { mut v =>
         if s.flow is .Some(f) {
             if f >= stories.len() { return }
             let steps = stories[f].steps
             v.row("bar", ui.Box { w: .Fill, h: .Fixed { pt: 5.0 }, gap: 7.0 }) { mut v =>
-                let done = v.style(ui.Style { bg: .Some(rgb(0x0b7a5cu32, 1.0)), radius: 2.5 })
-                let todo = v.style(ui.Style { bg: .Some(line()), radius: 2.5 })
+                let done = v.style(ui.Style { bg: .Some(l.accent), radius: 2.5 })
+                let todo = v.style(ui.Style { bg: .Some(l.line), radius: 2.5 })
                 for i in 0..steps.len() { v.row_at("p", i, ui.Box { w: .Fill, h: .Fixed { pt: 5.0 }, style: if i <= s.step { done } else { todo } }) { mut _v => } }
             }
             v.row("step", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
@@ -500,11 +506,11 @@ priv fn footer(mut v: ui.View<atlas.app.Msg>, s: atlas.app.State, stories: [atla
                 }
                 for b in [("chevron.left", 0u64), (if s.playing { "pause.fill" } else { "play.fill" }, 1u64), ("chevron.right", 2u64), ("xmark", 3u64)] {
                     let main = b.1 == 1
-                    let face = if main { v.style(ui.Style { bg: .Some(rgb(0x0b7a5cu32, 1.0)), radius: 22.0 }) } else { card }
+                    let face = if main { v.style(ui.Style { bg: .Some(l.accent), radius: 22.0 }) } else { card }
                     let size: f32 = if main { 44.0 } else { 36.0 }
                     v.row_at("b", b.1, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center, style: face }) { mut v =>
                         v.on_click(if b.1 == 0 { atlas.app.Msg.Previous } else if main { atlas.app.Msg.Play } else if b.1 == 2 { atlas.app.Msg.Next } else { atlas.app.Msg.Back })
-                        v.icon("i", b.0, ui.Size { w: 18.0, h: 18.0 }, ui.IconSpec { pt_size: 14.0, weight: 2u8, tint: .Color { color: if main { paper() } else { ink() } } })
+                        v.icon("i", b.0, ui.Size { w: 18.0, h: 18.0 }, ui.IconSpec { pt_size: 14.0, weight: 2u8, tint: .Color { color: if main { l.on_tint } else { l.ink } } })
                     }
                 }
             }
@@ -515,31 +521,31 @@ priv fn footer(mut v: ui.View<atlas.app.Msg>, s: atlas.app.State, stories: [atla
             let most = std.num.max((w / 300.0).to_u64(), 1)
             for i in 0..std.num.min(stories.len(), most) {
                 let n = atlas.scene.tint_for(stories[i].title)
-                let chip = v.style(ui.Style { bg: .Some(mixed(n, 0.86, 1.0)), radius: 9.0 })
-                let accent = type_of(mut v, 12.0, ui.FACE_SEMIBOLD, tint(n, 1.0))
+                let chip = v.style(ui.Style { bg: .Some(l.mixed(n, 0.86, 1.0)), radius: 9.0 })
+                let accent = type_of(mut v, 12.0, ui.FACE_SEMIBOLD, l.tint(n, 1.0))
                 v.row_at("card", i, ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.xy(13.0, 11.0), style: card }) { mut v =>
                     v.on_click(.Story { flow: i })
                     v.row("chip", ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center, style: chip }) { mut v =>
                         let first = if stories[i].steps.is_empty() { "" } else { stories[i].steps[0].from.clone() }
-                        v.icon("i", atlas.scene.icon_for(first), ui.Size { w: 20.0, h: 20.0 }, ui.IconSpec { pt_size: 16.0, weight: 1u8, tint: .Color { color: tint(n, 1.0) } })
+                        v.icon("i", atlas.scene.icon_for(first), ui.Size { w: 20.0, h: 20.0 }, ui.IconSpec { pt_size: 16.0, weight: 1u8, tint: .Color { color: l.tint(n, 1.0) } })
                     }
                     v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
                         v.text("n", "${stories[i].steps.len()} steps", accent)
                         v.text("t", stories[i].title, strong)
                     }
-                    v.icon("go", "play.fill", ui.Size { w: 14.0, h: 14.0 }, ui.IconSpec { pt_size: 10.0, tint: .Color { color: soft() } })
+                    v.icon("go", "play.fill", ui.Size { w: 14.0, h: 14.0 }, ui.IconSpec { pt_size: 10.0, tint: .Color { color: l.soft } })
                 }
             }
         }
     }
 }
 
-priv fn find(mut v: ui.View<atlas.app.Msg>, s: atlas.app.State, w: f32) {
-    let shell = v.style(ui.Style { bg: .Some(paper()), border: .Some(line()), border_w: 1.0, radius: 13.0, shadow_blur: 30.0, shadow_dy: 10.0, shadow_alpha: 0.18 })
-    let row = v.style(ui.Style { hover_bg: .Some(rgb(0xeef3fau32, 1.0)), radius: 8.0 })
-    let name = type_of(mut v, 14.0, ui.FACE_SEMIBOLD, ink())
-    let sub = type_of(mut v, 12.0, ui.FACE_REGULAR, soft())
-    let field = v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_REGULAR), color: .Some(ink()), bg: .Some(rgb(0xf3f7feu32, 1.0)), radius: 9.0, pad: ui.Insets.xy(12.0, 9.0) })
+priv fn find(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.State, w: f32) {
+    let shell = v.style(ui.Style { bg: .Some(l.paper), border: .Some(l.line), border_w: 1.0, radius: 13.0, shadow_blur: 30.0, shadow_dy: 10.0, shadow_alpha: 0.18 * (if l.dark { 3.0f32 } else { 1.0f32 }) })
+    let row = v.style(ui.Style { hover_bg: .Some(l.hover), radius: 8.0 })
+    let name = type_of(mut v, 14.0, ui.FACE_SEMIBOLD, l.ink)
+    let sub = type_of(mut v, 12.0, ui.FACE_REGULAR, l.soft)
+    let field = v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_REGULAR), color: .Some(l.ink), bg: .Some(l.ground), radius: 9.0, pad: ui.Insets.xy(12.0, 9.0) })
     v.row("find-layer", ui.Box { w: .Fill, h: .Hug, justify: .Center, pad: ui.Insets { left: (w - 520.0) / 2.0, top: 110.0, right: 0.0, bottom: 0.0 } }) { mut v =>
         v.col("find-box", ui.Box { w: .Fixed { pt: 520.0 }, h: .Hug, gap: 3.0, pad: ui.Insets.all(10.0), style: shell }) { mut v =>
             v.field("find", "Search boxes, files and repositories", s.query, ui.FieldSpec { h: .Fixed { pt: 40.0 }, style: field }, |move text| atlas.app.Msg.Query { text: move text })
@@ -547,7 +553,7 @@ priv fn find(mut v: ui.View<atlas.app.Msg>, s: atlas.app.State, w: f32) {
             for i in 0..hits.len() {
                 v.row_at("hit", i, ui.Box { w: .Fill, h: .Hug, gap: 9.0, align: .Center, pad: ui.Insets.xy(12.0, 8.0), style: row }) { mut v =>
                     v.on_click(.Open { repo: hits[i].repo.clone(), box_id: hits[i].box_id.clone() })
-                    v.icon("i", atlas.scene.icon_for(hits[i].name), ui.Size { w: 18.0, h: 18.0 }, ui.IconSpec { pt_size: 14.0, tint: .Color { color: tint(atlas.scene.tint_for(hits[i].box_id), 1.0) } })
+                    v.icon("i", atlas.scene.icon_for(hits[i].name), ui.Size { w: 18.0, h: 18.0 }, ui.IconSpec { pt_size: 14.0, tint: .Color { color: l.tint(atlas.scene.tint_for(hits[i].box_id), 1.0) } })
                     v.text("n", hits[i].name, name)
                     v.text("s", hits[i].sub, sub)
                 }
@@ -556,9 +562,9 @@ priv fn find(mut v: ui.View<atlas.app.Msg>, s: atlas.app.State, w: f32) {
     }
 }
 
-priv fn empty(mut v: ui.View<atlas.app.Msg>) {
-    let strong = type_of(mut v, 18.0, ui.FACE_BOLD, ink())
-    let body = type_of(mut v, 14.0, ui.FACE_REGULAR, soft())
+priv fn empty(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look) {
+    let strong = type_of(mut v, 18.0, ui.FACE_BOLD, l.ink)
+    let body = type_of(mut v, 14.0, ui.FACE_REGULAR, l.soft)
     v.col("empty", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
         v.text("a", "No repositories on the map yet", strong)
         v.text("b", "Run  atlas add ~/code/my-repo  or ask your agent to add one.", body)

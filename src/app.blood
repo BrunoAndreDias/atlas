@@ -1,19 +1,12 @@
 /// What the window shows and how it reacts: camera, zooming into tiles, stories and search.
 namespace atlas.app
 
-pub const CELL_W: f32 = 236.0
-pub const CELL_H: f32 = 178.0
-pub const TOP: f32 = 56.0
 const ENTER_AT: f32 = 2.4
 const LEAVE_AT: f32 = 0.62
 const STEP_MS: i64 = 5000
 
-/// `x`, `y` is the map point in the middle of the window. `z` is 1 when the whole map fits.
-@derive(Copy)
-pub struct Camera { x: f32 = 0.0, y: f32 = 0.0, z: f32 = 1.0 }
-
-@derive(Copy)
-pub enum Then { Rest, Enter { tile: u64 }, Leave }
+/// A wheel that keeps rolling after a change of screen does nothing until it has been still this long.
+const CALM: u64 = 150_000_000
 
 pub struct Hit { repo: str, box_id: str, name: str, sub: str }
 
@@ -24,11 +17,18 @@ pub struct State {
     stamp: str = ""
     place: atlas.scene.Place = .World
     scene: atlas.scene.Scene = atlas.scene.Scene {}
-    cam: Camera = Camera {}
-    goal: Option<Camera> = .None
-    then: Then = .Rest
-    ticking: bool = false
-    appear: f32 = 1.0
+    /// Nanoseconds, set before each message.
+    now: u64 = 0
+    /// The camera at rest. While `glide` runs, `camera` tells where it is.
+    cam: atlas.motion.Camera = atlas.motion.Camera {}
+    glide: Option<atlas.motion.Glide> = .None
+    trip: Option<atlas.motion.Trip> = .None
+    /// Counts movements, so the window knows when to start drawing every frame.
+    moves: u64 = 0
+    wheel_at: u64 = 0
+    /// The wheel already changed the screen and is still rolling.
+    spent: bool = false
+    light: bool = false
     hover: Option<u64> = .None
     picked: Option<u64> = .None
     notes_open: bool = false
@@ -62,6 +62,8 @@ pub enum Msg {
     Open { repo: str, box_id: str }
     World
     Notes
+    Theme
+    /// A movement may have ended.
     Tick
     Watch
     Rescan
@@ -79,48 +81,93 @@ pub enum Msg {
 /// Moving dots redraw the window all the time, so they rest when nobody is using it.
 pub fn lively(s: State) -> bool { s.playing || s.idle < 15 }
 
-pub fn fit(s: atlas.scene.Scene, w: f32, h: f32) -> f32 {
-    let a = (w - 24.0) / (s.cols.to_f32() * CELL_W)
-    let b = (h - TOP - 34.0) / (s.rows.to_f32() * CELL_H)
-    let k = if a < b { a } else { b }
-    if k > 1.3 { 1.3 } else if k < 0.05 { 0.05 } else { k }
+pub fn camera(s: State, now: u64) -> atlas.motion.Camera { if s.glide is .Some(g) { g.at(now) } else { s.cam } }
+
+/// Where the open screen is drawn, and the one being left when there is one.
+pub fn sights(s: State, now: u64, w: f32, h: f32) -> (atlas.motion.Sight, Option<atlas.motion.Sight>) {
+    let cam = camera(s, now)
+    if s.trip is .Some(t) {
+        let (old, new) = atlas.motion.pair(t, now, s.scene, cam, w, h)
+        return (new, .Some(old))
+    }
+    (atlas.motion.sight(s.scene, cam, w, h), .None)
 }
 
-pub fn centre(s: atlas.scene.Scene) -> (f32, f32) { (s.cols.to_f32() * CELL_W / 2.0, s.rows.to_f32() * CELL_H / 2.0) }
+pub fn moving(s: State) -> bool { s.glide.is_some() || s.trip.is_some() }
 
-/// Middle of a tile's top face on the map.
-pub fn spot(t: atlas.scene.Tile) -> (f32, f32) { ((t.col.to_f32() + 0.5) * CELL_W, (t.row.to_f32() + 0.5) * CELL_H - 14.0) }
-
-pub fn to_screen(s: State, x: f32, y: f32, w: f32, h: f32) -> (f32, f32) {
-    let k = fit(s.scene, w, h) * s.cam.z
-    ((x - s.cam.x) * k + w / 2.0, (y - s.cam.y) * k + (h + TOP - 30.0) / 2.0)
-}
-
-pub fn tile_at(s: State, x: f32, y: f32, w: f32, h: f32) -> Option<u64> {
-    let k = fit(s.scene, w, h) * s.cam.z
+pub fn tile_at(s: State, v: atlas.motion.Sight, x: f32, y: f32) -> Option<u64> {
+    if s.trip.is_some() { return .None }
+    let k = v.k
     for i in 0..s.scene.tiles.len() {
-        let (tx, ty) = spot(s.scene.tiles[i])
-        let (sx, sy) = to_screen(s, tx, ty, w, h)
+        let (tx, ty) = atlas.motion.spot(s.scene.tiles[i])
+        let (sx, sy) = v.to(tx, ty)
         if (x - sx).abs() < 66.0 * k && y > sy - 62.0 * k && y < sy + 92.0 * k { return .Some(i) }
     }
     .None
 }
 
-fn rest(s: atlas.scene.Scene) -> Camera {
-    let (x, y) = centre(s)
-    Camera { x, y, z: 1.0 }
+priv fn under(s: State, x: f32, y: f32, w: f32, h: f32) -> Option<u64> { tile_at(s, sights(s, s.now, w, h).0, x, y) }
+
+priv fn move_to(mut s: State, to: atlas.motion.Camera, ms: u64, ease: atlas.motion.Ease) {
+    s.glide = .Some(atlas.motion.Glide { from: camera(s, s.now), to, clock: atlas.motion.Clock { start: s.now, ms, ease } })
+    s.moves += 1
 }
 
-pub fn show(mut s: State, move place: atlas.scene.Place, from_z: f32) {
+/// Where the camera is heading, or where it stands.
+priv fn aim(s: State) -> atlas.motion.Camera { if s.glide is .Some(g) { g.to } else { s.cam } }
+
+/// The tile of `scene` that holds `inner`, when `scene` shows `outer`.
+priv fn holder(scene: atlas.scene.Scene, outer: atlas.scene.Place, inner: atlas.scene.Place) -> Option<u64> {
+    let id = match (outer, inner) {
+        (.World, .Repo { repo }) => repo.clone()
+        (.World, .Inside { repo, .. }) => repo.clone()
+        (.Repo { repo: a }, .Inside { repo: b, box_id, .. }) => if a == b { box_id.clone() } else { return .None }
+        (.Inside { repo: a, box_id: c, prefix: p }, .Inside { repo: b, box_id: d, prefix: q }) => if a == b && c == d && p.is_empty() && !q.is_empty() { q.clone() } else { return .None }
+        _ => return .None
+    }
+    for i in 0..scene.tiles.len() { if scene.tiles[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Opens a screen. It grows out of its tile, shrinks back into it, or fades in when neither screen holds the other.
+pub fn show(mut s: State, move place: atlas.scene.Place, via: Option<u64>, ease: atlas.motion.Ease) {
+    let next = atlas.scene.build(s.repos, s.cross, place)
+    let into = if via.is_some() { via } else { holder(s.scene, s.place, place) }
+    let out = holder(next, place, s.place)
+    let cam = camera(s, s.now)
+    let old = move s.scene
+    s.scene = move next
+    let left = move s.place
     s.place = move place
-    s.scene = atlas.scene.build(s.repos, s.cross, s.place)
-    let full = rest(s.scene)
-    s.cam = Camera { z: from_z, ..full }
-    s.goal = .Some(full)
-    s.then = .Rest
-    s.appear = 0.0
+    let ms: u64 = if into.is_some() || out.is_some() { 560 } else { 320 }
+    s.trip = .Some(atlas.motion.Trip {
+        scene: move old, place: move left, cam, tile: if into.is_some() { into } else { out }, inward: into.is_some(), clock: atlas.motion.Clock { start: s.now, ms, ease }
+    })
+    s.cam = atlas.motion.rest(s.scene)
+    s.glide = .None
+    s.moves += 1
     s.hover = .None
     s.picked = .None
+    s.notes_open = s.place is .Inside { .. }
+}
+
+/// Turns a change of screen around from where it is.
+priv fn turn_back(mut s: State) {
+    let trip = move s.trip
+    s.trip = .None
+    let .Some(t) = move trip else { return }
+    let p = t.at(s.now)
+    let cam = camera(s, s.now)
+    let scene = move s.scene
+    let place = move s.place
+    let back = t.cam
+    let tile = t.tile
+    let inward = !t.inward
+    s.scene = move t.scene
+    s.place = move t.place
+    s.trip = .Some(atlas.motion.Trip { scene: move scene, place: move place, cam, tile, inward, from: 1.0 - p, clock: atlas.motion.Clock { start: s.now, ms: 420, ease: .Quick } })
+    s.cam = back
+    move_to(mut s, atlas.motion.rest(s.scene), 420, .Quick)
     s.notes_open = s.place is .Inside { .. }
 }
 
@@ -140,34 +187,19 @@ pub fn target(s: State, i: u64) -> Option<atlas.scene.Place> {
     }
 }
 
-priv fn enter(mut s: State, i: u64) {
-    if target(s, i).is_none() { return }
-    let (x, y) = spot(s.scene.tiles[i])
-    s.goal = .Some(Camera { x, y, z: if s.cam.z > 3.0 { s.cam.z } else { 3.0 } })
-    s.then = .Enter { tile: i }
+priv fn enter(mut s: State, i: u64, ease: atlas.motion.Ease) {
+    if target(s, i) is .Some(p) { let place = p.clone(); show(mut s, move place, .Some(i), ease) }
 }
 
-priv fn up(mut s: State) {
-    if s.place is .World { s.goal = .Some(rest(s.scene)); return }
-    s.goal = .Some(Camera { z: 0.5, ..rest(s.scene) })
-    s.then = .Leave
-}
-
-/// Opens the level above and starts zoomed in on the tile the reader came from.
-priv fn leave(mut s: State) {
-    let from = ""
+priv fn up(mut s: State, ease: atlas.motion.Ease) {
     let place: atlas.scene.Place = match s.place {
-        .World => .World
-        .Repo { repo } => { from = repo.clone(); .World }
+        .World => { move_to(mut s, atlas.motion.rest(s.scene), 320, ease); return }
+        .Repo { .. } => .World
         .Inside { repo, box_id, prefix } => {
-            if prefix.is_empty() { from = box_id.clone(); .Repo { repo: repo.clone() } }
-            else { from = prefix.clone(); .Inside { repo: repo.clone(), box_id: box_id.clone(), prefix: "" } }
+            if prefix.is_empty() { .Repo { repo: repo.clone() } } else { .Inside { repo: repo.clone(), box_id: box_id.clone(), prefix: "" } }
         }
     }
-    show(mut s, move place, 1.0)
-    for t in s.scene.tiles {
-        if t.id == from { let (x, y) = spot(t); s.cam = Camera { x, y, z: 2.2 } }
-    }
+    show(mut s, move place, .None, ease)
 }
 
 pub fn repo_of(s: State) -> str {
@@ -198,16 +230,16 @@ priv fn look(mut s: State) {
     let (a, b) = ends(s)
     let .Some(from) = (if a.is_some() { a } else { b }) else { return }
     let to = b ?? from
-    let (ax, ay) = spot(s.scene.tiles[from])
-    let (bx, by) = spot(s.scene.tiles[to])
-    s.goal = .Some(Camera { x: (ax + bx) / 2.0, y: (ay + by) / 2.0, z: if s.scene.cols > 4 { 1.5 } else { 1.15 } })
+    let (ax, ay) = atlas.motion.spot(s.scene.tiles[from])
+    let (bx, by) = atlas.motion.spot(s.scene.tiles[to])
+    move_to(mut s, atlas.motion.Camera { x: (ax + bx) / 2.0, y: (ay + by) / 2.0, z: if s.scene.cols > 4 { 1.5 } else { 1.15 } }, 750, .Soft)
 }
 
 priv fn stop(mut s: State) {
     s.flow = .None
     s.playing = false
     s.turn += 1
-    s.goal = .Some(rest(s.scene))
+    move_to(mut s, atlas.motion.rest(s.scene), 450, .Soft)
 }
 
 /// Boxes and repositories whose name or id holds every word of the query.
@@ -242,46 +274,69 @@ pub fn load(mut s: State) needs { std.sys.Fs, std.tasks.Tasks } {
 priv fn refresh(mut s: State) needs { std.sys.Fs, std.tasks.Tasks } {
     load(mut s)
     let scene = atlas.scene.build(s.repos, s.cross, s.place)
-    if scene.tiles.is_empty() && !(s.place is .World) { show(mut s, .World, 0.8); return }
+    if scene.tiles.is_empty() && !(s.place is .World) { show(mut s, .World, .None, .Soft); return }
     let same = scene.tiles.len() == s.scene.tiles.len()
     s.scene = move scene
     s.hover = .None
-    if !same { s.picked = .None; s.goal = .Some(rest(s.scene)) }
+    if !same { s.picked = .None; move_to(mut s, atlas.motion.rest(s.scene), 450, .Soft) }
 }
-
-priv fn clamp(v: f32, lo: f32, hi: f32) -> f32 { if v < lo { lo } else if v > hi { hi } else { v } }
 
 /// Zooms around a point of the window. Past the limits the reader goes into a tile or up a level.
 priv fn zoom(mut s: State, by: f32, x: f32, y: f32, w: f32, h: f32) {
-    if !(s.then is .Rest) { return }
-    let k = fit(s.scene, w, h)
+    let quiet = s.now - s.wheel_at > CALM
+    s.wheel_at = s.now
+    if s.trip.is_some() { s.spent = true; return }
+    if s.spent && !quiet { return }
+    s.spent = false
+    let k = atlas.motion.fit(s.scene, w, h)
+    let from = aim(s)
     let dx = x - w / 2.0
-    let dy = y - (h + TOP - 30.0) / 2.0
-    let wx = s.cam.x + dx / (k * s.cam.z)
-    let wy = s.cam.y + dy / (k * s.cam.z)
-    let z = clamp(s.cam.z * by, 0.4, 6.0)
-    s.cam = Camera { x: wx - dx / (k * z), y: wy - dy / (k * z), z }
-    s.goal = .None
-    if by > 1.0 && z > ENTER_AT { if tile_at(s, x, y, w, h) is .Some(i) { enter(mut s, i) } }
-    if by < 1.0 && z < LEAVE_AT && !(s.place is .World) { up(mut s) }
+    let dy = y - atlas.motion.middle(h)
+    let z = atlas.motion.clamp(from.z * by, 0.4, 6.0)
+    let to = atlas.motion.Camera { x: from.x + dx / (k * from.z) - dx / (k * z), y: from.y + dy / (k * from.z) - dy / (k * z), z }
+    if by > 1.0 && z > ENTER_AT {
+        if under(s, x, y, w, h) is .Some(i) { if target(s, i).is_some() { s.spent = true; enter(mut s, i, .Quick); return } }
+    }
+    if by < 1.0 && z < LEAVE_AT && !(s.place is .World) { s.spent = true; up(mut s, .Quick); return }
+    move_to(mut s, to, 130, .Quick)
+}
+
+/// Stops the camera where it is, for a hand that takes over.
+priv fn hold(mut s: State) { s.cam = camera(s, s.now); s.glide = .None }
+
+/// Milliseconds until every movement has ended.
+priv fn left(s: State) -> i64 {
+    let end = s.now
+    if s.glide is .Some(g) { end = std.num.max(end, g.clock.end()) }
+    if s.trip is .Some(t) { end = std.num.max(end, t.clock.end()) }
+    ((end - s.now) / 1_000_000).to_i64() + 1
+}
+
+/// Ends what has arrived.
+pub fn land(mut s: State) {
+    if s.glide is .Some(g) { if g.clock.done(s.now) { s.cam = g.to; s.glide = .None } }
+    if s.trip is .Some(t) { if t.clock.done(s.now) { s.trip = .None } }
 }
 
 pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, std.tasks.Tasks } {
+    let turn = s.turn
+    let moves = s.moves
+    land(mut s)
     match move m {
-        .Tick => { s.ticking = false; advance(mut s) }
+        .Tick => { if moving(s) { c.after(std.time.millis(left(s)), .Tick) }; return }
         .Watch => {
             c.after(std.time.millis(1000), .Watch)
             s.idle += 1
             s.age += 1
             let stamp = atlas.work.stamp(s.home)
-            if stamp != s.stamp || s.age >= 30 { s.stamp = move stamp; s.age = 0; refresh(mut s) }
-            return
+            // Reading the code takes longer than a frame, so it waits for the camera.
+            if !moving(s) && (stamp != s.stamp || s.age >= 30) { s.stamp = move stamp; s.age = 0; refresh(mut s) }
         }
         .Timer { turn } => { if turn == s.turn && s.playing { next(mut s) } else { return } }
         other => { s.idle = 0; act(mut s, move other, mut c) }
     }
-    if s.playing && s.goal.is_some() && !s.ticking { c.after(std.time.millis(STEP_MS), .Timer { turn: s.turn }) }
-    if !s.ticking && (s.goal.is_some() || s.appear < 1.0) { s.ticking = true; c.after(std.time.millis(12), .Tick) }
+    if s.playing && s.turn != turn { c.after(std.time.millis(STEP_MS), .Timer { turn: s.turn }) }
+    if s.moves != moves { c.after(std.time.millis(left(s)), .Tick) }
 }
 
 priv fn act(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, std.tasks.Tasks } {
@@ -290,54 +345,55 @@ priv fn act(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, 
         .Move { x, y, w, h } => {
             if s.down {
                 if !s.dragged && (x - s.px).abs() + (y - s.py).abs() < 4.0 { return }
-                let k = fit(s.scene, w, h) * s.cam.z
+                hold(mut s)
+                let k = atlas.motion.fit(s.scene, w, h) * s.cam.z
                 s.dragged = true
                 s.cam.x -= (x - s.px) / k
                 s.cam.y -= (y - s.py) / k
                 s.px = x
                 s.py = y
-                s.goal = .None
-            } else { s.hover = tile_at(s, x, y, w, h) }
+            } else { s.hover = under(s, x, y, w, h) }
         }
         .Up { x, y, w, h } => {
             let click = s.down && !s.dragged
             s.down = false
             if !click { return }
             s.searching = false
-            let hit = tile_at(s, x, y, w, h)
+            let hit = under(s, x, y, w, h)
             if hit is .Some(i) {
-                if target(s, i).is_some() { enter(mut s, i) } else { s.picked = .Some(i); s.notes_open = true }
+                if target(s, i).is_some() { enter(mut s, i, .Soft) } else { s.picked = .Some(i); s.notes_open = true }
             } else { s.picked = .None }
         }
         .Leave => { if !s.down { s.hover = .None } }
         .Wheel { x, y, dx, dy, zoom: _, w, h } => {
-            if dy != 0.0 { zoom(mut s, clamp(1.0 - dy * 0.0045, 0.8, 1.25), x, y, w, h) } else {
-                s.cam.x += dx / (fit(s.scene, w, h) * s.cam.z)
-                s.goal = .None
+            if dy != 0.0 { zoom(mut s, atlas.motion.clamp(1.0 - dy * 0.0045, 0.8, 1.25), x, y, w, h) } else {
+                hold(mut s)
+                s.cam.x += dx / (atlas.motion.fit(s.scene, w, h) * s.cam.z)
             }
         }
         .Zoom { by } => {
-            let base = s.goal ?? s.cam
+            let base = aim(s)
             let z = base.z * by
-            if z < LEAVE_AT && !(s.place is .World) { up(mut s) } else { s.goal = .Some(Camera { z: clamp(z, 0.4, 6.0), ..base }) }
+            if z < LEAVE_AT && !(s.place is .World) { up(mut s, .Soft) } else { move_to(mut s, atlas.motion.Camera { z: atlas.motion.clamp(z, 0.4, 6.0), ..base }, 260, .Quick) }
         }
-        .Pan { dx, dy } => { let base = s.goal ?? s.cam; s.goal = .Some(Camera { x: base.x + dx, y: base.y + dy, z: base.z }) }
-        .Fit => s.goal = .Some(rest(s.scene))
+        .Pan { dx, dy } => { let base = aim(s); move_to(mut s, atlas.motion.Camera { x: base.x + dx, y: base.y + dy, z: base.z }, 260, .Quick) }
+        .Fit => move_to(mut s, atlas.motion.rest(s.scene), 380, .Soft)
         .Back => {
-            if s.searching { s.searching = false } else if s.flow.is_some() { stop(mut s) } else if s.picked.is_some() { s.picked = .None } else { up(mut s) }
+            if s.searching { s.searching = false } else if s.trip is .Some(t) && t.inward { turn_back(mut s) } else if s.flow.is_some() { stop(mut s) } else if s.picked.is_some() { s.picked = .None } else { up(mut s, .Soft) }
         }
         .Open { repo, box_id } => {
             s.searching = false
             s.query = ""
             s.flow = .None
             s.playing = false
-            if box_id.is_empty() { show(mut s, .Repo { repo: move repo }, 0.8) } else { show(mut s, .Inside { repo: move repo, box_id: move box_id, prefix: "" }, 0.8) }
+            if box_id.is_empty() { show(mut s, .Repo { repo: move repo }, .None, .Soft) } else { show(mut s, .Inside { repo: move repo, box_id: move box_id, prefix: "" }, .None, .Soft) }
         }
-        .World => { s.flow = .None; s.playing = false; show(mut s, .World, 1.25) }
+        .World => { s.flow = .None; s.playing = false; show(mut s, .World, .None, .Soft) }
         .Notes => s.notes_open = !s.notes_open
+        .Theme => { s.light = !s.light; atlas.work.keep_theme(s.home, s.light) }
         .Rescan => refresh(mut s)
         .Story { flow } => {
-            if s.place is .Inside { repo, .. } { let r = repo.clone(); show(mut s, .Repo { repo: move r }, 1.0) }
+            if s.place is .Inside { repo, .. } { let r = repo.clone(); show(mut s, .Repo { repo: move r }, .None, .Soft) }
             s.flow = .Some(flow)
             s.step = 0
             s.playing = true
@@ -376,25 +432,4 @@ priv fn next(mut s: State) {
     if f >= all.len() || s.step + 1 >= all[f].steps.len() { s.playing = false; s.turn += 1; return }
     s.step += 1
     look(mut s)
-}
-
-/// One frame of camera movement.
-priv fn advance(mut s: State) {
-    if s.appear < 1.0 { s.appear = clamp(s.appear + 0.09, 0.0, 1.0) }
-    let .Some(g) = s.goal else { return }
-    s.cam.x += (g.x - s.cam.x) * 0.2
-    s.cam.y += (g.y - s.cam.y) * 0.2
-    s.cam.z += (g.z - s.cam.z) * 0.2
-    // Moving into another level swaps early, while the camera is still fast.
-    let near = if s.then is .Rest { 0.004 } else { 0.35 }
-    if (g.z - s.cam.z).abs() / g.z < near && (g.x - s.cam.x).abs() < near * 200.0 && (g.y - s.cam.y).abs() < near * 200.0 {
-        s.goal = .None
-        let then = s.then
-        s.then = .Rest
-        match then {
-            .Rest => s.cam = g
-            .Enter { tile } => { if target(s, tile) is .Some(p) { let place = p.clone(); show(mut s, move place, 0.7) } }
-            .Leave => leave(mut s)
-        }
-    }
 }
