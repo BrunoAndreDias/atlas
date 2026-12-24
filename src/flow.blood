@@ -21,50 +21,125 @@ priv fn link_of(sc: atlas.scene.Scene, e: atlas.scene.Wire, g: atlas.motion.Sigh
     [Bow { a: pt(g, ax, ay), b: pt(g, ax + d, ay), c: pt(g, mx, my) }, Bow { a: pt(g, mx, my), b: pt(g, bx - d, by), c: pt(g, bx, by) }]
 }
 
+/// Links on one canvas of the cutaway, which holds 256 strokes and each link takes 6 at most.
+const LINKS: u64 = 40
+
+/// How far an arrow head reaches back from its end.
+priv fn head_reach(k: f32) -> f32 { 8.0 * (if k < 0.6 { 0.6 } else { k }) }
+
+/// The widest the word of link `i` may be. A service's word has the gap between the frame's ring and the arrow head,
+/// and a path the gap between two columns, less the arrow head.
+pub fn word_room(c: atlas.cut.Cut, sc: atlas.scene.Scene, g: atlas.motion.Sight, i: u64) -> f32 {
+    let b = sc.tiles[sc.wires[i].to]
+    let k = g.k
+    let room = if b.role == .Outside { (b.x - 56.0 - c.edge - 15.0) * k - head_reach(k) - 4.0 } else { (sc.step - 112.0) * k - head_reach(k) }
+    std.num.max(room, 0.0f32)
+}
+
+/// What a word must leave free: every tile with its name, every arrow head and every exit ring.
+pub fn cut_solids(c: atlas.cut.Cut, sc: atlas.scene.Scene, g: atlas.motion.Sight) -> Vec<atlas.labels.Area> {
+    let out: Vec<atlas.labels.Area> = []
+    for t in sc.tiles {
+        let k = if t.small { g.k * 0.5 } else { g.k }
+        let (x, y) = g.to(t.x, t.y)
+        out.push(atlas.labels.Area { x: x - 50.0 * k, y: y - 58.0 * k, w: 100.0 * k, h: 90.0 * k })
+        out.push(atlas.labels.Area { x: x - 50.0 * k, y: y + 46.0 * k, w: 100.0 * k, h: 34.0 * k })
+    }
+    let z = head_reach(g.k)
+    for e in sc.wires {
+        let a = sc.tiles[e.from]
+        let b = sc.tiles[e.to]
+        if a.small { continue }
+        let (x, y) = g.to(b.x - (if b.x >= a.x { 56.0 } else { -56.0 }), b.y)
+        out.push(atlas.labels.Area { x: if b.x >= a.x { x - z } else { x }, y: y - z, w: z, h: z * 2.0 })
+        if b.role == .Outside {
+            let (rx, ry) = g.to(c.edge, b.y)
+            let r = 15.0 * g.k
+            out.push(atlas.labels.Area { x: rx - r, y: ry - r, w: r * 2.0, h: r * 2.0 })
+        }
+    }
+    out
+}
+
+/// Where each word goes. `wides` holds the width of each link's word, 0 for a link with none, and `size` the letter size.
+/// A service's word sits between the ring and the arrow head. A path takes the clearest point of its line.
+pub fn cut_places(c: atlas.cut.Cut, sc: atlas.scene.Scene, g: atlas.motion.Sight, wides: [f32], size: f32) -> Vec<atlas.labels.Area> {
+    let out: Vec<atlas.labels.Area> = []
+    let runs: Vec<Vec<(f32, f32)>> = []
+    let paths: Vec<atlas.labels.Words> = []
+    let taken = cut_solids(c, sc, g)
+    let tall = size * 1.5
+    for i in 0..sc.wires.len() {
+        runs.push(points(link_of(sc, sc.wires[i], g)))
+        out.push(atlas.labels.Area { x: 0.0, y: 0.0, w: 0.0, h: tall })
+        if !(wides[i] > 0.0) { continue }
+        let b = sc.tiles[sc.wires[i].to]
+        if b.role == .Outside {
+            let (x, y) = g.to((c.edge + 15.0 + b.x - 56.0) / 2.0, b.y)
+            out[i] = atlas.labels.Area { x: x - head_reach(g.k) / 2.0 - wides[i] / 2.0, y: y - tall / 2.0, w: wides[i], h: tall }
+            taken.push(out[i])
+        } else {
+            paths.push(atlas.labels.Words { run: i, w: wides[i], h: tall, lift: size })
+        }
+    }
+    let placed = atlas.labels.place(runs, paths.clone(), taken)
+    for i in 0..paths.len() { out[paths[i].run] = placed[i] }
+    out
+}
+
 priv fn cut_wires(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, c: atlas.cut.Cut, sc: atlas.scene.Scene, g: atlas.motion.Sight, w: f32, h: f32, route: Option<u64>, live: bool) {
     let k = g.k
     let pick: u64 = if route is .Some(r) { 1u64 << (r % 64) } else { 0 }
     let runs: Vec<Vec<Bow>> = []
     for e in sc.wires { runs.push(link_of(sc, e, g)) }
-    v.canvas("cut", ui.Size { w, h }, |mut ctx, _t| {
-        for i in 0..sc.wires.len() {
-            let on = c.ways[i]
-            let tint = if on == 0 { sc.tiles[sc.wires[i].from].tint } else { sc.tiles[sc.wires[i].to].tint }
-            // A link takes the colour of the way it is on, and of the pointed one when two share it.
-            for way in 0..c.tints.len() {
-                let bit = 1u64 << (way % 64)
-                if on & bit != 0 && (pick == bit || on & pick == 0) { tint = c.tints[way]; if pick == bit { break } }
+    let at: u64 = 0
+    while at < sc.wires.len() {
+        let end = std.num.min(at + LINKS, sc.wires.len())
+        v.canvas("cut$at", ui.Size { w, h }, |mut ctx, _t| {
+            for i in at..end {
+                let on = c.ways[i]
+                let tint = if on == 0 { sc.tiles[sc.wires[i].from].tint } else { sc.tiles[sc.wires[i].to].tint }
+                // A link takes the colour of the way it is on, and of the pointed one when two share it.
+                for way in 0..c.tints.len() {
+                    let bit = 1u64 << (way % 64)
+                    if on & bit != 0 && (pick == bit || on & pick == 0) { tint = c.tints[way]; if pick == bit { break } }
+                }
+                let a: f32 = if on == 0 { 0.3 } else if pick == 0 || on & pick != 0 { 0.6 } else { 0.1 }
+                let line = ui.canvas.StrokeStyle { width: if on == 0 { 1.4 } else { 1.8 }, ink: l.tint(tint, a), caps: ui.CAP_ROUND }
+                let run = if on == 0 { ui.canvas.StrokeStyle { dash_period: 9.0, dash_duty: 0.6, caps: ui.CAP_DASH, ..line } } else { line }
+                for b in runs[i] { ctx.quad_bezier(b.a, b.b, b.c, run) }
+                head(mut ctx, runs[i][runs[i].len() - 1], false, 6.0 * (if k < 0.6 { 0.6 } else { k }), ui.canvas.StrokeStyle { ink: l.tint(tint, a + 0.3), ..line })
+                // A ring marks where a way leaves the repository.
+                if sc.tiles[sc.wires[i].to].role == .Outside && on != 0 {
+                    let out = pt(g, c.edge, sc.tiles[sc.wires[i].to].y)
+                    disc(mut ctx, out, 15.0 * k, l.tint(tint, a + 0.3))
+                    disc(mut ctx, out, 10.0 * k, l.ground)
+                }
             }
-            let a: f32 = if on == 0 { 0.3 } else if pick == 0 || on & pick != 0 { 0.6 } else { 0.1 }
-            let line = ui.canvas.StrokeStyle { width: if on == 0 { 1.4 } else { 1.8 }, ink: l.tint(tint, a), caps: ui.CAP_ROUND }
-            let run = if on == 0 { ui.canvas.StrokeStyle { dash_period: 9.0, dash_duty: 0.6, caps: ui.CAP_DASH, ..line } } else { line }
-            for b in runs[i] { ctx.quad_bezier(b.a, b.b, b.c, run) }
-            head(mut ctx, runs[i][runs[i].len() - 1], false, 6.0 * (if k < 0.6 { 0.6 } else { k }), ui.canvas.StrokeStyle { ink: l.tint(tint, a + 0.3), ..line })
-            // A ring marks where a way leaves the repository.
-            if sc.tiles[sc.wires[i].to].role == .Outside && on != 0 {
-                let out = pt(g, c.edge, sc.tiles[sc.wires[i].to].y)
-                disc(mut ctx, out, 15.0 * k, l.tint(tint, a + 0.3))
-                disc(mut ctx, out, 10.0 * k, l.ground)
-            }
-        }
-    })
+        })
+        at = end
+    }
     if live { travel(mut v, l, c, runs, w, h, pick) }
     let size = letters(atlas.motion.clamp(k * 12.0, 10.0, 13.0))
     let font = ui.Font.aligned(size, ui.FACE_MONO, .Center)
     v.stack("cut-words", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        let texts: Vec<str> = []
+        let wides: Vec<f32> = []
         for i in 0..sc.wires.len() {
-            if c.words[i].is_empty() { continue }
-            if pick != 0 && c.ways[i] & pick == 0 { continue }
-            let e = sc.wires[i]
-            // A service's word sits just past the edge of the frame, a path in the middle of its line.
-            let at = if sc.tiles[e.to].role == .Outside { pt(g, c.edge + 35.0, sc.tiles[e.to].y) } else { runs[i][0].c }
-            let text = fitted(mut v, c.words[i], font, 190.0 * k)
-            let wide = v.measure_text(text, font) + 10.0
-            // Above its line, which may be no longer than the words.
-            let lift = if sc.tiles[e.to].role == .Outside { 0.0f32 } else { size }
-            let box_of = ui.Rect.new(at.x - wide / 2.0, at.y - size * 0.75 - lift, wide, size * 1.5)
+            let shown = !c.words[i].is_empty() && (pick == 0 || c.ways[i] & pick != 0)
+            let room = word_room(c, sc, g, i)
+            let text = if shown { fitted(mut v, c.words[i], font, room - 10.0) } else { "" }
+            let wide = if text.is_empty() { 0.0f32 } else { v.measure_text(text, font) + 10.0 }
+            // Zoomed far out there is no room for a few letters, and then no word.
+            wides.push(if wide <= room { wide } else { 0.0 })
+            texts.push(move text)
+        }
+        let places = cut_places(c, sc, g, wides, size)
+        for i in 0..sc.wires.len() {
+            if !(wides[i] > 0.0) { continue }
+            let box_of = ui.Rect.new(places[i].x, places[i].y, places[i].w, places[i].h)
             let _ = v.paint_rect(ui.PaintRect { at: box_of, fill: l.ground.with_alpha(0.94), radius: 5.0 })
-            let _ = v.paint_text(text, ui.PaintText { at: box_of, color: l.soft, font })
+            let _ = v.paint_text(texts[i], ui.PaintText { at: box_of, color: l.soft, font })
         }
     }
 }

@@ -114,7 +114,16 @@ pub fn build(repos: [atlas.graph.Repo], at: u64) -> atlas.scene.Scene {
     }
     let last: u64 = 0
     for n in nodes { if n.service.is_empty() && n.rank > last { last = n.rank } }
-    cut.edge = 100.0 + last.to_f32() * STEP + 110.0
+    // Columns stand far enough apart for the longest path, and the services for the longest word of the last link.
+    let (path, verb): (u64, u64) = (0, 0)
+    for j in 0..edges.len() {
+        let n = cut.words[j].len()
+        if nodes[edges[j].1].service.is_empty() { if n > path { path = n } }
+        else if n > verb { verb = n }
+    }
+    let step = atlas.motion.clamp(140.0 + 11.0 * path.to_f32(), STEP, 340.0)
+    let gap = atlas.motion.clamp(95.0 + 11.0 * verb.to_f32(), 170.0, 340.0)
+    cut.edge = 100.0 + last.to_f32() * step + 110.0
 
     // A tile stands level with the middle of the ways it is on.
     let ys: Vec<f32> = []
@@ -140,7 +149,7 @@ pub fn build(repos: [atlas.graph.Repo], at: u64) -> atlas.scene.Scene {
         let t = if !n.service.is_empty() {
             let name = n.service[1..n.service.len()].clone()
             let t = atlas.scene.tile(n.service, name, "Outside service", "", .Outside)
-            t.x = cut.edge + 110.0
+            t.x = cut.edge + gap
             t
         } else {
             let b = r.boxes[n.box_ix]
@@ -153,7 +162,7 @@ pub fn build(repos: [atlas.graph.Repo], at: u64) -> atlas.scene.Scene {
             } else {
                 atlas.scene.tile(b.id, b.name, if b.sub.is_empty() { atlas.scene.plural(b.files.len(), "file") } else { b.sub.clone() }, b.icon, .Main)
             }
-            t.x = 100.0 + n.rank.to_f32() * STEP
+            t.x = 100.0 + n.rank.to_f32() * step
             t
         }
         t.col = n.rank
@@ -179,11 +188,11 @@ pub fn build(repos: [atlas.graph.Repo], at: u64) -> atlas.scene.Scene {
     }
 
     others(repos, at, mut s, mut cut)
-    s.w = cut.edge + 220.0
+    s.w = cut.edge + gap + 110.0
     cut.tall = std.num.max(h + 130.0, 340.0)
     // Room below the frame for the button that shows the whole map.
     s.h = cut.tall + 70.0
-    s.step = STEP
+    s.step = step
     s.cut = .Some(move cut)
     s
 }

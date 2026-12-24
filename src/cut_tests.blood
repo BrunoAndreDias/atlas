@@ -24,3 +24,31 @@ test "the cutaway keeps the boxes on a way out, opens the one that reaches the s
         assert c.runs[0].len() == 4 && c.words[c.runs[0][1]] == "/api/pay"
     }
 }
+test "the words of the cutaway fit and stay clear of tiles, rings and arrow heads at any zoom" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let repo = atlas.graph.build("shop", "/shop", atlas.scan.Tree { sources: [
+            src("src/main.ts", "export function f() { fetch('/api/feedback') }"),
+            src("server/api.ts", "import { save } from './db'\nif (path === '/api/feedback') save()"),
+            src("server/db.ts", "import 'node:sqlite'\nexport function save() {}"),
+        ] }, atlas.notes.Notes { links: [atlas.notes.Arrow { from: "server", to: "@SQLite", text: "issues" }] })
+        let s = build([move repo], 0)
+        let .Some(c) = s.cut else { assert false; return }
+        assert c.words.contains("issues") && c.words.contains("/api/feedback")
+        for k in [0.75f32, 0.9, 1.0, 1.3] {
+            let g = atlas.motion.Sight { k, x: 0.0, y: 0.0 }
+            let wides: Vec<f32> = []
+            for i in 0..s.wires.len() {
+                // A letter of the 13 point mono face is under 7.9 points wide.
+                let wide = if c.words[i].is_empty() { 0.0f32 } else { c.words[i].len().to_f32() * 7.9 + 10.0 }
+                assert wide <= atlas.view.word_room(c, s, g, i)
+                wides.push(wide)
+            }
+            let places = atlas.view.cut_places(c, s, g, wides, 13.0)
+            let solid = atlas.view.cut_solids(c, s, g)
+            for i in 0..places.len() {
+                if !(wides[i] > 0.0) { continue }
+                for o in solid { assert places[i].covered(o) == 0.0 }
+            }
+        }
+    }
+}

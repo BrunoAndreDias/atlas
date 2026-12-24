@@ -176,3 +176,32 @@ test "a link that carries more names gets more light" {
     stream(mut many, tracks, 0, 1.0, 0, 20, 0)
     assert few.len() == 1 && many.len() == 3 && many[0].width > few[0].width
 }
+
+/// A repository whose server has one chain of files to each of twelve services.
+priv fn crowded() -> atlas.graph.Repo needs { std.tasks.Tasks } {
+    let libs = ["node:sqlite", "pg", "mysql2", "mongodb", "redis", "@supabase/supabase-js", "firebase", "discord.js", "@slack/web-api", "telegraf", "stripe", "resend"]
+    let sources: Vec<atlas.scan.Source> = []
+    for i in 0..libs.len() {
+        for k in 0..9u64 {
+            let text = if k < 8 { "import { f } from './s${i}f${k + 1}'\nexport function f() {}" } else { "import '${libs[i]}'\nexport function f() {}" }
+            sources.push(atlas.scan.Source { path: "server/s${i}f$k.ts", bytes: std.bytes.of_str(text) })
+        }
+    }
+    atlas.graph.build("big", "/big", atlas.scan.Tree { sources: move sources }, atlas.notes.Notes {})
+}
+
+test "a crowded cutaway draws every link, over as many canvases as it takes" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = atlas.app.State {}
+        s.nav.load([crowded()])
+        atlas.app.show(mut s, .Out { repo: "big" }, .None)
+        s.nav.now = 3_000_000_000
+        atlas.app.land(mut s)
+        assert s.nav.scene().wires.len() == 108
+        let d = Desk { w: ui.Scene.open<atlas.app.Msg>(4096, 1440.0, 900.0), p: Post { s: move s }, shell: ui.FakeShell {} }
+        d.frame()
+        let dropped: u32 = 0
+        for c in d.w.slab.v.decl.canvases { dropped += c.dropped }
+        assert dropped == 0
+    }
+}
