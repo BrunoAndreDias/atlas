@@ -203,11 +203,11 @@ priv fn problems(files: [(str, str)]) -> Vec<str> {
             let _ = used.insert("${r.0}.${r.1}")
             if !allowed.contains(r.0) { out.push("${c.path}: ${c.folder} may not use atlas.${r.0}.${r.1}") }
         }
-        if !c.path.ends_with("_tests.blood") { for i in items(c) { all.push(i.clone()) } }
+        for i in items(c) { all.push(i.clone()) }
     }
     for i in all {
         if i.vis.is_empty() { out.push("${i.path}: ${i.name} is neither pub nor priv"); continue }
-        if i.vis != "pub" || i.folder == "main" || i.name.contains(".") || used.contains("${i.folder}.${i.name}") { continue }
+        if i.vis != "pub" || i.path.ends_with("_tests.blood") || i.folder == "main" || i.name.contains(".") || used.contains("${i.folder}.${i.name}") { continue }
         let needed = false
         if i.kind == "struct" || i.kind == "enum" {
             for o in all {
