@@ -115,8 +115,8 @@ priv fn board(mut v: ui.View<atlas.app.Msg>, key: str, l: atlas.look.Look, s: at
     let nested = open.is_some()
     let much = if g.grow > 1.0 { std.f32.ln(g.grow) } else { 0.0 }
     let show = if nested { Parts { wires: 1.0 - atlas.motion.ramp(much, 0.5, 1.4), tiles: g.alpha, fixed: 1.0 - atlas.motion.ramp(much, 0.9, 1.7) } } else { Parts { wires: g.alpha, tiles: g.alpha, fixed: g.alpha } }
-    // On the overview the repository pointed at stays lit, so the reader can move over to the notes.
-    let kept: Option<u64> = if at is .World && !s.pointed.is_empty() { atlas.scene.index_of(sc, s.pointed) } else { .None }
+    // On the overview what the notes are about stays lit, so the reader can move over to them.
+    let kept: Option<u64> = if main && at is .World { atlas.app.held_tile(s) } else { .None }
     let focus: Option<u64> = if main && !nested && !sc.traced { if s.hover.is_some() { s.hover } else { kept } } else { .None }
     let live = atlas.app.lively(s) && !sc.traced
     if show.wires > 0.0 {

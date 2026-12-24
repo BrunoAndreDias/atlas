@@ -25,7 +25,7 @@ priv fn once(mut rows: Vec<(str, str)>, mut seen: Set<str>, a: str, b: str) { if
 pub fn build(s: atlas.app.State) -> Vec<Line> {
     let out: Vec<Line> = []
     let repo = atlas.app.repo_of(s)
-    if s.chosen is .Some(c) && atlas.app.chose(s) {
+    if s.chosen is .Some(c) && atlas.app.chose(s) && !(s.nav.place() is .Out { .. }) {
         if atlas.scene.repo_at(s.nav.repos, c.repo) is .Some(at) {
             put(mut out, .Title, atlas.reach.short(c.path), "")
             put(mut out, .Sub, c.path, "")
@@ -40,13 +40,13 @@ pub fn build(s: atlas.app.State) -> Vec<Line> {
     }
     if atlas.scene.repo_at(s.nav.repos, repo) is .Some(at) {
         let r = s.nav.repos[at]
-        if s.nav.place() is .Out { .. } { ways(mut out, r); return out }
         if s.picked is .Some(i) {
             if i < s.nav.scene().tiles.len() {
                 service(mut out, s, i)
                 return out
             }
         }
+        if s.nav.place() is .Out { .. } { ways(mut out, r); return out }
         let place = s.nav.place().clone()
         match place {
             .Inside { box_id, prefix, .. } => {

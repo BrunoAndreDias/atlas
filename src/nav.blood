@@ -53,7 +53,7 @@ pub struct Light { repo: str, reach: atlas.reach.Reach }
 
 /// A screen as it was when something happened to it: its repository (none on the overview), whether it shows the files of a box, and the file each tile stands for.
 /// `routed` when the screen has ways out to show beside the map.
-pub struct Screen { repo: str, inside: bool, routed: bool, files: Vec<Option<u64>> }
+pub struct Screen { repo: str, inside: bool, cut: bool, routed: bool, files: Vec<Option<u64>> }
 
 /// What a reader's own marks on a screen have to follow.
 pub enum Change {
@@ -302,10 +302,10 @@ priv fn Nav.repo(n: Nav) -> str {
     match n.place { .World => "", .Out { repo } => repo.clone(), .Repo { repo } => repo.clone(), .Inside { repo, .. } => repo.clone() }
 }
 
-priv fn Nav.screen(n: Nav) -> Screen {
+pub fn Nav.screen(n: Nav) -> Screen {
     let files: Vec<Option<u64>> = []
     for t in n.scene.tiles { files.push(if t.file is .Some(f) { .Some(f) } else { .None }) }
-    Screen { repo: n.repo(), inside: n.place is .Inside { .. }, routed: n.place is .Out { .. } || (n.place is .World && atlas.scene.any_way_out(n.repos)), files: move files }
+    Screen { repo: n.repo(), inside: n.place is .Inside { .. }, cut: n.place is .Out { .. }, routed: n.place is .Out { .. } || (n.place is .World && atlas.scene.any_way_out(n.repos)), files: move files }
 }
 
 /// Lights the open screen, when it belongs to the repository of the light.
