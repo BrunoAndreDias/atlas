@@ -59,7 +59,7 @@ priv fn runs_to(edges: [(u64, u64)], from: u64, to: u64) -> bool {
     false
 }
 
-pub fn lay_out_cut(repos: [atlas.code.Repo], at: u64) -> Scene {
+priv fn lay_out_cut(repos: [atlas.code.Repo], at: u64) -> Scene {
     let s = Scene {}
     let r = repos[at]
     let cut = Cut { boxes: r.shown() }

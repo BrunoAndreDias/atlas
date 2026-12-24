@@ -36,7 +36,7 @@ test "an agent says what a file does, and it shows on the ways out" {
         assert ways_text(r).contains("src/db/db.ts:2 \"opens the database\" [door]")
         assert repo_text(r).contains("file PATH | what it does)\nsrc/db/db.ts \"opens the database\"\n")
         assert detail_text(r, "db").contains("\"opens the database\"")
-        let cut = atlas.map.lay_out_cut([move r], 0)
+        let cut = atlas.map.build([move r], [], .Out { repo: "shop" })
         assert cut.tiles[0].sub == "opens the database"
     }
 }
