@@ -116,6 +116,35 @@ priv fn closers(d: [u8], t: [atlas.lex.Token]) -> Vec<u64> {
     out
 }
 
+/// True when token `i` starts a statement on a new line without a semicolon before it.
+priv fn starts_line(d: [u8], t: [atlas.lex.Token], i: u64) -> bool {
+    i > 0 && t[i].line != t[i - 1].line && t[i].kind != .Punct && (t[i - 1].kind != .Punct || one_of(word(d, t, i - 1), [")", "]", "}"]))
+        && !one_of(word(d, t, i - 1), ["await", "new", "typeof", "in", "of", "instanceof"]) && !one_of(word(d, t, i), ["in", "of", "instanceof", "as"])
+}
+
+/// True when token `i` is between the `?` and the `:` of a choice, or in a `case`.
+priv fn is_choice(d: [u8], t: [atlas.lex.Token], i: u64) -> bool {
+    let depth: u64 = 0
+    let colons: u64 = 0
+    let k = i
+    while k > 0 && i - k < 60 {
+        k -= 1
+        let w = word(d, t, k)
+        if one_of(w, [")", "]", "}"]) { depth += 1; continue }
+        if one_of(w, ["(", "[", "{"]) { if depth == 0 { return false }; depth -= 1; continue }
+        if depth > 0 { continue }
+        if w == b";" { return false }
+        if w == b"case" { return colons == 0 }
+        if w == b":" && !(k > 0 && word(d, t, k - 1) == b"?") { colons += 1 }
+        // Not the one in `a?.b`, `a ?? b` or `a?: string`.
+        if w == b"?" && !one_of(word(d, t, k + 1), [".", "?", ":"]) && !(k > 0 && word(d, t, k - 1) == b"?") {
+            if colons == 0 { return true }
+            colons -= 1
+        }
+    }
+    false
+}
+
 /// The last token of the body of an arrow function that starts at token `k`.
 priv fn arrow_end(d: [u8], t: [atlas.lex.Token], ends: [u64], k: u64) -> u64 {
     if word(d, t, k) == b"{" { return ends[k] }
@@ -123,7 +152,7 @@ priv fn arrow_end(d: [u8], t: [atlas.lex.Token], ends: [u64], k: u64) -> u64 {
     while j < t.len() {
         let w = word(d, t, j)
         if one_of(w, ["(", "[", "{"]) { j = ends[j] } else if one_of(w, [";", ",", ")", "]", "}"]) { return j }
-        else if j > k && (declares(w) || one_of(w, ["function", "export", "class", "return"])) { return j - 1 }
+        else if j > k && (declares(w) || one_of(w, ["function", "export", "class", "return"]) || starts_line(d, t, j)) { return j - 1 }
         j += 1
     }
     t.len()
@@ -135,19 +164,20 @@ priv fn function_end(d: [u8], t: [atlas.lex.Token], ends: [u64], open: u64) -> O
     if p >= t.len() || (open > 0 && one_of(word(d, t, open - 1), ["if", "for", "while", "switch", "catch", "with"])) { return .None }
     // `): Promise<{ ok: boolean }> {` has its type in between.
     let typed = word(d, t, p) == b":"
-    let far = p + 30
+    if typed && is_choice(d, t, open) { return .None }
+    let far = p + 60
     let deep: u64 = 0
     while p < t.len() && p < far {
         let w = word(d, t, p)
-        if w == b"=" && word(d, t, p + 1) == b">" { return .Some(arrow_end(d, t, ends, p + 2)) }
+        if deep == 0 && w == b"=" && word(d, t, p + 1) == b">" { return .Some(arrow_end(d, t, ends, p + 2)) }
         if w == b"{" && deep == 0 {
             let q = ends[p] + 1
             if !typed || !(word(d, t, q) == b"{" || word(d, t, q) == b"=") { return .Some(ends[p]) }
             p = q
             continue
         }
-        if !typed || one_of(w, [";", ",", ")", "}", "="]) || declares(w) || w == b"return" { return .None }
-        if w == b"<" { deep += 1 } else if w == b">" && deep > 0 { deep -= 1 }
+        if !typed || (deep == 0 && (one_of(w, [";", ",", ")", "}", "="]) || declares(w) || w == b"return")) { return .None }
+        if w == b"<" { deep += 1 } else if w == b">" && deep > 0 && word(d, t, p - 1) != b"=" { deep -= 1 }
         p = if one_of(w, ["(", "[", "{"]) { ends[p] + 1 } else { p + 1 }
     }
     .None
@@ -173,16 +203,33 @@ priv fn block_end(d: [u8], t: [atlas.lex.Token], ends: [u64], i: u64) -> u64 {
     t.len()
 }
 
-/// True when the bracket at token `open` holds the body of a class.
-priv fn is_class(d: [u8], t: [atlas.lex.Token], open: u64) -> bool {
-    let k = open
-    while k > 0 && open - k < 16 {
-        k -= 1
+/// The bracket that opens the body of the class named after token `i`, past what it extends.
+priv fn class_body(d: [u8], t: [atlas.lex.Token], ends: [u64], i: u64) -> Option<u64> {
+    let k = i + 1
+    let deep: u64 = 0
+    while k < t.len() && k < i + 200 {
         let w = word(d, t, k)
-        if w == b"class" { return true }
-        if one_of(w, [";", "{", "}", "(", ")"]) { return false }
+        if deep == 0 && w == b"{" { return .Some(k) }
+        if deep == 0 && one_of(w, [";", "=", ")", "}"]) { return .None }
+        if w == b"<" { deep += 1 } else if w == b">" && deep > 0 && word(d, t, k - 1) != b"=" { deep -= 1 }
+        k = if one_of(w, ["(", "[", "{"]) { ends[k] + 1 } else { k + 1 }
     }
-    false
+    .None
+}
+
+/// True when Python gives the name at token `i` a value with others, as in `url, x = pair` or `for i, url in pairs`.
+priv fn unpacks(d: [u8], t: [atlas.lex.Token], i: u64) -> bool {
+    let j = i + 1
+    while j < t.len() && t[j].line == t[i].line && word(d, t, j) != b"in" && (t[j].kind == .Ident || one_of(word(d, t, j), [",", "*"])) { j += 1 }
+    let looped = word(d, t, j) == b"in"
+    if !looped && !(word(d, t, j) == b"=" && word(d, t, j + 1) != b"=" && word(d, t, i + 1) == b",") { return false }
+    let k = i
+    while k > 0 && t[k - 1].line == t[i].line {
+        k -= 1
+        if word(d, t, k) == b"for" { return looped }
+        if t[k].kind != .Ident && !one_of(word(d, t, k), [",", "*"]) { return false }
+    }
+    !looped
 }
 
 /// The outside address in string `i`. A template that starts with a held name continues that address.
@@ -265,7 +312,12 @@ priv fn Names.keep(mut n: Names, d: [u8], t: [atlas.lex.Token], k: u64, to: Endp
         return
     }
     let home = n.home(i)
-    if home.space == .Class { n.put("this.$name", .Some(to.clone()), i, home.end); return }
+    if home.space == .Class {
+        n.put("this.$name", .Some(to.clone()), i, home.end)
+        // The body of a Python class uses its names bare.
+        if python { n.put(name, .Some(to.clone()), i, home.end) }
+        return
+    }
     // A name that is set in a block may be declared outside it.
     let unpacked = false
     for s in n.scopes { if s.end >= i { unpacked = s.space == .Pattern } }
@@ -275,8 +327,15 @@ priv fn Names.keep(mut n: Names, d: [u8], t: [atlas.lex.Token], k: u64, to: Endp
 
 /// Opens a function whose parameters are between tokens `open` and `close`. They hide the same names outside it.
 priv fn Names.enter(mut n: Names, d: [u8], t: [atlas.lex.Token], open: u64, close: u64, end: u64) {
+    let home = n.home(open)
     n.scopes.retain() { s => s.end >= open }
     n.scopes.push(Scope { space: .Function, close, end })
+    // A method does not see the bare names of its class.
+    if home.space == .Class {
+        let bare: Vec<str> = []
+        for h in n.held { if h.end == home.end && !h.name.starts_with("this.") { bare.push(h.name.clone()) } }
+        for name in bare { n.hide(name, open, end) }
+    }
     let k = open + 1
     while k < close && k < t.len() {
         if t[k].kind == .Ident && one_of(word(d, t, k - 1), ["(", ",", "{", ".", "*"]) && one_of(word(d, t, k + 1), [",", ")", ":", "=", "}", "?"]) {
@@ -289,6 +348,7 @@ priv fn Names.enter(mut n: Names, d: [u8], t: [atlas.lex.Token], open: u64, clos
 priv fn follow(d: [u8], t: [atlas.lex.Token], python: bool, mut f: Facts) {
     let ends = closers(d, t)
     let n = Names { last: t.len() }
+    let classes: Vec<u64> = []
     for i in 0..t.len() {
         let tok = t[i]
         let w = word(d, t, i)
@@ -296,9 +356,9 @@ priv fn follow(d: [u8], t: [atlas.lex.Token], python: bool, mut f: Facts) {
             if python { continue }
             if w == b"(" {
                 if function_end(d, t, ends, i) is .Some(end) { n.enter(d, t, i, ends[i], end) }
-            } else if w == b"{" {
+            } else if w == b"{" || (w == b"[" && i > 0 && declares(word(d, t, i - 1))) {
                 n.scopes.retain() { s => s.end >= i }
-                let space: Space = if i > 0 && declares(word(d, t, i - 1)) { .Pattern } else if is_class(d, t, i) { .Class } else { .Block }
+                let space: Space = if i > 0 && declares(word(d, t, i - 1)) { .Pattern } else if classes.contains(i) { .Class } else { .Block }
                 n.scopes.push(Scope { space, close: 0, end: ends[i] })
             }
             continue
@@ -318,6 +378,10 @@ priv fn follow(d: [u8], t: [atlas.lex.Token], python: bool, mut f: Facts) {
             n.enter(d, t, i + 2, ends[i + 2], block_end(d, t, ends, i))
             continue
         }
+        if w == b"class" && !(i > 0 && word(d, t, i - 1) == b".") {
+            if class_body(d, t, ends, i) is .Some(k) { classes.push(k) }
+            continue
+        }
         let next = word(d, t, i + 1)
         if !python && next == b"=" && word(d, t, i + 2) == b">" {
             // `url => fetch(url)`
@@ -330,16 +394,26 @@ priv fn follow(d: [u8], t: [atlas.lex.Token], python: bool, mut f: Facts) {
         let mine = is_mine(d, t, i)
         if !mine && i > 0 && word(d, t, i - 1) == b"." { continue }
         let name = if mine { "this.${own(w)}" } else { own(w) }
-        let declared = !python && i > 0 && declares(word(d, t, i - 1))
-        let set = next == b"=" && word(d, t, i + 2) != b"=" && !(python && call_around(d, t, i).is_some())
+        let unpacked = false
+        let given = false
+        for s in n.scopes {
+            if s.end >= i { unpacked = s.space == .Pattern }
+            if s.space == .Function && s.close > i { given = true }
+        }
+        unpacked = if python { !mine && unpacks(d, t, i) } else { unpacked && one_of(word(d, t, i - 1), ["{", "[", ",", ":", "."]) && one_of(next, [",", "}", "]", "="]) }
+        let declared = unpacked || (!python && i > 0 && declares(word(d, t, i - 1)))
+        // `url=` in a Python call names an argument.
+        let set = next == b"=" && word(d, t, i + 2) != b"=" && !(python && !given && call_around(d, t, i).is_some())
         if declared || set {
             // `this.base = base` hands the address on. One in a string is found when that comes.
-            let copied: Option<Endpoint> = if set && is_kind(t, i + 2, .Ident) && (i + 3 >= t.len() || t[i + 3].line != t[i + 2].line || one_of(word(d, t, i + 3), [";", ",", "}"])) { held_as(n.held, own(word(d, t, i + 2)), i) } else { .None }
+            let copied: Option<Endpoint> = if set && is_kind(t, i + 2, .Ident) && (i + 3 >= t.len() || t[i + 3].line != t[i + 2].line || one_of(word(d, t, i + 3), [";", ",", ")", "}"])) { held_as(n.held, own(word(d, t, i + 2)), i) } else { .None }
             if copied is .Some(to) { n.keep(d, t, i, to, i, python); continue }
             let end = i
             for h in n.held { if h.end >= i && h.name == name { end = h.end } }
-            if declared || (python && !mine) { end = n.home(i).end }
+            let home = n.home(i)
+            if declared || (python && !mine) { end = home.end }
             n.hide(name, i, end)
+            if home.space == .Class && !mine { n.hide("this.$name", i, home.end) }
             continue
         }
         if !(next == b"," || next == b")" || next == b"+") { continue }

@@ -170,3 +170,29 @@ test "python addresses in a class, around an inner function and by keyword are a
     assert asked(py("url = 'https://api.x.com/v1'\nrequests.get(url=url)")) == "api.x.com/v1:2"
     assert asked(py("requests.get(params=p, url='https://api.x.com/v1')")) == "api.x.com/v1:1"
 }
+test "an arrow, a choice and a long class header do not lose a request" {
+    assert asked(ts("const url = 'https://api.x.com/v1'\nconst clean = url => url.trim()\nfetch(url)")) == "api.x.com/v1:3"
+    assert asked(ts("const API = 'https://api.x.com/v1'\nasync function load(demo) { const r = !demo ? await fetch(API) : { ok: false }; return r }")) == "api.x.com/v1:2"
+    assert asked(ts("const API = 'https://api.x.com/v1'\nswitch (a) { case b(API): { fetch(API) } }")) == "api.x.com/v1:2"
+    for head in ["class Api extends Client<{ id: string }>", "class Api extends Mixin(Base)", "class Api<T extends Record<string, () => void>> extends Base<T> implements A, B, C, D, E, F, G, H"] {
+        assert asked(ts("$head {\n base = 'https://api.x.com'\n get() { return fetch(`$${this.base}/a`) }\n}")) == "api.x.com/a:3"
+    }
+    assert asked(ts("const API = 'https://api.x.com'\nfunction get(base = API) { return fetch(`$${base}/users`) }")) == "api.x.com/users:2"
+}
+test "a name that is taken out of something else hides the address further out" {
+    let kept = "(github.com/me:1)"
+    let url = "const url = 'https://github.com/me'\n"
+    assert asked(ts("${url}function load(url: string): Promise<Record<string, unknown>> { return fetch(url) }")) == kept
+    assert asked(ts("${url}const b = a ? 1 : 2\nfunction load(url: string): Promise<void> { return fetch(url) }")) == kept
+    assert asked(ts("${url}function load(opts) { const { url } = opts; return fetch(url) }")) == kept
+    assert asked(ts("${url}function load(opts) { const [url] = opts; return fetch(url) }")) == kept
+    assert asked(ts("${url}function load(opts) { const { a: url = next() } = opts; return fetch(url) }")) == kept
+    assert asked(py("url = 'https://github.com/me'\ndef load(p):\n    url, x = p\n    requests.get(url)")) == kept
+    assert asked(py("url = 'https://github.com/me'\ndef load(p):\n    for i, url in p:\n        requests.get(url, timeout=3)")) == kept
+    assert asked(py("url = 'https://github.com/me'\nrequests.get(url, timeout=3)")) == "github.com/me:2"
+}
+test "the body of a python class uses its own names, and its methods do not" {
+    assert asked(py("class A:\n    BASE = 'https://api.x.com'\n    USERS = f'{BASE}/users'\n    def get(self): return requests.get(self.USERS)")) == "api.x.com/users:4"
+    assert asked(py("class A:\n    BASE = 'https://github.com/me'\n    def get(self): return requests.get(BASE)")) == "(github.com/me:2)"
+    assert asked(py("API = 'https://api.x.com/v1'\ndef get(base=API):\n    requests.get(base)")) == "api.x.com/v1:3"
+}
