@@ -539,11 +539,15 @@ priv fn wires(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, sc: atlas.scene
 
 priv fn say(e: atlas.graph.Link, full: bool) -> str {
     if !e.label.is_empty() { return e.label.clone() }
-    // A lone `/` says nothing on a line.
-    if e.kind == .Request { return if e.uses.len() != 1 { "${e.uses.len()} requests" } else if e.uses[0] == "/" { "" } else { shorten(e.uses[0], 26) } }
+    if e.kind == .Request && e.uses.len() != 1 { return "${e.uses.len()} requests" }
     if e.kind == .Package { return "package" }
-    if !full || e.uses.is_empty() { return "" }
-    let first = shorten(e.uses[0], 22)
+    // A lone `/` says nothing on a line, so the first use that says something stands for them.
+    let real: Option<u64> = .None
+    for i in 0..e.uses.len() { if real.is_none() && e.uses[i] != "/" { real = .Some(i) } }
+    let .Some(i) = real else { return "" }
+    if e.kind == .Request { return shorten(e.uses[i], 26) }
+    if !full { return "" }
+    let first = shorten(e.uses[i], 22)
     if e.uses.len() == 1 { first } else { "$first +${e.uses.len() - 1}" }
 }
 

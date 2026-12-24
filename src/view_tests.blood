@@ -259,6 +259,10 @@ test "a lone slash prints no label on a line" {
     assert say(l, false) == ""
     let two = atlas.graph.Link { from: "a", to: "b", kind: .Request, label: "", uses: ["/", "/api/x"], count: 2 }
     assert say(two, false) == "2 requests"
+    let service = atlas.graph.Link { from: "a", to: "b", kind: .Service, label: "", uses: ["/"], count: 1 }
+    assert say(service, true) == ""
+    let more = atlas.graph.Link { from: "a", to: "b", kind: .Service, label: "", uses: ["/", "/api/x"], count: 2 }
+    assert say(more, true) == "/api/x +1"
 }
 
 test "two lines that leave one tile start apart, the one that goes further on top" {
