@@ -241,3 +241,13 @@ priv fn answer(files: [atlas.graph.File], call: str, hidden: bool) -> Option<u64
     }
     best
 }
+
+/// The line where a file reaches the outside service `id`: its import of the library, or else its first call there.
+pub fn line_of(from: str, facts: atlas.facts.Facts, id: str) -> u64 {
+    for m in facts.imports { if library(from, m.spec) is .Some(s) { if "@$s" == id { return m.line } } }
+    for c in facts.calls {
+        let host = bare_host(c.host)
+        if !is_private(host) && "@${host_name(host)}" == id { return c.line }
+    }
+    0
+}

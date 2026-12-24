@@ -22,7 +22,7 @@ pub fn main() -> u8 {
                 for p in atlas.work.places(home) {
                     if p.name == args[1] {
                         let r = atlas.work.load(home, p)
-                        std.sys.Stdio.write_out(if args.len() > 2 { atlas.report.detail(r, args[2]) } else { atlas.report.repo(r) })?
+                        std.sys.Stdio.write_out(if args.len() > 2 && args[2] == "ways" { atlas.report.ways(r) } else if args.len() > 2 { atlas.report.detail(r, args[2]) } else { atlas.report.repo(r) })?
                         return 0
                     }
                 }

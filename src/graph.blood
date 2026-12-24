@@ -47,6 +47,8 @@ pub struct Repo {
     /// Every outside service the code uses, hidden or not, so an agent can still name a hidden one.
     services: Vec<str> = []
     packages: Vec<str> = []
+    /// How the code reaches each outside service, worked out once when it is read.
+    ways: Vec<atlas.route.Way> = []
     tests: u64 = 0
     lines: u64 = 0
 }
@@ -126,6 +128,7 @@ pub fn build(name: str, root: str, move tree: atlas.scan.Tree, over: atlas.notes
     serve_compared(mut repo, layout)
     link(mut repo, layout)
     dress(mut repo, over)
+    repo.ways = atlas.route.ways(repo)
     repo
 }
 
