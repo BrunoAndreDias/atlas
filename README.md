@@ -6,7 +6,7 @@ A Mac app that draws how your repositories work and how they call each other. It
 
 ## Build
 
-Blood 0.0.20 is a pre-alpha release, so a newer version may not compile this code.
+Blood 0.0.22 is a pre-alpha release, so a newer version may not compile this code.
 
 ```sh
 git clone https://github.com/BrunoAndreDias/atlas.git
