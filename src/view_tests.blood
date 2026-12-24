@@ -417,3 +417,11 @@ test "names stop growing before the window has to keep each letter apart" {
         assert big * 2.0 < 124.0 && small <= big
     }
 }
+test "letters never shrink while the map grows" {
+    let last: f32 = 0.0
+    for i in 0..400 {
+        let now = letters(8.0 + i.to_f32() * 0.1)
+        assert now >= last
+        last = now
+    }
+}

@@ -172,7 +172,7 @@ priv fn listing(r: atlas.graph.Repo, files: [u64], base: str, most: u64) -> str 
 pub fn detail(r: atlas.graph.Repo, id: str) -> str {
     for b in r.boxes {
         if b.id != id { continue }
-        if b.hidden { return hidden_box(r, id) }
+        if b.files.is_empty() || b.hidden { return hidden_box(r, b) }
         let big = b.files.len() > BIG
         let out = "${b.id} ${b.name} ${b.path}\n"
         if !b.note.is_empty() { out.push("${b.note}\n") }
@@ -191,11 +191,14 @@ pub fn detail(r: atlas.graph.Repo, id: str) -> str {
 
 /// Why box `id` has no page. `.None` when it has one.
 pub fn no_page(r: atlas.graph.Repo, id: str) -> Option<str> {
-    for b in r.boxes { if b.id == id { return if b.hidden { .Some(hidden_box(r, id)) } else { .None } } }
+    for b in r.boxes { if b.id == id { return if b.files.is_empty() || b.hidden { .Some(hidden_box(r, b)) } else { .None } } }
     .Some("No box $id in ${r.name}.\n")
 }
 
-priv fn hidden_box(r: atlas.graph.Repo, id: str) -> str { "Box $id is hidden in ${r.name}. The line `box $id` shows it again.\n" }
+priv fn hidden_box(r: atlas.graph.Repo, b: atlas.graph.Component) -> str {
+    if b.files.is_empty() { return "Box ${b.id} owns no files in ${r.name}.\n" }
+    "Box ${b.id} is hidden in ${r.name}. The line `box ${b.id}` shows it again.\n"
+}
 
 /// What depends on one file: the direct ones by path, the rest as a count for each box.
 priv fn changes(r: atlas.graph.Repo, f: u64) -> str {

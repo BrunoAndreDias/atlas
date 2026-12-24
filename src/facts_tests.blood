@@ -140,9 +140,33 @@ test "an address is followed through its names to the request" {
 test "an address that is a link or a redirect is not asked" {
     assert asked(ts("const web = options.web ?? 'https://github.com'\nconst page = `$${web}/$${name}`")) == ""
     assert asked(ts("res.writeHead(302, { Location: `https://i.ytimg.com/vi/$${id}.jpg` })\nres.writeHead(302, { 'Location': 'https://i.ytimg.com/vi/x' })")) == ""
+    assert asked(ts("NextResponse.redirect(new URL('https://i.ytimg.com/vi/x'))\nconst u = 'https://i.ytimg.com'\nResponse.redirect(new URL(u))")) == ""
     assert asked(ts("const x = { url: 'https://github.com/me' }")) == "(github.com/me:1)"
     // The same name in two functions is two addresses.
     assert asked(ts("function a() { const url = 'https://github.com/me' }\nfunction b(url) { fetch(url) }")) == "(github.com/me:1)"
     assert asked(py("def a():\n    url = 'https://github.com/me'\ndef b(url):\n    requests.get(url)")) == "(github.com/me:2)"
     assert asked(ts("let url = 'https://github.com/me'\nurl = next()\nfetch(url)")) == "(github.com/me:1)"
+}
+test "a name holds only in the function, class or block it belongs to" {
+    let kept = "(github.com/me:1)"
+    assert asked(ts("function Footer({ url = 'https://github.com/me' }) { return url }\nexport function load(url) { return fetch(url) }")) == kept
+    assert asked(ts("const url = 'https://github.com/me'\nexport const load = (url: string): Promise<{ ok: boolean }> => fetch(url)")) == kept
+    assert asked(ts("const url = 'https://github.com/me'\nlist.map(url => fetch(url))")) == kept
+    assert asked(ts("const url = 'https://github.com/me'\nfunction a() { const url = next(); fetch(url) }")) == kept
+    assert asked(ts("const url = 'https://github.com/me'\nfunction a(url) { }\nfetch(url)")) == "github.com/me:3"
+    assert asked(ts("class A { base = 'https://github.com/me' }\nclass B { get() { return fetch(this.base) } }")) == kept
+    assert asked(py("class A:\n    base = 'https://github.com/me'\nclass B:\n    def get(self):\n        requests.get(self.base)")) == "(github.com/me:2)"
+}
+test "a default, a member and a name set in a block reach the request" {
+    assert asked(ts("function a({ base = 'https://api.x.com' }: { base?: string } = {}): Promise<void> {\n  fetch(`$${base}/a`)\n}")) == "api.x.com/a:2"
+    assert asked(ts("const { base = 'https://api.x.com' } = options\nfunction a() { fetch(`$${base}/a`) }")) == "api.x.com/a:2"
+    assert asked(ts("class C {\n constructor(base = 'https://api.x.com') { this.base = base }\n get() { return fetch(`$${this.base}/a`) }\n}")) == "api.x.com/a:3"
+    assert asked(ts("let url\nif (a) { url = 'https://api.x.com/b' }\nfetch(url)")) == "api.x.com/b:3"
+    assert asked(ts("const a = (url = 'https://api.x.com/b') =>\n fetch(url)")) == "api.x.com/b:2"
+}
+test "python addresses in a class, around an inner function and by keyword are asked" {
+    assert asked(py("class C:\n    BASE = 'https://api.x.com/v1'\n    def name(self): pass\n    def get(self): return requests.get(self.BASE + '/users')")) == "api.x.com/v1:4"
+    assert asked(py("def a():\n    url = 'https://api.x.com/v1'\n    def b(): pass\n    requests.get(url)")) == "api.x.com/v1:4"
+    assert asked(py("url = 'https://api.x.com/v1'\nrequests.get(url=url)")) == "api.x.com/v1:2"
+    assert asked(py("requests.get(params=p, url='https://api.x.com/v1')")) == "api.x.com/v1:1"
 }

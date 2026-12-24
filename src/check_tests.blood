@@ -161,3 +161,21 @@ test "a repository with the name of a box here is told apart from it" {
         assert atlas.report.repos(all).contains("shop:cart > db: package \"rows\"")
     }
 }
+test "a box without files is not called hidden" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        shop()?
+        std.sys.write_text("/h/shop.map", "box extra | Extra | | | src/gone.ts")?
+        let r = atlas.work.load_all("/h")[0]
+        assert atlas.report.detail(r, "extra") == "Box extra owns no files in shop.\n"
+        assert atlas.report.no_page(r, "extra") == .Some("Box extra owns no files in shop.\n")
+    }
+}
+test "both ways to write a link to a whole repository are one link" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        shop()?
+        std.sys.write_text("/h/shop.map", "link cart > feed | reads\nlink cart > feed: | buttons")?
+        let labels: Vec<str> = []
+        for r in atlas.work.load_all("/h") { for l in r.links { if l.kind == .Manual { labels.push("${l.to} ${l.label}") } } }
+        assert std.text.join(labels, "|") == "feed buttons"
+    }
+}
