@@ -663,13 +663,13 @@ priv fn sizes(g: atlas.motion.Sight) -> (f32, f32) {
 /// The nearest of a few letter and icon sizes, each about 6% larger than the last. The window stores every size of every letter once, and a zoom through all sizes would fill that store.
 /// Large letters come in steps of about 13%, because each takes many times the room of a small one.
 priv fn letters(size: f32) -> f32 {
-    let fine = std.f32.exp(std.f32.floor(std.f32.ln(std.num.min(size, 24.0)) * 16.0 + 0.5) / 16.0)
-    if size <= 24.0 { return fine }
+    let fine = std.f32.exp(std.f32.floor(std.f32.ln(std.num.min(size, 16.0)) * 16.0 + 0.5) / 16.0)
+    if size <= 16.0 { return fine }
     // Never smaller than the last of the small steps, or a name would shrink while the map grows.
     std.num.max(fine, std.f32.exp(std.f32.floor(std.f32.ln(size) * 8.0 + 0.5) / 8.0))
 }
 /// Names on the map grow no larger than this. The window keeps a bigger letter apart, in a small store it never empties.
-const LARGEST: f32 = 40.0
+const LARGEST: f32 = 32.0
 /// How much names show: not while they are too small to read, nor once they would outgrow the window.
 priv fn called(g: atlas.motion.Sight) -> f32 { atlas.motion.ramp(g.grow, 0.5, 0.7) * (1.0 - atlas.motion.ramp(g.grow, 1.2, 1.7)) }
 

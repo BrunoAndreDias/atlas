@@ -196,3 +196,11 @@ test "the body of a python class uses its own names, and its methods do not" {
     assert asked(py("class A:\n    BASE = 'https://github.com/me'\n    def get(self): return requests.get(BASE)")) == "(github.com/me:2)"
     assert asked(py("API = 'https://api.x.com/v1'\ndef get(base=API):\n    requests.get(base)")) == "api.x.com/v1:3"
 }
+test "a URL object is an address, and asks only when it is sent" {
+    assert asked(ts("const me = new URL('https://github.com/me').href")) == "(github.com/me:1)"
+    assert asked(ts("const url = new URL('https://api.x.com/login')\nreturn NextResponse.redirect(url)")) == "(api.x.com/login:1)"
+    assert asked(ts("const url = new URL('https://api.x.com/v1')\nurl.searchParams.set('a', b)\nawait fetch(url)")) == "api.x.com/v1:3"
+    assert asked(ts("const url = new URL('https://api.x.com/v1')\nfetch(url.toString())")) == "api.x.com/v1:2"
+    assert asked(ts("const API = 'https://api.x.com/v1'\nconst url = new URL(API)\nfetch(url.href)")) == "api.x.com/v1:3"
+    assert asked(ts("fetch(new URL('https://api.x.com/v1'))")) == "api.x.com/v1:1"
+}

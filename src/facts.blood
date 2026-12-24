@@ -175,6 +175,11 @@ priv fn endpoint(d: [u8], t: [atlas.lex.Token], i: u64, mut f: Facts) {
             return
         }
         if !ep.host.is_empty() && redirects(d, t, k) { return }
+        if !ep.host.is_empty() && ep.host != "*" && whole_value(d, t, i) != i && !sent(d, t, i, false) {
+            ep.kept = true
+            f.calls.push(move ep)
+            return
+        }
         if sends(name, owner) {
             f.calls.push(move ep)
             return

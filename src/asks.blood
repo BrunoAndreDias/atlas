@@ -46,6 +46,12 @@ priv fn call_around(d: [u8], t: [atlas.lex.Token], i: u64) -> Option<u64> {
     .None
 }
 
+/// The token where the value made of the address at token `i` starts: `new` in `new URL("...")`, which asks nothing by itself.
+priv fn whole_value(d: [u8], t: [atlas.lex.Token], i: u64) -> u64 {
+    let .Some(k) = callee_at(d, t, i) else { return i }
+    if k > 0 && word(d, t, k) == b"URL" && word(d, t, k - 1) == b"new" { k - 1 } else { i }
+}
+
 /// True when token `i` is the address given to a function that sends a request, also one that was passed in, such as `safeFetch`.
 /// That is its first argument, or `url=` in Python.
 priv fn sent(d: [u8], t: [atlas.lex.Token], i: u64, python: bool) -> bool {
@@ -54,8 +60,7 @@ priv fn sent(d: [u8], t: [atlas.lex.Token], i: u64, python: bool) -> bool {
         let .Some(open) = call_around(d, t, i) else { return false }
         first = open + 1
     }
-    let .Some(k) = callee_at(d, t, first) else { return false }
-    if redirects(d, t, k) { return false }
+    let .Some(k) = callee_at(d, t, whole_value(d, t, first)) else { return false }
     let name = word(d, t, k)
     let owner: [u8] = if k > 1 && word(d, t, k - 1) == b"." { word(d, t, k - 2) } else { d[0..0] }
     sends(name, owner) || std.text.ascii_lower_str(own(name)).contains("fetch")
@@ -80,7 +85,8 @@ priv fn named(d: [u8], t: [atlas.lex.Token], eq: u64) -> Option<u64> {
 }
 
 /// The token that names the address at token `i`: `X = "..."`, or `X = setting ?? "..."`.
-priv fn holder(d: [u8], t: [atlas.lex.Token], i: u64) -> Option<u64> {
+priv fn holder(d: [u8], t: [atlas.lex.Token], from: u64) -> Option<u64> {
+    let i = whole_value(d, t, from)
     if i < 2 { return .None }
     let j = i - 1
     let or = (word(d, t, j) == b"?" && word(d, t, j - 1) == b"?") || (word(d, t, j) == b"|" && word(d, t, j - 1) == b"|")
@@ -416,8 +422,12 @@ priv fn follow(d: [u8], t: [atlas.lex.Token], python: bool, mut f: Facts) {
             if home.space == .Class && !mine { n.hide("this.$name", i, home.end) }
             continue
         }
-        if !(next == b"," || next == b")" || next == b"+") { continue }
+        let read = next == b"." && one_of(word(d, t, i + 2), ["href", "toString"])
+        if !(next == b"," || next == b")" || next == b"+" || read) { continue }
         let .Some(to) = held_as(n.held, name, i) else { continue }
-        if sent(d, t, if mine { i - 2 } else { i }, python) { ask(mut f, to, tok.line) }
+        let at = if mine { i - 2 } else { i }
+        if sent(d, t, at, python) { ask(mut f, to, tok.line) } else if whole_value(d, t, at) != at {
+            if holder(d, t, at) is .Some(k) { n.keep(d, t, k, to, i, python) }
+        }
     }
 }
