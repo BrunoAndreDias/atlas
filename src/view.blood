@@ -18,6 +18,8 @@ pub fn draw(s: atlas.app.State, mut v: ui.View<atlas.app.Msg>) {
     let h = v.height()
     let l = look_of(s)
     let _ = v.spring("pump", s.nav.moves().to_f32(), PUMP)
+    // Comets move for as long as the beat goes on, which is while somebody is using the window.
+    let _ = v.spring("flow", (s.beat % 4096).to_f32() * 100.0, PUMP)
     let foot = FOOT * v.spring("foot", if s.nav.place() is .Repo { .. } { 1.0 } else { 0.0 }, ui.motion.REFLOW)
     let stage_h = h - HEAD - foot
     let none = ui.Mods {}
@@ -54,7 +56,7 @@ priv fn header(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.S
     v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: HEAD }, gap: 12.0, align: .Center, pad: ui.Insets.xy(32.0, 0.0), style: bar }) { mut v =>
         v.icon("logo", "square.stack.3d.up.fill", ui.Size { w: 26.0, h: 26.0 }, ui.IconSpec { pt_size: 21.0, weight: 2u8, tint: .Color { color: l.ink } })
         v.text("brand", "Atlas", brand)
-        v.text("where", match s.nav.place() { .World => "How everything connects", .Repo { repo } => "How $repo works", .Inside { repo, .. } => "How $repo works" }, sub)
+        v.text("where", match s.nav.place() { .World => "How everything connects", .Out { repo } => "How $repo works", .Repo { repo } => "How $repo works", .Inside { repo, .. } => "How $repo works" }, sub)
         v.row("gap", ui.Box { w: .Fill }) { mut _v => }
         for b in [("magnifyingglass", "Search"), ("book", "Field notes"), ("arrow.clockwise", "Read code again"), (if s.light { "moon" } else { "sun.max" }, if s.light { "Dark" } else { "Light" })] {
             v.row(b.1, ui.Box { w: .Hug, h: .Hug, gap: 7.0, align: .Center, pad: ui.Insets.xy(11.0, 7.0), style: button }) { mut v =>
@@ -113,14 +115,21 @@ priv fn board(mut v: ui.View<atlas.app.Msg>, key: str, l: atlas.look.Look, s: at
     let nested = open.is_some()
     let much = if g.grow > 1.0 { std.f32.ln(g.grow) } else { 0.0 }
     let show = if nested { Parts { wires: 1.0 - atlas.motion.ramp(much, 0.5, 1.4), tiles: g.alpha, fixed: 1.0 - atlas.motion.ramp(much, 0.9, 1.7) } } else { Parts { wires: g.alpha, tiles: g.alpha, fixed: g.alpha } }
-    let focus: Option<u64> = if main && !nested && !sc.traced { s.hover } else { .None }
+    // On the overview what the notes are about stays lit, so the reader can move over to them.
+    let kept: Option<u64> = if main && at is .World { atlas.app.held_tile(s) } else { .None }
+    let focus: Option<u64> = if main && !nested && !sc.traced { if s.hover.is_some() { s.hover } else { kept } } else { .None }
     let live = atlas.app.lively(s) && !sc.traced
     if show.wires > 0.0 {
         v.stack("$key-w", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { opacity: show.wires }) }) { mut v =>
             if at is .Repo { repo } { frame(mut v, l, sc, g, atlas.scene.tint_for(repo), focus.is_some()) }
+            else if at is .Out { repo } { if main { opened(mut v, l, s, sc, g, atlas.scene.tint_for(repo), repo) } }
             else if at is .Inside { box_id, prefix, .. } { frame(mut v, l, sc, g, atlas.scene.tint_for(if prefix.is_empty() { box_id } else { prefix }), false) }
-            wires(mut v, l, sc, g, w, h, live, focus)
-            labels(mut v, l, sc, g, focus)
+            if sc.cut is .Some(c) { cut_wires(mut v, l, c, sc, g, w, h, s.route, live) }
+            else {
+                let pointed = at is .World && focus.is_some() && focus == kept
+                wires(mut v, l, sc, g, w, h, live, focus, pointed, if pointed { traced_way(s) } else { "" })
+                labels(mut v, l, sc, g, focus)
+            }
         }
     }
     if nested && at is .World {
@@ -133,7 +142,7 @@ priv fn board(mut v: ui.View<atlas.app.Msg>, key: str, l: atlas.look.Look, s: at
             if d.x > w || d.y > h || d.x + inn.w * d.k < 0.0 || d.y + inn.h * d.k < 0.0 { continue }
             v.stack_at("$key-in", i, ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { opacity: d.alpha }) }) { mut v =>
                 frame(mut v, l, inn, d, sc.tiles[i].tint, false)
-                wires(mut v, l, inn, d, w, h, false, .None)
+                wires(mut v, l, inn, d, w, h, false, .None, false, "")
                 for k in 0..inn.tiles.len() { tile(mut v, l, inn, d, k, w, h, false, false) }
             }
         }
@@ -143,7 +152,9 @@ priv fn board(mut v: ui.View<atlas.app.Msg>, key: str, l: atlas.look.Look, s: at
         v.stack("$key-${part.0}", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { opacity: part.2 }) }) { mut v =>
             for i in 0..sc.tiles.len() {
                 if (sc.tiles[i].role == .Main) != part.1 { continue }
-                let quiet = if focus is .Some(f) { f != i && !joined(sc, f, i) } else { sc.traced && sc.tiles[i].glow == .Off }
+                let quiet = if sc.cut is .Some(c) { c.on[i] == 0 || if s.route is .Some(way) { c.on[i] & (1u64 << way) == 0 } else { false } } else if focus is .Some(f) { f != i && !joined(sc, f, i) } else { sc.traced && sc.tiles[i].glow == .Off }
+                let only = if at is .World && main { traced_way(s) } else { "" }
+                if !only.is_empty() && sc.tiles[i].id.starts_with("@") && sc.tiles[i].id != only { quiet = true }
                 let ringed = main && sc.tiles.len() > i && shown.came == .Some(i)
                 if ringed { ring(mut v, l, sc, g, i, if nested { 1.0 } else { atlas.motion.ramp(shown.camera.z, 1.05, 1.4) }) }
                 tile(mut v, l, sc, g, i, w, h, quiet, (main && !nested && s.hover == .Some(i)) || (main && s.picked == .Some(i)))
@@ -169,6 +180,26 @@ priv fn frame(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, sc: atlas.scene
     let small = ui.Font.sized(letters(size * 0.9), ui.FACE_REGULAR)
     let _ = v.paint_text("Used by almost everything", ui.PaintText { at: ui.Rect.new(bx + 16.0 * k, by + 12.0 * k, 400.0, size * 1.4), color: l.soft.with_alpha(b), font })
     let _ = v.paint_text("Point at it to see its links", ui.PaintText { at: ui.Rect.new(bx + 16.0 * k, by + 12.0 * k + size * 1.35, 400.0, size * 1.4), color: l.soft.with_alpha(b), font: small })
+}
+
+/// The frame of a repository cut open, with the box it opens inside, and what it leaves out.
+priv fn opened(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.State, sc: atlas.scene.Scene, g: atlas.motion.Sight, tint: u64, repo: str) {
+    let .Some(c) = sc.cut else { return }
+    let k = g.k
+    let (x, y) = g.to(0.0, 0.0)
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, c.edge * k, c.tall * k), fill: l.mixed(tint, 0.965, 1.0), radius: 22.0 * k, border_w: 1.3, border_color: l.mixed(tint, 0.45, 1.0) })
+    let size = letters(atlas.motion.clamp(17.0 * k, 11.0, 19.0))
+    let font = ui.Font.sized(size, ui.FACE_BOLD)
+    let small = ui.Font.sized(letters(size * 0.78), ui.FACE_REGULAR)
+    let _ = v.paint_text(repo, ui.PaintText { at: ui.Rect.new(x + 24.0 * k, y + 18.0 * k, c.edge * k - 30.0, size * 1.4), color: l.ink, font })
+    let left = if c.hidden == 0 { "Every box leads outside." } else if c.hidden == 1 { "Only what leads outside. The other box is hidden." } else { "Only what leads outside. The other ${c.hidden} boxes are hidden." }
+    let _ = v.paint_text(left, ui.PaintText { at: ui.Rect.new(x + 24.0 * k, y + 18.0 * k + size * 1.4, c.edge * k - 30.0, size * 1.4), color: l.soft, font: small })
+    for i in 0..c.groups.len() {
+        let box_of = c.groups[i]
+        let (bx, by) = g.to(box_of.x, box_of.y)
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(bx, by, box_of.w * k, box_of.h * k), fill: l.mixed(box_of.tint, 0.94, 1.0), radius: 16.0 * k, border_w: 1.0, border_color: l.mixed(box_of.tint, 0.6, 1.0) })
+        let _ = v.paint_text(box_of.name, ui.PaintText { at: ui.Rect.new(bx + 14.0 * k, by + 8.0 * k, box_of.w * k, size * 1.3), color: l.ink, font: ui.Font.sized(letters(size * 0.82), ui.FACE_BOLD) })
+    }
 }
 
 /// Marks the repository the reader came out of.
@@ -317,6 +348,13 @@ priv fn path_of(sc: atlas.scene.Scene, e: atlas.scene.Wire, g: atlas.motion.Sigh
     Path { a, b: ui.canvas.Pt.new(x, a.y), c: ui.canvas.Pt.new(x, (a.y + z.y) / 2.0), d: ui.canvas.Pt.new(x, z.y), e: z, straight: false }
 }
 
+/// The one service whose way out is pointed at in the notes, as `@name`.
+priv fn traced_way(s: atlas.app.State) -> str {
+    let .Some(i) = s.route else { return "" }
+    if atlas.scene.repo_at(s.nav.repos, s.pointed) is .Some(r) { if i < s.nav.repos[r].ways.len() { return s.nav.repos[r].ways[i].service.clone() } }
+    ""
+}
+
 priv fn lit(sc: atlas.scene.Scene, e: atlas.scene.Wire, focus: Option<u64>) -> f32 {
     if sc.traced { return if e.glow == .Off { 0.0 } else { 1.0 } }
     if focus is .Some(f) { return if e.from == f || e.to == f { 1.0 } else if e.drawn { 0.08 } else { 0.0 } }
@@ -324,7 +362,7 @@ priv fn lit(sc: atlas.scene.Scene, e: atlas.scene.Wire, focus: Option<u64>) -> f
 }
 
 /// Links that run through the columns of a repository.
-priv fn routed(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, sc: atlas.scene.Scene, g: atlas.motion.Sight, w: f32, h: f32, focus: Option<u64>) {
+priv fn routed(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, sc: atlas.scene.Scene, g: atlas.motion.Sight, w: f32, h: f32, focus: Option<u64>, live: bool) {
     let k = g.k
     let at: u64 = 0
     while at < sc.wires.len() {
@@ -332,9 +370,9 @@ priv fn routed(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, sc: atlas.scen
         let all: Vec<Vec<Bow>> = []
         let used: u64 = 0
         let start = at
-        while at < sc.wires.len() && used < 200 {
+        while at < sc.wires.len() && used < 180 {
             let run = if lit(sc, sc.wires[at], focus) > 0.0 { bows(sc, at, g) } else { [] }
-            used += run.len() + 4
+            used += run.len() * 2 + 4
             all.push(move run)
             at += 1
         }
@@ -349,8 +387,14 @@ priv fn routed(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, sc: atlas.scen
                     .Far => atlas.motion.clamp(2.0 * k, 1.5, 2.6)
                     .Off => atlas.motion.clamp((if a >= 1.0 { 2.0 } else { 1.6 }) * k, 0.8, 2.6)
                 }
-                let line = ui.canvas.StrokeStyle { width: wide, ink: l.tint(hue, a), caps: ui.CAP_ROUND }
+                // A line that carries light is dimmed, so the light shows on it.
+                let line = ui.canvas.StrokeStyle { width: wide, ink: l.tint(hue, if live && !sc.traced { a * 0.55 } else { a }), caps: ui.CAP_ROUND }
                 let run = if e.glow == .Far { ui.canvas.StrokeStyle { dash_period: 9.0, dash_duty: 0.72, caps: ui.CAP_DASH, ..line } } else { line }
+                // Two boxes that use each other get a wider amber line.
+                if (e.two || e.back) && !sc.traced {
+                    let halo = ui.canvas.StrokeStyle { width: wide * 3.2, ink: l.tint(hue, a * 0.16), caps: ui.CAP_ROUND }
+                    for b in all[i] { c.quad_bezier(b.a, b.b, b.c, halo) }
+                }
                 for b in all[i] { c.quad_bezier(b.a, b.b, b.c, run) }
                 let z = 6.0 * (if k < 0.6 { 0.6 } else { k })
                 head(mut c, all[i][all[i].len() - 1], false, z, line)
@@ -358,10 +402,37 @@ priv fn routed(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, sc: atlas.scen
             }
         })
     }
+    if live { lights(mut v, l, sc, g, w, h, focus) }
 }
 
-priv fn wires(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, sc: atlas.scene.Scene, g: atlas.motion.Sight, w: f32, h: f32, live: bool, focus: Option<u64>) {
-    if !sc.bends.is_empty() { routed(mut v, l, sc, g, w, h, focus); return }
+/// Light on the links of a repository, from the box that uses to the box it uses.
+priv fn lights(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, sc: atlas.scene.Scene, g: atlas.motion.Sight, w: f32, h: f32, focus: Option<u64>) {
+    let tracks: Vec<Track> = []
+    let all: Vec<Comet> = []
+    let now = seconds(v.now_ns)
+    for i in 0..sc.wires.len() {
+        let e = sc.wires[i]
+        if lit(sc, e, focus) < 0.5 { continue }
+        let run = bows(sc, i, g)
+        if run.is_empty() { continue }
+        let both = e.two
+        let hue = if both || e.back { atlas.look.MUTUAL } else { atlas.look.LINK }
+        tracks.push(track(run, false, if both { 2.5 } else { 0.0 }))
+        stream(mut all, tracks, tracks.len() - 1, now, hue, sc.links[e.link].uses.len(), i)
+        // With a box pointed at, the way back is a link of its own. Without, one line stands for both.
+        if both && focus.is_none() {
+            let uses: u64 = 0
+            for o in sc.wires { if o.from == e.to && o.to == e.from { uses = sc.links[o.link].uses.len() } }
+            tracks.push(track(run, true, 2.5))
+            stream(mut all, tracks, tracks.len() - 1, now, hue, uses, i + 7)
+        }
+    }
+    comets(mut v, "light", l, tracks, all, w, h)
+}
+
+/// `flowing` sends comets along the lit links in place of beads. `only` names the one service whose link stays lit.
+priv fn wires(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, sc: atlas.scene.Scene, g: atlas.motion.Sight, w: f32, h: f32, live: bool, focus: Option<u64>, flowing: bool, only: str) {
+    if !sc.bends.is_empty() { routed(mut v, l, sc, g, w, h, focus, live); return }
     // One canvas holds 256 strokes and a link needs at most 8.
     let k = g.k
     let at: u64 = 0
@@ -371,6 +442,7 @@ priv fn wires(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, sc: atlas.scene
             for i in at..end {
                 let e = sc.wires[i]
                 let a = lit(sc, e, focus)
+                if !only.is_empty() && sc.tiles[e.to].id != only && a > 0.08 { a = 0.08 }
                 if a <= 0.0 { continue }
                 let p = path_of(sc, e, g)
                 let ti = sc.tiles[e.from].tint
@@ -386,11 +458,11 @@ priv fn wires(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, sc: atlas.scene
                 if p.straight {
                     c.line(p.a, p.c, one)
                     c.line(p.c, p.e, two)
-                    if a > 0.5 && live { c.line(p.a, p.e, ui.canvas.StrokeStyle { s1: bead / 2.0, ..run }) }
+                    if a > 0.5 && live && !flowing { c.line(p.a, p.e, ui.canvas.StrokeStyle { s1: bead / 2.0, ..run }) }
                 } else {
                     c.quad_bezier(p.a, p.b, p.c, one)
                     c.quad_bezier(p.c, p.d, p.e, two)
-                    if a > 0.5 && live { c.quad_bezier(p.a, p.b, p.c, run); c.quad_bezier(p.c, p.d, p.e, ui.canvas.StrokeStyle { ink: l.tint(tj, 1.0), ..run }) }
+                    if a > 0.5 && live && !flowing { c.quad_bezier(p.a, p.b, p.c, run); c.quad_bezier(p.c, p.d, p.e, ui.canvas.StrokeStyle { ink: l.tint(tj, 1.0), ..run }) }
                 }
                 // The arrow sits just before the tile it points at.
                 let right: f32 = if p.d.x < p.e.x || (p.straight && p.a.x < p.e.x) { 1.0 } else { -1.0 }
@@ -409,6 +481,19 @@ priv fn wires(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, sc: atlas.scene
         })
         at = end
     }
+    if !flowing || !live { return }
+    let tracks: Vec<Track> = []
+    let all: Vec<Comet> = []
+    let now = seconds(v.now_ns)
+    for i in 0..sc.wires.len() {
+        let e = sc.wires[i]
+        if lit(sc, e, focus) < 0.5 || (!only.is_empty() && sc.tiles[e.to].id != only) { continue }
+        let p = path_of(sc, e, g)
+        let run: Vec<Bow> = if p.straight { [Bow { a: p.a, b: p.c, c: p.e }] } else { [Bow { a: p.a, b: p.b, c: p.c }, Bow { a: p.c, b: p.d, c: p.e }] }
+        tracks.push(track(run, false, 0.0))
+        stream(mut all, tracks, tracks.len() - 1, now, sc.tiles[e.to].tint, sc.links[e.link].uses.len() + 4, i)
+    }
+    comets(mut v, "w-light", l, tracks, all, w, h)
 }
 
 priv fn say(e: atlas.graph.Link, full: bool) -> str {
@@ -520,8 +605,8 @@ priv struct Spot { x: f32, y: f32, k: f32 }
 priv fn Spot.at(o: Spot, dx: f32, dy: f32) -> ui.canvas.Pt { ui.canvas.Pt { x: o.x + dx * o.k, y: o.y + dy * o.k } }
 
 priv fn tile(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, sc: atlas.scene.Scene, g: atlas.motion.Sight, i: u64, w: f32, h: f32, quiet: bool, raised: bool) {
-    let k = g.k
     let t = sc.tiles[i]
+    let k = if t.small { g.k * 0.5 } else { g.k }
     let (mx, my) = atlas.motion.spot(t)
     let (x, y) = g.to(mx, my)
     if x < -120.0 * k || x > w + 120.0 * k || y < -110.0 * k || y > h + 80.0 * k { return }
@@ -565,7 +650,7 @@ priv fn tile(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, sc: atlas.scene.
         c.line(o.at(-48.0, 0.0), o.at(0.0, -24.0), edge)
         c.line(o.at(0.0, -24.0), o.at(48.0, 0.0), edge)
     })
-    let (big, small) = sizes(g)
+    let (big, small) = if t.small { (letters(9.5 * g.grow), letters(9.0 * g.grow)) } else { sizes(g) }
     let named = a * called(g)
     v.stack_at("n", i, ui.Box { w: .Fill, h: .Fill }) { mut v =>
         let q = 46.0 * k
@@ -671,14 +756,21 @@ priv fn corner(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.S
     let mono = type_of(mut v, 11.5, ui.FACE_TABULAR_MONO, l.ink)
     let key = v.style(ui.Style { hover_bg: .Some(l.hover), radius: 8.0 })
     v.row("corner", ui.Box { w: .Fill, h: .Hug, align: .Center, pad: ui.Insets { left: 32.0, top: h - 54.0, right: 32.0, bottom: 0.0 } }) { mut v =>
-        v.text("hint", if s.chosen is .Some(c) && atlas.app.lit(s) {
+        if s.nav.place() is .Out { repo } {
+            let all = if atlas.scene.repo_at(s.nav.repos, repo) is .Some(r) { s.nav.repos[r].shown() } else { 0 }
+            let label = type_of(mut v, 14.0, ui.FACE_SEMIBOLD, l.ink)
+            v.row("see-all", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets.xy(17.0, 11.0), style: shell }) { mut v =>
+                v.on_click(.Full)
+                v.text("t", "See all ${atlas.scene.plural(all, "box").replace("boxs", "boxes")}", label)
+            }
+        } else { v.text("hint", if s.chosen is .Some(c) && atlas.app.lit(s) {
             let what = if c.reach.total == 0 { "Nothing found that depends on ${atlas.reach.short(c.path)}" } else { "Showing what depends on ${atlas.reach.short(c.path)}" }
             let key = if c.reach.total > 0 && s.nav.place() is .Inside { .. } { " · Solid line: directly · Dashed line: through other files" } else { "" }
             let font = ui.Font.sized(12.5, ui.FACE_REGULAR)
             let whole = "$what · Esc to clear$key"
             // The zoom buttons sit on the right when the notes are closed.
             if v.measure_text(whole, font) < w - 64.0 { whole } else { "$what · Esc to clear" }
-        } else { "Scroll to zoom · Click a tile to open it · Drag to pan" }, hint)
+        } else { "Scroll to zoom · Click a tile to open it · Drag to pan" }, hint) }
         v.row("gap", ui.Box { w: .Fill }) { mut _v => }
         v.row("zoom", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center, pad: ui.Insets.all(4.0), style: shell }) { mut v =>
             for b in [("minus", 0.74f32), ("plus", 1.35f32), ("viewfinder", 0.0f32)] {
@@ -709,10 +801,18 @@ priv fn notes(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.St
                 let lines = atlas.panel.build(s)
                 for i in 0..lines.len() {
                     let n = lines[i]
+                    if n.kind == .Step { continue }
+                    if n.kind == .Way {
+                        let end = i + 1
+                        while end < lines.len() && lines[end].kind == .Step { end += 1 }
+                        way(mut v, l, s, lines.slice(i, end), inner)
+                        continue
+                    }
                     let (style, font) = match n.kind {
                         .Title => (title, ui.Font.sized(18.0, ui.FACE_BOLD)), .Sub => (sub, ui.Font.sized(12.5, ui.FACE_REGULAR)), .Note => (row, ui.Font.sized(13.0, ui.FACE_REGULAR))
                         .Head => (head, ui.Font.sized(11.0, ui.FACE_BOLD)), .Row => (row, ui.Font.sized(13.0, ui.FACE_REGULAR)), .Code => (code, ui.Font.sized(11.5, ui.FACE_MONO))
                         .Bar => (row, ui.Font.sized(13.0, ui.FACE_REGULAR)), .Total => (total, ui.Font.sized(32.0, ui.FACE_BOLD)), .Switch => (sub, ui.Font.sized(12.5, ui.FACE_REGULAR))
+                        .Way => (strong, ui.Font.sized(14.0, ui.FACE_SEMIBOLD)), .Step => (row, ui.Font.sized(13.0, ui.FACE_REGULAR))
                     }
                     if n.kind == .Note { v.text_box("note$i", n.text, .Fixed { pt: inner }, .Hug, style); continue }
                     if n.kind == .Switch { switch(mut v, l, s, inner); continue }
@@ -746,6 +846,72 @@ priv fn notes(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.St
         }
         v.on_input(|move ev| match ev.kind { .Down { .. } => .Take, .Move => .Take, .Up { .. } => .Take, _ => .Pass })
     }
+}
+
+/// Height of one stop on a way out, without and with words under it.
+const STOP: f32 = 20.0
+const SAID: f32 = 34.0
+
+/// One way out: its stops on a line, with the one that reaches the service filled in.
+priv fn way(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.State, lines: [atlas.panel.Line], w: f32) {
+    let head = lines[0]
+    let on = s.route == .Some(head.route)
+    let back = v.style(ui.Style { bg: .Some(if on { l.hover } else { l.paper }), radius: 9.0 })
+    let title = type_of(mut v, 14.0, ui.FACE_BOLD, l.ink)
+    let name = type_of(mut v, 13.0, ui.FACE_SEMIBOLD, l.ink)
+    let code = type_of(mut v, 11.5, ui.FACE_MONO, l.ink)
+    let strong = type_of(mut v, 11.5, ui.FACE_MONO, l.on_tint)
+    let soft = type_of(mut v, 12.0, ui.FACE_REGULAR, l.soft)
+    let pill = v.style(ui.Style { bg: .Some(l.tint(head.tint, 1.0)), radius: 4.0 })
+    let outer = w + 8.0
+    v.row_at("way-gap", head.route, ui.Box { w: .Fixed { pt: w }, h: .Hug, pad: ui.Insets { left: 0.0, top: 10.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.col("way", ui.Box { w: .Fixed { pt: outer }, h: .Hug, pad: ui.Insets.all(6.0), style: back }) { mut v =>
+            v.text("title", head.text, title)
+            v.spacer("after", .Fixed { pt: 1.0 }, .Fixed { pt: 6.0 })
+            for i in 1..lines.len() {
+                let n = lines[i]
+                let tall = if n.note.is_empty() { STOP } else { SAID }
+                v.row_at("stop", i, ui.Box { w: .Fill, h: .Fixed { pt: tall }, gap: 8.0 }) { mut v =>
+                    let first = i == 1
+                    let ink = l.tint(n.tint, 1.0)
+                    let thin = l.tint(n.tint, 0.55)
+                    let inner = l.paper
+                    v.canvas("dot", ui.Size { w: 14.0, h: tall }, |mut c, _t| {
+                        if !first { c.line(ui.canvas.Pt { x: 7.0, y: 0.0 }, ui.canvas.Pt { x: 7.0, y: 3.0 }, ui.canvas.StrokeStyle { width: 1.6, ink: thin }) }
+                        if !n.last { c.line(ui.canvas.Pt { x: 7.0, y: 15.0 }, ui.canvas.Pt { x: 7.0, y: tall }, ui.canvas.StrokeStyle { width: 1.6, ink: thin }) }
+                        let mid = ui.canvas.Pt { x: 7.0, y: 9.0 }
+                        disc(mut c, mid, 12.0, ink)
+                        if !n.door { disc(mut c, mid, 8.0, inner) }
+                    })
+                    v.col("what", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                        v.row("top", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                            let bold = ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+                            let box_name = fitted(mut v, n.text, bold, w * 0.55)
+                            let used = v.measure_text(box_name, bold)
+                            v.text("box", box_name, name)
+                            if !n.side.is_empty() {
+                                let mono = ui.Font.sized(11.5, ui.FACE_MONO)
+                                let file = fitted(mut v, n.side, mono, w - used - 34.0)
+                                if n.door { v.row("door", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets.xy(4.0, 1.0), style: pill }) { mut v => v.text("f", file, strong) } }
+                                else { v.text("file", file, code) }
+                            }
+                        }
+                        if !n.note.is_empty() { v.text("note", fitted(mut v, n.note, ui.Font.sized(12.0, ui.FACE_REGULAR), w - 22.0), soft) }
+                    }
+                }
+            }
+        }
+        let at = head.route
+        v.on_input(|move ev| match ev.kind {
+            .Move => .Send(.PointRoute { at: .Some(at) })
+            .Leave => .Send(.PointRoute { at: .None })
+            _ => .Pass
+        })
+    }
+}
+
+priv fn disc(mut c: ui.canvas.Ctx, at: ui.canvas.Pt, wide: f32, ink: ui.Color) {
+    c.line(at, ui.canvas.Pt { x: at.x + 0.01, y: at.y }, ui.canvas.StrokeStyle { width: wide, ink, caps: ui.CAP_ROUND })
 }
 
 /// Chooses between what a file is and what depends on it.
@@ -791,7 +957,7 @@ priv fn footer(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.S
     let small = type_of(mut v, 12.5, ui.FACE_REGULAR, l.soft)
     v.col("foot", ui.Box { w: .Fill, h: .Fixed { pt: FOOT }, gap: 2.0, justify: .Center, pad: ui.Insets.xy(32.0, 0.0) }) { mut v =>
         let first = "Each box sits left of the boxes it uses."
-        let second = "An amber line joins two boxes that call each other. Point at a box to see all its links."
+        let second = "An amber line joins two boxes that use each other. Point at a box to see all its links."
         if s.hover is .Some(i) && i < s.nav.scene().tiles.len() { first = ties(s.nav.scene(), i); second = s.nav.scene().tiles[i].sub.clone() }
         else if s.chosen is .Some(c) && atlas.app.lit(s) {
             let n = c.reach.total

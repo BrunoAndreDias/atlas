@@ -1,4 +1,4 @@
-/// `atlas` opens the map. `atlas mcp` serves agents, `atlas add DIR` puts a repository on the map, `atlas map [REPO [BOX | PATH]]` prints it.
+/// `atlas` opens the map. `atlas mcp` serves agents, `atlas add DIR` puts a repository on the map, `atlas map [REPO [BOX | PATH | ways]]` prints it.
 namespace atlas
 
 pub fn main() -> u8 {
@@ -22,7 +22,7 @@ pub fn main() -> u8 {
                 for p in atlas.work.places(home) {
                     if p.name == args[1] {
                         let r = atlas.work.load(home, p)
-                        std.sys.Stdio.write_out(if args.len() > 2 { atlas.report.detail(r, args[2]) } else { atlas.report.repo(r) })?
+                        std.sys.Stdio.write_out(if args.len() > 2 && args[2] == "ways" { atlas.report.ways(r) } else if args.len() > 2 { atlas.report.detail(r, args[2]) } else { atlas.report.repo(r) })?
                         return 0
                     }
                 }
@@ -40,10 +40,18 @@ pub fn main() -> u8 {
                     if !found { std.sys.Stdio.eprintln("No file $path in ${args[2]} on the map."); return 1 }
                 }
                 let first: Vec<atlas.app.Msg> = []
+                // The overview with a repository pointed at.
+                if args.len() == 3 && args[2].starts_with("ways:") {
+                    return atlas.window.open(home, .Out { repo: args[2][5..args[2].len()].clone() }, args[1], move first)
+                }
+                if args.len() == 3 && args[2].starts_with("point:") {
+                    first.push(.Point { repo: args[2][6..args[2].len()].clone() })
+                    return atlas.window.open(home, .World, args[1], move first)
+                }
                 if changes { first.push(.Changes { repo: args[2].clone(), path: last[8..last.len()].clone() }) }
                 return atlas.window.open(home, place_of(args.slice(0, if changes { args.len() - 1 } else { args.len() }), 2), args[1], move first)
             }
-            std.sys.Stdio.eprintln("usage: atlas [open [REPO [BOX]]] | picture FILE [REPO [BOX] [changes:PATH]] | mcp | add DIR... | map [REPO [BOX | PATH]]")
+            std.sys.Stdio.eprintln("usage: atlas [open [REPO [BOX]]] | picture FILE [point:REPO | ways:REPO | REPO [BOX] [changes:PATH]] | mcp | add DIR... | map [REPO [BOX | PATH | ways]]")
             2
         } catch { std.sys.IoError { .. } => 1 }
     }

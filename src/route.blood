@@ -1,0 +1,258 @@
+/// The ways out of a repository: for each outside service, the steps the code takes from where the app starts to the file that reaches it.
+namespace atlas.route
+
+/// One stop on a way out. `file` is `.None` when no code shows the link, only a line an agent wrote.
+pub struct Step {
+    file: Option<u64> = .None
+    box_ix: u64
+    /// 0 when no line is known.
+    line: u64 = 0
+    /// The path requested here, or the words an agent gave the link to the next box.
+    note: str = ""
+    /// The file that reaches the service.
+    door: bool = false
+}
+
+/// `service` is `@name`, as in a link. `others` counts the other files that reach it.
+pub struct Way { service: str, verb: str = "", steps: Vec<Step> = [], others: u64 = 0 }
+
+/// How many requests one way out may pass through.
+const HOPS: u64 = 3
+
+/// The wires of a repository, by the file they lead to.
+priv struct Graph { into: Vec<Vec<u64>>, busy: Vec<bool> }
+
+priv fn graph(repo: atlas.graph.Repo) -> Graph {
+    let g = Graph { into: [], busy: [] }
+    for _ in 0..repo.files.len() { g.into.push([]); g.busy.push(false) }
+    for i in 0..repo.wires.len() {
+        let w = repo.wires[i]
+        g.into[w.to].push(i)
+        g.busy[w.from] = true
+    }
+    g
+}
+
+pub fn ways(repo: atlas.graph.Repo) -> Vec<Way> {
+    let g = graph(repo)
+    let out: Vec<Way> = []
+    // A plain website is a detail of one repository, as on the overview, so it is no way out.
+    for l in repo.links {
+        if !l.to.starts_with("@") || l.to.contains(".") { continue }
+        let seen = false
+        for w in out { if w.service == l.to { seen = true } }
+        if !seen { out.push(way(repo, g, l.to)) }
+    }
+    out
+}
+
+priv fn test_like(path: str) -> bool {
+    let low = std.text.ascii_lower_str(atlas.work.name_of(path))
+    for word in ["test", "mock", "fixture", "fake", "stub", ".stories."] { if low.contains(word) { return true } }
+    false
+}
+
+priv fn screen(path: str) -> bool { path.ends_with(".tsx") || path.ends_with(".jsx") }
+
+/// The words an agent wrote on the link between two ends.
+priv fn label(repo: atlas.graph.Repo, from: u64, to: str) -> str {
+    for l in repo.links { if l.from == repo.boxes[from].id && l.to == to { return l.label.clone() } }
+    ""
+}
+
+/// The way to `service` through the file the app most clearly reaches it by.
+priv fn way(repo: atlas.graph.Repo, g: Graph, service: str) -> Way {
+    let doors: Vec<u64> = []
+    for f in 0..repo.files.len() { if !repo.files[f].hidden && repo.files[f].services.contains(service) { doors.push(f) } }
+    let best: Vec<Step> = []
+    let score: u64 = 0
+    let door: Option<u64> = .None
+    for d in doors {
+        let (steps, asked) = trace(repo, g, d)
+        // A real file before a test helper, one a request leads to before one that is only imported, and then the fuller story.
+        let mark: u64 = (if test_like(repo.files[d].path) { 0u64 } else { 4_000u64 }) + (if asked { 2_000u64 } else { 0u64 }) + (if steps.len() > 1 { 1_000 - std.num.min(steps.len(), 999) } else { 0u64 })
+        if door.is_none() || mark > score { score = mark; door = .Some(d); best = move steps }
+    }
+    let verb = ""
+    for l in repo.links { if l.to == service && !l.label.is_empty() && verb.is_empty() { verb = l.label.clone() } }
+    if door is .Some(d) {
+        let at = best.len() - 1
+        best[at].door = true
+        best[at].line = atlas.target.line_of(repo.files[d].path, repo.files[d].facts, service)
+        let own = label(repo, repo.files[d].box_ix, service)
+        if !own.is_empty() { verb = move own }
+    } else {
+        // Only an agent drew this link, so all there is to show is the box it starts at.
+        for l in repo.links {
+            if l.to != service || !best.is_empty() { continue }
+            for b in 0..repo.boxes.len() { if repo.boxes[b].id == l.from { best.push(Step { box_ix: b }) } }
+        }
+    }
+    Way { service: service.clone(), verb: move verb, steps: move best, others: if doors.len() > 1 { doors.len() - 1 } else { 0 } }
+}
+
+/// What a walk up the wires found: the files walked, the one each was reached from, and the names a file passes on.
+priv struct Walk { order: Vec<u64>, down: Map<u64, u64>, pass: Map<u64, Vec<str>> }
+
+/// A file that only hands on what others declare, such as an `index.ts` of exports.
+priv fn passes_on(f: atlas.graph.File) -> bool {
+    !f.facts.imports.is_empty() && f.facts.symbols.is_empty() && f.facts.routes.is_empty() && f.facts.calls.is_empty() && f.services.is_empty()
+}
+
+/// Every file that leads to `from`, nearest first. It does not climb past a screen, and past a file that only passes things on
+/// it follows just those who use what was passed.
+priv fn climb(repo: atlas.graph.Repo, g: Graph, from: u64, done: Set<u64>) -> Walk {
+    let w = Walk { order: [from], down: Map.new(), pass: Map.new() }
+    let seen: Set<u64> = Set.new()
+    seen.insert(from)
+    let next: u64 = 0
+    while next < w.order.len() {
+        let at = w.order[next]
+        next += 1
+        if at != from && screen(repo.files[at].path) { continue }
+        let wanted = w.pass.get_cloned(at) ?? []
+        for i in g.into[at] {
+            let e = repo.wires[i]
+            if e.kind != .Import || done.contains(e.from) || seen.contains(e.from) { continue }
+            let uses = wanted.is_empty() || e.uses.is_empty()
+            for u in e.uses { if wanted.contains(u) { uses = true } }
+            if !uses { continue }
+            seen.insert(e.from)
+            w.down.insert(e.from, at)
+            if passes_on(repo.files[e.from]) { w.pass.insert(e.from, e.uses.clone()) }
+            w.order.push(e.from)
+        }
+    }
+    w
+}
+
+/// The nearest file of a walk that a request from elsewhere leads to, with the wire of that request.
+priv fn asked(repo: atlas.graph.Repo, g: Graph, w: Walk, done: Set<u64>) -> Option<(u64, u64)> {
+    for at in w.order {
+        let pick: Option<u64> = .None
+        for i in g.into[at] {
+            let e = repo.wires[i]
+            if e.kind != .Request || done.contains(e.from) || e.from == at { continue }
+            if pick.is_none() || test_like(repo.files[repo.wires[pick ?? 0].from].path) { pick = .Some(i) }
+        }
+        if pick is .Some(i) { return .Some((at, i)) }
+    }
+    .None
+}
+
+/// The files of a walk from `at` down to where it began.
+priv fn trail(w: Walk, at: u64) -> Vec<u64> {
+    let out: Vec<u64> = [at]
+    let cur = at
+    while w.down.lookup(cur) is .Some(n) { out.push(n); cur = n }
+    out
+}
+
+/// A server often takes every request in one file that picks who answers, and that file belongs on the way.
+priv fn dispatcher(repo: atlas.graph.Repo, g: Graph, to: u64, path: str, done: Set<u64>) -> Option<u64> {
+    let parts = path.split("/")
+    if parts.len() < 2 { return .None }
+    let head = "/${parts[1]}/"
+    for i in g.into[to] {
+        let e = repo.wires[i]
+        if e.kind != .Import || e.uses.is_empty() || done.contains(e.from) || test_like(repo.files[e.from].path) { continue }
+        for r in repo.files[e.from].facts.routes { if r.path.starts_with(head) { return .Some(e.from) } }
+    }
+    .None
+}
+
+/// The file that really sends a request. A path kept in a constant belongs to whoever uses the name, not to the file that holds it.
+priv fn sender(repo: atlas.graph.Repo, g: Graph, from: u64, path: str, done: Set<u64>) -> u64 {
+    let name = ""
+    for c in repo.files[from].facts.consts { if c.path == path { name = c.name.clone() } }
+    if name.is_empty() { return from }
+    let queue: Vec<u64> = [from]
+    let next: u64 = 0
+    while next < queue.len() && next < 40 {
+        let at = queue[next]
+        next += 1
+        for i in g.into[at] {
+            let e = repo.wires[i]
+            if e.kind != .Import || !e.uses.contains(name) || done.contains(e.from) || queue.contains(e.from) { continue }
+            let f = repo.files[e.from]
+            let serves = false
+            for r in f.facts.routes { if r.path == path { serves = true } }
+            if serves || test_like(f.path) { continue }
+            if !passes_on(f) { return e.from }
+            queue.push(e.from)
+        }
+    }
+    from
+}
+
+priv fn step(repo: atlas.graph.Repo, f: u64) -> Step { Step { file: .Some(f), box_ix: repo.files[f].box_ix } }
+
+/// The steps that lead to the file `door`, first step first, and whether a request inside the repository is one of them.
+priv fn trace(repo: atlas.graph.Repo, g: Graph, door: u64) -> (Vec<Step>, bool) {
+    // Built from the door backwards.
+    let back: Vec<Step> = []
+    let done: Set<u64> = Set.new()
+    let cur = door
+    let hops: u64 = 0
+    loop {
+        let w = climb(repo, g, cur, done)
+        let hit: Option<(u64, u64)> = if hops < HOPS { asked(repo, g, w, done) } else { .None }
+        let .Some(found) = hit else {
+            // No request leads here, so this is a way of imports from a screen, or from a file that nothing imports.
+            let start: Option<u64> = .None
+            for at in w.order { if start.is_none() && screen(repo.files[at].path) { start = .Some(at) } }
+            for at in w.order { if start.is_none() && g.into[at].is_empty() && !test_like(repo.files[at].path) { start = .Some(at) } }
+            let path = trail(w, start ?? w.order[w.order.len() - 1])
+            // The file the way starts at stays, even when all it does is import.
+            for i in 0..path.len() { let f = path[path.len() - 1 - i]; add(repo, mut back, mut done, f, i + 1 == path.len() || f == door) }
+            break
+        }
+        let (at, wire) = found
+        let e = repo.wires[wire]
+        let asked_path = if e.uses.is_empty() { "" } else { e.uses[0].clone() }
+        let path = trail(w, at)
+        for i in 0..path.len() { let f = path[path.len() - 1 - i]; add(repo, mut back, mut done, f, f == door) }
+        if dispatcher(repo, g, at, asked_path, done) is .Some(d) {
+            add(repo, mut back, mut done, d, false)
+            back[back.len() - 1].line = route_line(repo.files[d], asked_path)
+        } else if !back.is_empty() {
+            back[back.len() - 1].line = route_line(repo.files[at], asked_path)
+        }
+        let from = sender(repo, g, e.from, asked_path, done)
+        if done.contains(from) { break }
+        let s = step(repo, from)
+        s.note = asked_path.clone()
+        if from == e.from { for c in repo.files[from].facts.calls { if c.path == asked_path && s.line == 0 { s.line = c.line } } }
+        done.insert(from)
+        back.push(move s)
+        hops += 1
+        cur = from
+        // The sender is a step already. What leads to it comes next.
+        let above = climb(repo, g, cur, done)
+        if screen(repo.files[cur].path) && asked(repo, g, above, done).is_none() { break }
+    }
+    let out: Vec<Step> = []
+    while !back.is_empty() { out.push(back.pop() ?? Step { box_ix: 0 }) }
+    labelled(repo, mut out)
+    (move out, hops > 0)
+}
+
+/// Adds file `f` above the steps so far, unless it is one already or only passes things on from the middle of the way.
+priv fn add(repo: atlas.graph.Repo, mut back: Vec<Step>, mut done: Set<u64>, f: u64, keep: bool) {
+    if !done.insert(f) { return }
+    if !keep && passes_on(repo.files[f]) { return }
+    back.push(step(repo, f))
+}
+
+priv fn route_line(f: atlas.graph.File, path: str) -> u64 {
+    for r in f.facts.routes { if r.path == path { return r.line } }
+    0
+}
+
+/// Puts the words an agent wrote for a link between two boxes on the step that takes it.
+priv fn labelled(repo: atlas.graph.Repo, mut steps: Vec<Step>) {
+    for i in 1..steps.len() {
+        if !steps[i - 1].note.is_empty() || steps[i - 1].box_ix == steps[i].box_ix { continue }
+        steps[i - 1].note = label(repo, steps[i - 1].box_ix, repo.boxes[steps[i].box_ix].id)
+    }
+}

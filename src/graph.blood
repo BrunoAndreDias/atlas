@@ -47,6 +47,8 @@ pub struct Repo {
     /// Every outside service the code uses, hidden or not, so an agent can still name a hidden one.
     services: Vec<str> = []
     packages: Vec<str> = []
+    /// How the code reaches each outside service, worked out once when it is read.
+    ways: Vec<atlas.route.Way> = []
     tests: u64 = 0
     lines: u64 = 0
 }
@@ -122,8 +124,11 @@ pub fn build(name: str, root: str, move tree: atlas.scan.Tree, over: atlas.notes
     }
     group(mut repo, over)
     veil(mut repo, over)
-    link(mut repo, atlas.target.Layout { index: move index, aliases: move aliases, packages: move packages })
+    let layout = atlas.target.Layout { index: move index, aliases: move aliases, packages: move packages }
+    serve_compared(mut repo, layout)
+    link(mut repo, layout)
     dress(mut repo, over)
+    repo.ways = atlas.route.ways(repo)
     repo
 }
 
@@ -190,6 +195,34 @@ pub fn add(mut links: Vec<Link>, mut seen: Map<str, u64>, from: str, to: str, ki
 priv fn veil(mut repo: Repo, over: atlas.notes.Notes) {
     for i in 0..repo.boxes.len() { if repo.boxes[i].files.is_empty() || over.hidden.contains(repo.boxes[i].id) { repo.boxes[i].hidden = true } }
     for i in 0..repo.files.len() { repo.files[i].hidden = repo.boxes[repo.files[i].box_ix].hidden }
+}
+
+/// A file that compares a request with a path kept in a constant serves that path, wherever the constant is declared.
+priv fn serve_compared(mut repo: Repo, layout: atlas.target.Layout) {
+    for k in 0..repo.files.len() {
+        let found: Vec<atlas.facts.Endpoint> = []
+        for c in repo.files[k].facts.compares {
+            if constant(repo.files, layout, k, c.name, 4) is .Some(path) { found.push(atlas.facts.Endpoint { host: "", path: move path, line: c.line }) }
+        }
+        for e in move found {
+            let known = false
+            for r in repo.files[k].facts.routes { if r.path == e.path { known = true } }
+            if !known { repo.files[k].facts.routes.push(move e) }
+        }
+    }
+}
+
+/// The path kept under `name` as file `k` sees it: its own constant, or one it imports, also through files that pass it on.
+priv fn constant(files: [File], layout: atlas.target.Layout, k: u64, name: str, depth: u64) -> Option<str> {
+    for c in files[k].facts.consts { if c.name == name { return .Some(c.path.clone()) } }
+    if depth == 0 { return .None }
+    for m in files[k].facts.imports {
+        if !m.names.contains(name) { continue }
+        for hit in layout.of_import(files[k].path, m) {
+            if hit.0 is .File { at } { if constant(files, layout, at, name, depth - 1) is .Some(path) { return .Some(move path) } }
+        }
+    }
+    .None
 }
 
 priv fn link(mut repo: Repo, layout: atlas.target.Layout) {

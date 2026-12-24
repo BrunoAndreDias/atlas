@@ -705,3 +705,221 @@ test "hiding the only box of a repository goes to the overview, which does not o
         assert s.nav.place() is .World
     }
 }
+/// The overview of two repositories, one with a way out.
+priv fn spread() -> State needs { std.tasks.Tasks } {
+    let shop = atlas.graph.build("shop", "/shop", atlas.scan.Tree { sources: [
+        src("src/app/main.ts", "import { save } from '../db/db'"), src("src/db/db.ts", "import 'node:sqlite'\nexport const save = 1"),
+    ] }, atlas.notes.Notes {})
+    let docs = atlas.graph.build("docs", "/docs", atlas.scan.Tree { sources: [src("src/a.ts", "export const a = 1")] }, atlas.notes.Notes {})
+    let s = State {}
+    s.nav.load([move shop, move docs])
+    show(mut s, .World, .None)
+    settle(mut s)
+    s
+}
+
+priv fn words(s: State) -> str {
+    let out: Vec<str> = []
+    for n in atlas.panel.build(s) { out.push(if n.side.is_empty() { n.text.clone() } else { "${n.text} ${n.side}" }) }
+    std.text.join(out, " | ")
+}
+
+test "the notes keep the ways out of the repository last pointed at, and Escape lets go of it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = spread()
+        assert s.notes_open && words(s).starts_with("Ways out")
+        let (x, y) = middle(s, "shop")
+        tell(mut s, .Move { x, y, w: 1200.0, h: 700.0 })
+        assert words(s) == "shop | 1 way out | To SQLite | App main.ts | Db db.ts:1 | SQLite"
+        tell(mut s, .Leave)
+        assert s.pointed == "shop" && words(s).starts_with("shop")
+        tell(mut s, .PointRoute { at: .Some(0) })
+        assert s.route == .Some(0)
+        tell(mut s, .Back)
+        assert s.pointed == "" && words(s).starts_with("Ways out")
+    }
+}
+test "a repository with a way out opens cut open, then whole, and Escape goes back one step at a time" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = spread()
+        let (x, y) = middle(s, "shop")
+        tell(mut s, .Down { x, y })
+        tell(mut s, .Up { x, y, w: 1200.0, h: 700.0 })
+        settle(mut s)
+        assert s.nav.place() is .Out { repo } && repo == "shop"
+        assert s.notes_open && words(s).starts_with("shop | 1 way out")
+        tell(mut s, .Full)
+        settle(mut s)
+        assert s.nav.place() is .Repo { .. } && !s.notes_open
+        tell(mut s, .Back)
+        settle(mut s)
+        assert s.nav.place() is .Out { .. }
+        // A file of the opened box leads into the box.
+        let (fx, fy) = middle(s, "src/db/db.ts")
+        tell(mut s, .Down { x: fx, y: fy })
+        tell(mut s, .Up { x: fx, y: fy, w: 1200.0, h: 700.0 })
+        settle(mut s)
+        assert s.nav.place() is .Inside { box_id, .. } && box_id == "db"
+        // A box opened from the cutaway goes back to it.
+        tell(mut s, .Back)
+        settle(mut s)
+        assert s.nav.place() is .Out { .. }
+        tell(mut s, .Back)
+        settle(mut s)
+        assert s.nav.place() is .World
+    }
+}
+test "a repository with no way out opens its whole map" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = spread()
+        let (x, y) = middle(s, "docs")
+        tell(mut s, .Down { x, y })
+        tell(mut s, .Up { x, y, w: 1200.0, h: 700.0 })
+        settle(mut s)
+        assert s.nav.place() is .Repo { repo } && repo == "docs"
+        tell(mut s, .Back)
+        settle(mut s)
+        assert s.nav.place() is .World
+    }
+}
+priv fn press(mut s: State, id: str) needs { std.sys.Fs, std.tasks.Tasks } {
+    let (x, y) = middle(s, id)
+    tell(mut s, .Down { x, y })
+    tell(mut s, .Up { x, y, w: 1200.0, h: 700.0 })
+    settle(mut s)
+}
+
+priv fn hover(mut s: State, id: str) needs { std.sys.Fs, std.tasks.Tasks } {
+    let (x, y) = middle(s, id)
+    tell(mut s, .Move { x, y, w: 1200.0, h: 700.0 })
+}
+
+priv fn back(mut s: State) needs { std.sys.Fs, std.tasks.Tasks } { tell(mut s, .Back); settle(mut s) }
+
+test "letting go of a lit file leaves the ways out beside the cutaway" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = spread()
+        show(mut s, .Inside { repo: "shop", box_id: "db", prefix: "" }, .None)
+        settle(mut s)
+        tell(mut s, .Changes { repo: "shop", path: "src/db/db.ts" })
+        tell(mut s, .Open { repo: "shop", box_id: "" })
+        settle(mut s)
+        assert s.nav.place() is .Out { .. } && s.notes_open && words(s).starts_with("shop | 1 way out")
+        // The file waits unseen, so Escape goes straight out instead of spending a press on it.
+        back(mut s)
+        assert s.nav.place() is .World && s.notes_open
+    }
+}
+test "the repository just left is the one the overview holds, whichever way it was opened" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = spread()
+        hover(mut s, "shop")
+        tell(mut s, .Open { repo: "docs", box_id: "" })
+        settle(mut s)
+        back(mut s)
+        assert s.nav.place() is .World && s.pointed == "docs" && words(s).starts_with("docs | No way out")
+        let .Some(i) = held_tile(s) else { assert false; return }
+        assert s.nav.scene().tiles[i].id == "docs"
+    }
+}
+test "a clicked service keeps its notes while the pointer crosses repositories, until Escape or a click elsewhere" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = spread()
+        press(mut s, "@SQLite")
+        hover(mut s, "shop")
+        hover(mut s, "docs")
+        assert words(s).starts_with("SQLite | Outside service | Used by | shop")
+        let .Some(i) = held_tile(s) else { assert false; return }
+        assert s.nav.scene().tiles[i].id == "@SQLite"
+        back(mut s)
+        assert s.picked.is_none() && !words(s).starts_with("SQLite")
+        press(mut s, "@SQLite")
+        tell(mut s, .Down { x: 2.0, y: 2.0 })
+        tell(mut s, .Up { x: 2.0, y: 2.0, w: 1200.0, h: 700.0 })
+        assert s.picked.is_none()
+    }
+}
+test "a service clicked in the cutaway shows who uses it, and Escape first closes that" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = spread()
+        press(mut s, "shop")
+        press(mut s, "@SQLite")
+        assert words(s).starts_with("SQLite | Outside service | Used by | db.ts")
+        back(mut s)
+        assert s.nav.place() is .Out { .. } && words(s).starts_with("shop | 1 way out")
+    }
+}
+test "a lit file leaves the cutaway as it is and is still lit on the whole map" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = spread()
+        show(mut s, .Inside { repo: "shop", box_id: "db", prefix: "" }, .None)
+        settle(mut s)
+        tell(mut s, .Changes { repo: "shop", path: "src/db/db.ts" })
+        tell(mut s, .Open { repo: "shop", box_id: "" })
+        settle(mut s)
+        let sc = s.nav.scene()
+        let .Some(c) = sc.cut else { assert false; return }
+        assert !sc.traced && sc.wires.len() == c.ways.len() && !lit(s)
+        tell(mut s, .Full)
+        settle(mut s)
+        assert lit(s) && s.nav.scene().traced
+    }
+}
+test "a box goes back to the screen it was opened from, also by the minus button and by scrolling out" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = spread()
+        press(mut s, "shop")
+        press(mut s, "src/db/db.ts")
+        tell(mut s, .Zoom { by: 0.74 })
+        settle(mut s)
+        assert s.nav.place() is .Out { .. }
+        press(mut s, "src/db/db.ts")
+        leave(mut s)
+        assert s.nav.place() is .Out { .. }
+        tell(mut s, .Full)
+        settle(mut s)
+        press(mut s, "db")
+        assert s.nav.place() is .Inside { .. }
+        back(mut s)
+        assert s.nav.place() is .Repo { .. }
+    }
+}
+test "a way of more than seven steps keeps both its ends and counts the middle" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let sources: Vec<atlas.scan.Source> = []
+        for i in 0..10u64 {
+            let text = if i < 9 { "import { f } from '../m${i + 1}/f${i + 1}'\nexport function f() {}" } else { "import 'node:sqlite'\nexport function f() {}" }
+            sources.push(atlas.scan.Source { path: "src/m$i/f$i.ts", bytes: std.bytes.of_str(text) })
+        }
+        let s = State {}
+        s.nav.load([atlas.graph.build("long", "/long", atlas.scan.Tree { sources: move sources }, atlas.notes.Notes {})])
+        show(mut s, .Out { repo: "long" }, .None)
+        settle(mut s)
+        assert words(s) == "long | 1 way out | To SQLite | M0 f0.ts | M1 f1.ts | 4 more steps | M6 f6.ts | M7 f7.ts | M8 f8.ts | M9 f9.ts:1 | SQLite"
+    }
+}
+test "reading the code again lets go of the way out under the pointer" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = spread()
+        show(mut s, .Out { repo: "shop" }, .None)
+        settle(mut s)
+        tell(mut s, .PointRoute { at: .Some(0) })
+        s.nav.reread(.None, s.picked)
+        follow(mut s)
+        assert s.route.is_none()
+    }
+}
+test "a clicked repository with nothing to show does not stop the pointer picking others" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let shop = atlas.graph.build("shop", "/shop", atlas.scan.Tree { sources: [src("src/db/db.ts", "import 'node:sqlite'")] }, atlas.notes.Notes {})
+        let none = atlas.graph.build("none", "/none", atlas.scan.Tree { sources: [src("src/a.ts", "export const a = 1")] }, atlas.notes.Notes { hidden: ["src"] })
+        let s = State {}
+        s.nav.load([move shop, move none])
+        show(mut s, .World, .None)
+        settle(mut s)
+        assert atlas.scene.blank(s.nav.repos, "none")
+        press(mut s, "none")
+        hover(mut s, "shop")
+        assert s.picked.is_none() && s.pointed == "shop" && words(s).starts_with("shop | 1 way out")
+    }
+}

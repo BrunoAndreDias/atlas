@@ -180,3 +180,24 @@ priv fn changes(r: atlas.graph.Repo, f: u64) -> str {
     if hidden > 0 { out.push("$hidden in hidden boxes\n") }
     out
 }
+
+/// Every way out of a repository, one step a line.
+pub fn ways(r: atlas.graph.Repo) -> str {
+    if r.ways.is_empty() { return "${r.name}: no way out\n" }
+    let out = "${r.name}: ${atlas.scene.plural(r.ways.len(), "way")} out\n"
+    for w in r.ways {
+        out.push("To ${w.service[1..w.service.len()]}")
+        if !w.verb.is_empty() { out.push(" · ${w.verb}") }
+        out.push("\n")
+        for s in w.steps {
+            out.push("  ${r.boxes[s.box_ix].name}")
+            if s.file is .Some(f) { out.push(" ${r.files[f].path}") }
+            if s.line > 0 { out.push(":${s.line}") }
+            if !s.note.is_empty() { out.push(" | ${s.note}") }
+            if s.door { out.push(" [door]") }
+            out.push("\n")
+        }
+        if w.others > 0 { out.push("  (${atlas.scene.plural(w.others, "other file")} ${if w.others == 1 { "reaches" } else { "reach" }} it too)\n") }
+    }
+    out
+}

@@ -165,3 +165,16 @@ test "a path only a hidden box serves at home is not asked of another repository
         assert across([web, other]).is_empty()
     }
 }
+test "a server that compares a request with an imported path answers it, not the file that passes /api on" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let r = build("shop", "/shop", atlas.scan.Tree { sources: [
+            atlas.scan.Source { path: "server/static.ts", bytes: std.bytes.of_str("if (path.startsWith('/api/')) api()") },
+            atlas.scan.Source { path: "server/storeApi.ts", bytes: std.bytes.of_str("import { STORES_PATH } from '../src/rules'\nif (path === STORES_PATH) send()") },
+            atlas.scan.Source { path: "src/protocol.ts", bytes: std.bytes.of_str("export const STORES_PATH = '/api/stores'") },
+            atlas.scan.Source { path: "src/rules.ts", bytes: std.bytes.of_str("export { STORES_PATH } from './protocol'") },
+        ] }, atlas.notes.Notes {})
+        let answers = ""
+        for w in r.wires { if w.kind == .Request { answers = r.files[w.to].path.clone() } }
+        assert answers == "server/storeApi.ts"
+    }
+}

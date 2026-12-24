@@ -21,9 +21,13 @@ blood build atlas.main --release -o ./atlas
 ./atlas
 ```
 
+Point at a repository on the overview to see its ways out: for each outside service, the steps the code takes from a screen or entry file to the file that reaches it. A plain website does not count as a way out, and test files are not read.
+
+Click a repository with a way out and it opens cut open: only the boxes on those steps, with the box that reaches a service showing its files. "See all boxes" shows the whole map. A repository with no way out opens its whole map at once.
+
 Click a tile to go from all repositories to one, then to a box and its files. Scroll to zoom. Scrolling never opens a tile. Press Esc to go back, or scroll out again once the map fits the window. Coming out of a repository first shows it among its neighbours, and one more step shows the whole map.
 
-In a repository, each box sits left of the boxes it uses. An amber line joins two boxes that call each other. Links that a longer path already shows are hidden until you point at a box.
+In a repository, each box sits left of the boxes it uses, and light runs from the box that uses to the box it uses, more of it where more names are used. An amber line joins two boxes that use each other. Links that a longer path already shows are hidden until you point at a box.
 
 Click a file and choose "If this changes" to light every file that imports or requests it, directly or through other files. The file stays lit when you go out to the repository. Esc clears it. Atlas does not read test files and can miss a link, so a box without light may still depend on the file.
 
@@ -36,7 +40,7 @@ The window is dark. The button at the top right switches to light, and Atlas rem
 | Shift + arrows | Pan |
 | `r` | Read the code again |
 
-`./atlas map [REPO [BOX]]` prints the map as text. `./atlas picture FILE [REPO [BOX]]` saves an image of it. `./atlas map REPO PATH` lists what depends on one file, and `changes:PATH` at the end of `picture` draws it.
+`./atlas map [REPO [BOX]]` prints the map as text, and `./atlas map REPO ways` prints the ways out. `./atlas picture FILE [REPO [BOX]]` saves an image of the map, with `point:REPO` for the overview pointing at a repository and `ways:REPO` for one cut open. `./atlas map REPO PATH` lists what depends on one file, and `changes:PATH` at the end of `picture` draws it.
 
 ## Let an agent improve the map
 

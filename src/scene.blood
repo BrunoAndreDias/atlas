@@ -2,7 +2,8 @@
 namespace atlas.scene
 
 /// Where the reader is. `prefix` narrows a box to one of its folders.
-pub enum Place { World, Repo { repo: str }, Inside { repo: str, box_id: str, prefix: str } }
+/// `Out` is a repository cut open on its ways out, and `Repo` its whole map.
+pub enum Place { World, Out { repo: str }, Repo { repo: str }, Inside { repo: str, box_id: str, prefix: str } }
 
 @derive(Copy, Eq)
 pub enum Role { Main, Outside, Neighbour }
@@ -28,6 +29,8 @@ pub struct Tile {
     glow: Glow = .Off
     /// Shown in place of `sub` while the tile glows.
     say: str = ""
+    /// Drawn at half size, for what is only there to compare with.
+    small: bool = false
 }
 
 /// `two` when the tiles use each other. `back` when the link runs right to left.
@@ -48,6 +51,8 @@ pub struct Scene {
     band: Option<f32> = .None
     /// What does not glow is faded.
     traced: bool = false
+    /// Only a repository cut open has it.
+    cut: Option<atlas.cut.Cut> = .None
 }
 
 const CELL_W: f32 = 236.0
@@ -81,7 +86,7 @@ pub fn tint_for(id: str) -> u64 {
     h % 8
 }
 
-priv fn tile(id: str, name: str, sub: str, icon: str, role: Role) -> Tile {
+pub fn tile(id: str, name: str, sub: str, icon: str, role: Role) -> Tile {
     Tile { id: id.clone(), name: name.clone(), sub: sub.clone(), icon: if icon.is_empty() { icon_for(id) } else { icon.clone() }, tint: tint_for(id), role }
 }
 
@@ -125,6 +130,24 @@ pub fn is_other_repo(repos: [atlas.graph.Repo], home: str, id: str) -> bool {
     id != home && repo_at(repos, id).is_some()
 }
 
+/// Whether the overview has any way out to tell about.
+pub fn any_way_out(repos: [atlas.graph.Repo]) -> bool {
+    for r in repos { if !r.ways.is_empty() { return true } }
+    false
+}
+
+/// Whether a repository opens cut open: it has a way out that the code or an agent shows.
+pub fn leads_out(repos: [atlas.graph.Repo], name: str) -> bool {
+    if blank(repos, name) { return false }
+    if repo_at(repos, name) is .Some(i) { for w in repos[i].ways { if !w.steps.is_empty() { return true } } }
+    false
+}
+
+/// What opening a repository shows first.
+pub fn front(repos: [atlas.graph.Repo], name: str) -> Place {
+    if leads_out(repos, name) { .Out { repo: name.clone() } } else { .Repo { repo: name.clone() } }
+}
+
 /// True when a repository has boxes and every one is hidden, so that its screen would be empty.
 pub fn blank(repos: [atlas.graph.Repo], name: str) -> bool {
     if repo_at(repos, name) is .Some(r) { return !repos[r].boxes.is_empty() && repos[r].shown() == 0 }
@@ -135,6 +158,7 @@ pub fn blank(repos: [atlas.graph.Repo], name: str) -> bool {
 pub fn landing(repos: [atlas.graph.Repo], move at: Place) -> Place {
     let empty = match at {
         .World => false
+        .Out { repo } => blank(repos, repo)
         .Repo { repo } => blank(repos, repo)
         .Inside { repo, .. } => blank(repos, repo)
     }
@@ -144,6 +168,10 @@ pub fn landing(repos: [atlas.graph.Repo], move at: Place) -> Place {
 /// Where a reader has to go instead of `at`, when what it shows is no longer shown.
 pub fn way_out(repos: [atlas.graph.Repo], at: Place) -> Option<Place> {
     if at is .Repo { repo } { if blank(repos, repo) { return .Some(.World) } }
+    if at is .Out { repo } {
+        if blank(repos, repo) || repo_at(repos, repo).is_none() { return .Some(.World) }
+        if !leads_out(repos, repo) { return .Some(.Repo { repo: repo.clone() }) }
+    }
     if at is .Inside { repo, box_id, .. } {
         if blank(repos, repo) { return .Some(.World) }
         if repo_at(repos, repo) is .Some(r) {
@@ -160,8 +188,13 @@ pub fn build(repos: [atlas.graph.Repo], cross: [atlas.graph.Link], at: Place) ->
         atlas.layers.arrange(mut s)
         return s
     }
+    if at is .Out { repo } {
+        let .Some(r) = repo_at(repos, repo) else { return Scene {} }
+        return atlas.cut.build(repos, r)
+    }
     let s = match at {
         .World => world(repos, cross)
+        .Out { .. } => Scene {}
         .Repo { .. } => Scene {}
         .Inside { repo, box_id, prefix } => if repo_at(repos, repo) is .Some(r) { inside(repos[r], box_id, prefix) } else { Scene {} }
     }
