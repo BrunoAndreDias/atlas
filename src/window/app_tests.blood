@@ -993,3 +993,34 @@ test "search closes and forgets its text on every way to another screen" {
         }
     }
 }
+
+test "a zoom that leaves the screen closes the search, and so does the box's name button in one click" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = opened_shop()
+        let out = Msg.Wheel { x: 600.0, y: 350.0, dx: 0.0, dy: 60.0, zoom: false, w: 1200.0, h: 700.0 }
+        for way in [Msg.Out, Msg.Zoom { by: 0.74 }, out.clone()] {
+            show(mut s, .Inside { repo: "shop", box_id: "cart", prefix: "" }, .None)
+            settle(mut s)
+            tell(mut s, .Find)
+            tell(mut s, .Query { text: "bask" })
+            tell(mut s, way.clone())
+            settle(mut s)
+            assert s.nav.place() is .Repo { .. } && !s.searching && s.query == ""
+        }
+        // A zoom that stays on the screen leaves the search open, also on the overview, which has nothing above it.
+        let inward = Msg.Wheel { x: 600.0, y: 350.0, dx: 0.0, dy: -60.0, zoom: false, w: 1200.0, h: 700.0 }
+        for to in [atlas.map.Place.Repo { repo: "shop" }, .World] {
+            show(mut s, to.clone(), .None)
+            settle(mut s)
+            tell(mut s, .Find)
+            tell(mut s, .Query { text: "bask" })
+            for way in [inward.clone(), out.clone(), Msg.Zoom { by: 1.35 }, .Zoom { by: 0.74 }] {
+                tell(mut s, way.clone())
+                settle(mut s)
+                assert s.searching && s.query == "bask"
+            }
+        }
+        tell(mut s, .Zoom { by: 0.74 })
+        assert s.nav.place() is .World && s.searching
+    }
+}

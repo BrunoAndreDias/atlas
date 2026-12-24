@@ -39,3 +39,24 @@ see How everything connects
 gone shop-web · price.ts
 key +
 gone 100%
+# The box's name button leaves the box in one click, and the search goes with it.
+click Search
+type price
+key enter
+see cart.ts
+key /
+type price
+see shop-web · price.ts
+icon arrow.up.left
+gone shop-web · price.ts
+gone cart.ts
+# So does a zoom that leaves the screen.
+click Search
+type price
+key enter
+see cart.ts
+key /
+type price
+icon minus
+gone shop-web · price.ts
+gone cart.ts

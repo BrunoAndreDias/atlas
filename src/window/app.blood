@@ -276,6 +276,9 @@ priv fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, s
 /// Closes the search and forgets its text.
 priv fn close_search(mut s: State) { s.searching = false; s.query = "" }
 
+/// A zoom or a turn of the wheel that left screen `was` takes the search with it.
+priv fn close_on_leaving(mut s: State, move was: atlas.map.Place) { if s.nav.place() != was { close_search(mut s) } }
+
 priv fn act(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, std.tasks.Tasks } {
     match move m {
         .Down { x, y } => { s.down = true; s.dragged = false; s.px = x; s.py = y }
@@ -313,8 +316,8 @@ priv fn act(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, 
             } else if s.nav.frame(s.nav.now, w, h).depth.is_none() { unchoose(mut s) }
         }
         .Leave => { if !s.down { s.hover = .None } }
-        .Wheel { x, y, dx, dy, zoom: _, w, h } => s.nav.wheel(dx, dy, x, y, w, h)
-        .Zoom { by } => s.nav.zoom(by)
+        .Wheel { x, y, dx, dy, zoom: _, w, h } => { let was = s.nav.place().to_owned(); s.nav.wheel(dx, dy, x, y, w, h); close_on_leaving(mut s, move was) }
+        .Zoom { by } => { let was = s.nav.place().to_owned(); s.nav.zoom(by); close_on_leaving(mut s, move was) }
         .Pan { dx, dy } => s.nav.pan(dx, dy)
         .Fit => s.nav.fit()
         .PointRoute { at } => s.route = at
@@ -334,7 +337,10 @@ priv fn act(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, 
                 .Moved => {}
             }
         }
-        .Out => { if lit(s) { s.searching = false; s.nav.up() } else { act(mut s, .Back, mut c) } }
+        .Out => {
+            close_search(mut s)
+            if lit(s) { s.nav.up() } else { act(mut s, .Back, mut c) }
+        }
         .Open { repo, box_id } => {
             close_search(mut s)
             if box_id.is_empty() { let front = atlas.map.front(s.nav.repos, repo); s.nav.show(move front, .None) } else { s.nav.show(.Inside { repo: move repo, box_id: move box_id, prefix: "" }, .None) }

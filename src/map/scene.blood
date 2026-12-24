@@ -3,6 +3,7 @@ namespace atlas.map
 
 /// Where the reader is. `prefix` narrows a box to one of its folders.
 /// `Out` is a repository cut open on its ways out, and `Repo` its whole map.
+@derive(Eq)
 pub enum Place { World, Out { repo: str }, Repo { repo: str }, Inside { repo: str, box_id: str, prefix: str } }
 
 @derive(Copy, Eq)
