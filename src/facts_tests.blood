@@ -106,15 +106,23 @@ test "a name counts for the import that binds it there" {
     let two = "async function a() {\n const client = await import('redis')\n client.createClient()\n}\nasync function b() {\n const client = await import('pg')\n new client.Pool()\n}"
     assert used_lines(.Script, two) == "3 7"
     assert used_lines(.Python, "def a():\n    import redis as c\n    c.Redis()\ndef b():\n    import asyncpg as c\n    c.connect()") == "3 6"
-    // Its own parameter, variable or new value is something else.
-    for c in [
-        "import redis from 'redis'\nfunction f(redis) { redis.createClient() }\nconst g = redis => redis.quit()",
-        "import redis from 'redis'\nfunction f() {\n const redis = fake()\n redis.createClient()\n}",
-        "let redis = require('redis')\nredis = fake()\nredis.createClient()",
-    ] {
-        assert used_lines(.Script, c) == "0"
-    }
-    assert used_lines(.Script, "import redis from 'redis'\nfunction f(redis: Fake) { redis.get() }\nredis.createClient()") == "3"
-    assert used_lines(.Python, "import redis\ndef f(redis):\n    redis.Redis()\nredis.Redis()") == "4"
     assert used_lines(.Python, "import redis\nredis = redis.Redis()") == "2"
+}
+
+test "what only looks like a new meaning of a name does not hide its use" {
+    for (c, line) in [
+        ("import Redis from 'ioredis'\nregister(Redis)\napp.get('/', async () => {\n  new Redis()\n})", "4"),
+        ("let Database\ntry {\n  Database = require('better-sqlite3')\n} catch {}\nconst db = new Database('x.db')", "5"),
+        ("let Database\nDatabase = require('better-sqlite3')\n\n\nconst db = new Database('x.db')", "5"),
+        ("import Redis from 'ioredis'\nlet client: Redis = null as any\nexport function get() { return new Redis() }", "3"),
+    ] {
+        assert used_lines(.Script, c) == line
+    }
+    for (c, line) in [
+        ("try:\n    import redis\nexcept ImportError:\n    redis = None\n\nclient = redis.Redis()", "6"),
+        ("import redis\n\ndef make_app():\n    return App(redis=redis.from_url(URL))", "4"),
+        ("import redis\napp = App(\n    redis=None,\n    cache=redis.Redis(),\n)", "4"),
+    ] {
+        assert used_lines(.Python, c) == line
+    }
 }

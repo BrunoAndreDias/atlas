@@ -227,28 +227,8 @@ priv fn required(d: [u8], t: [atlas.lex.Token], at: u64) -> Vec<str> {
     out
 }
 
-/// The stretch of tokens where `name` means one thing. `import` is the import it stands for, and `.None` when
-/// the file declared something of its own under that name.
-priv struct Bind { name: str, import: Option<u64>, from: u64, end: u64 }
-
-/// The `}` that closes the block token `at` is in, or the end of the file.
-priv fn block_end(d: [u8], t: [atlas.lex.Token], at: u64) -> u64 {
-    let depth: u64 = 0
-    for i in at..t.len() {
-        let w = word(d, t, i)
-        if w == b"{" { depth += 1 } else if w == b"}" {
-            if depth == 0 { return i }
-            depth -= 1
-        }
-    }
-    t.len()
-}
-
-priv fn line_end(t: [atlas.lex.Token], at: u64) -> u64 {
-    let i = at
-    while i < t.len() && t[i].line == t[at].line { i += 1 }
-    i
-}
+/// `name` stands for the import `import` from token `from` on, until another import binds the same name.
+priv struct Bind { name: str, import: u64, from: u64 }
 
 /// The token after the `)` that closes the bracket opened at `at`.
 priv fn past(d: [u8], t: [atlas.lex.Token], at: u64, open: str, close: str) -> u64 {
@@ -321,78 +301,20 @@ priv fn used_in_place(d: [u8], t: [atlas.lex.Token], at: u64, close: u64) -> boo
     called(d, t, j)
 }
 
-/// True when the name at `i` is a parameter, and then the end of what it covers.
-priv fn parameter(d: [u8], t: [atlas.lex.Token], i: u64) -> Option<u64> {
-    let after = word(d, t, i + 1)
-    let arrow = after == b"=" && word(d, t, i + 2) == b">"
-    if arrow { return .Some(if word(d, t, i + 3) == b"{" { block_end(d, t, i + 4) } else { line_end(t, i) }) }
-    let before: [u8] = if i > 0 { word(d, t, i - 1) } else { d[0..0] }
-    if !(before == b"(" || before == b",") || !(after == b")" || after == b"," || after == b":" || after == b"=" || after == b"?") { return .None }
-    // Out to the bracket that holds the list.
-    let depth: u64 = 0
-    let k = i
-    while k > 0 {
-        k -= 1
-        let w = word(d, t, k)
-        if w == b")" || w == b"}" || w == b"]" { depth += 1 } else if w == b"(" || w == b"{" || w == b"[" {
-            if depth == 0 { break }
-            depth -= 1
-        }
-    }
-    if word(d, t, k) != b"(" || (k > 0 && one_of(word(d, t, k - 1), ["if", "while", "switch", "for"])) { return .None }
-    let close = past(d, t, k, "(", ")")
-    // A return type may stand between the list and its body.
-    let j = close
-    while j < t.len() && j < close + 20 && word(d, t, j) != b"{" && word(d, t, j) != b";" && !(word(d, t, j) == b"=" && word(d, t, j + 1) == b">") { j += 1 }
-    if word(d, t, j) == b"=" { return .Some(if word(d, t, j + 2) == b"{" { block_end(d, t, j + 3) } else { line_end(t, i) }) }
-    if word(d, t, j) == b"{" && (word(d, t, close) == b"{" || word(d, t, close) == b":") { return .Some(block_end(d, t, j + 1)) }
-    .None
-}
-
-/// Adds a bind with no import wherever the file declares, takes or assigns one of the imported names itself.
-priv fn shadows(d: [u8], t: [atlas.lex.Token], skip: [(u64, u64)], mut binds: Vec<Bind>) {
-    let names: Set<str> = Set.new()
-    for b in binds { names.insert(b.name.clone()) }
-    let next: u64 = 0
-    for i in 0..t.len() {
-        while next < skip.len() && i >= skip[next].1 { next += 1 }
-        if next < skip.len() && i >= skip[next].0 { continue }
-        if t[i].kind != .Ident { continue }
-        let name = own(word(d, t, i))
-        if !names.contains(name) { continue }
-        let before: [u8] = if i > 0 { word(d, t, i - 1) } else { d[0..0] }
-        if before == b"." { continue }
-        if one_of(before, ["const", "let", "var", "function", "class"]) {
-            binds.push(Bind { name: move name, import: .None, from: i, end: block_end(d, t, i) })
-        } else if parameter(d, t, i) is .Some(end) {
-            binds.push(Bind { name: move name, import: .None, from: i, end })
-        } else if word(d, t, i + 1) == b"=" && word(d, t, i + 2) != b"=" && word(d, t, i + 2) != b">" && !(before == b"{" || before == b",") {
-            // What stands to the right still means the old thing.
-            binds.push(Bind { name: move name, import: .None, from: line_end(t, i), end: block_end(d, t, i) })
-        }
-    }
-}
-
-/// Notes on each import the first line that builds or calls what it gave. A name belongs to the latest bind
-/// around it. `skip` marks the tokens of the import lines.
+/// Notes on each import the first line that builds or calls what it gave. A name belongs to the latest import
+/// that bound it, and `binds` are in the order of the file. `skip` marks the tokens of the import lines.
 priv fn uses(d: [u8], t: [atlas.lex.Token], binds: [Bind], skip: [(u64, u64)], mut f: Facts) {
     if binds.len() == 0 { return }
-    let at: Map<str, Vec<u64>> = Map.new()
-    for b in 0..binds.len() {
-        let list = at.get_cloned(binds[b].name) ?? []
-        list.push(b)
-        at.insert(binds[b].name.clone(), move list)
-    }
+    let bound: Map<str, u64> = Map.new()
+    let ready: u64 = 0
     let next: u64 = 0
     for i in 0..t.len() {
+        while ready < binds.len() && binds[ready].from <= i { bound.insert(binds[ready].name.clone(), binds[ready].import); ready += 1 }
         while next < skip.len() && i >= skip[next].1 { next += 1 }
         if next < skip.len() && i >= skip[next].0 { continue }
         if t[i].kind != .Ident { continue }
-        let .Some(list) = at.get_cloned(own(word(d, t, i))) else { continue }
-        let best: Option<u64> = .None
-        for b in list { if binds[b].from <= i && i < binds[b].end { if best.is_none() || binds[b].from >= binds[best ?? 0].from { best = .Some(b) } } }
-        let .Some(b) = best else { continue }
-        if binds[b].import is .Some(k) { if f.imports[k].used == 0 && used_at(d, t, i) { f.imports[k].used = t[i].line } }
+        let .Some(k) = bound.get_cloned(own(word(d, t, i))) else { continue }
+        if f.imports[k].used == 0 && used_at(d, t, i) { f.imports[k].used = t[i].line }
     }
 }
 
@@ -414,7 +336,7 @@ priv fn script(d: [u8], t: [atlas.lex.Token], mut f: Facts) {
                 let member = i > 0 && word(d, t, i - 1) == b"."
                 if !member && (w == b"import" || w == b"require") && word(d, t, i + 1) == b"(" && is_kind(t, i + 2, .Str) {
                     let k = f.imports.len()
-                    for n in required(d, t, i) { binds.push(Bind { name: n.clone(), import: .Some(k), from: i, end: block_end(d, t, i) }) }
+                    for n in required(d, t, i) { binds.push(Bind { name: n.clone(), import: k, from: i }) }
                     let used = if used_in_place(d, t, i, i + 3) { tok.line } else { 0 }
                     f.imports.push(Import { spec: literal(d, t[i + 2]), names: [], line: tok.line, used })
                     i += 3
@@ -423,7 +345,7 @@ priv fn script(d: [u8], t: [atlas.lex.Token], mut f: Facts) {
                 if !member && depth == 0 && (w == b"import" || w == b"export") {
                     let before = f.imports.len()
                     if module_line(d, t, i, mut f) is .Some(next) {
-                        if f.imports.len() > before { for n in locals(d, t, i, next) { binds.push(Bind { name: n.clone(), import: .Some(before), from: 0, end: t.len() }) } }
+                        if f.imports.len() > before { for n in locals(d, t, i, next) { binds.push(Bind { name: n.clone(), import: before, from: i }) } }
                         skip.push((i, next))
                         i = next
                         continue
@@ -438,7 +360,6 @@ priv fn script(d: [u8], t: [atlas.lex.Token], mut f: Facts) {
         }
         i += 1
     }
-    shadows(d, t, skip, mut binds)
     uses(d, t, binds, skip, mut f)
 }
 
@@ -499,25 +420,6 @@ priv fn declaration(d: [u8], t: [atlas.lex.Token], i: u64, mut f: Facts) {
     f.symbols.push(Symbol { name: own(word(d, t, k)), kind, line: t[i].line, exported })
 }
 
-/// How far from the margin token `i` starts.
-priv fn indent(d: [u8], t: [atlas.lex.Token], i: u64) -> u64 {
-    let k = t[i].start
-    while k > 0 && d[k - 1] != '\n' { k -= 1 }
-    t[i].start - k
-}
-
-/// Where the block indented by `col` around token `at` ends: the first later line that starts further left.
-priv fn dedent(d: [u8], t: [atlas.lex.Token], at: u64, col: u64) -> u64 {
-    if col == 0 { return t.len() }
-    for i in at + 1..t.len() {
-        if t[i].line == t[i - 1].line { continue }
-        let w = word(d, t, i)
-        if w == b")" || w == b"]" || w == b"}" { continue }
-        if indent(d, t, i) < col { return i }
-    }
-    t.len()
-}
-
 /// The binds of the Python import statement between tokens `at` and `end`, whose first import is `first`.
 priv fn python_binds(d: [u8], t: [atlas.lex.Token], at: u64, end: u64, first: u64, mut binds: Vec<Bind>) {
     let from = word(d, t, at) == b"from"
@@ -526,12 +428,11 @@ priv fn python_binds(d: [u8], t: [atlas.lex.Token], at: u64, end: u64, first: u6
     let i = at + 1
     let name = ""
     let dotted_on = false
-    let stop = dedent(d, t, at, indent(d, t, at))
     while i < end {
         let w = word(d, t, i)
         if from && !past_import { past_import = w == b"import" }
         else if w == b"," {
-            if !name.is_empty() { binds.push(Bind { name: move name, import: .Some(part), from: at, end: stop }) }
+            if !name.is_empty() { binds.push(Bind { name: move name, import: part, from: at }) }
             name = ""
             dotted_on = false
             if !from { part += 1 }
@@ -542,32 +443,7 @@ priv fn python_binds(d: [u8], t: [atlas.lex.Token], at: u64, end: u64, first: u6
         else { dotted_on = false }
         i += 1
     }
-    if !name.is_empty() { binds.push(Bind { name: move name, import: .Some(part), from: at, end: stop }) }
-}
-
-/// Adds a bind with no import where a parameter or an assignment takes one of the imported names.
-priv fn python_shadows(d: [u8], t: [atlas.lex.Token], skip: [(u64, u64)], mut binds: Vec<Bind>) {
-    let names: Set<str> = Set.new()
-    for b in binds { names.insert(b.name.clone()) }
-    let next: u64 = 0
-    let def: u64 = 0
-    let inside: u64 = 0
-    for i in 0..t.len() {
-        let w = word(d, t, i)
-        if w == b"def" { def = i; inside = 0 }
-        if t[def].line <= t[i].line { if w == b"(" { inside += 1 } else if w == b")" && inside > 0 { inside -= 1 } }
-        while next < skip.len() && i >= skip[next].1 { next += 1 }
-        if next < skip.len() && i >= skip[next].0 { continue }
-        if t[i].kind != .Ident || !names.contains(own(w)) { continue }
-        let before: [u8] = if i > 0 { word(d, t, i - 1) } else { d[0..0] }
-        if before == b"." { continue }
-        let after = word(d, t, i + 1)
-        if inside > 0 && word(d, t, def) == b"def" && (before == b"(" || before == b"," || before == b"*") && (after == b")" || after == b"," || after == b":" || after == b"=") {
-            binds.push(Bind { name: own(w), import: .None, from: i, end: dedent(d, t, def, indent(d, t, def) + 1) })
-        } else if (i == 0 || t[i - 1].line != t[i].line) && after == b"=" && word(d, t, i + 2) != b"=" {
-            binds.push(Bind { name: own(w), import: .None, from: line_end(t, i), end: dedent(d, t, i, indent(d, t, i)) })
-        }
-    }
+    if !name.is_empty() { binds.push(Bind { name: move name, import: part, from: at }) }
 }
 
 priv fn python(d: [u8], t: [atlas.lex.Token], mut f: Facts) {
@@ -606,7 +482,6 @@ priv fn python(d: [u8], t: [atlas.lex.Token], mut f: Facts) {
         }
         i += 1
     }
-    python_shadows(d, t, skip, mut binds)
     uses(d, t, binds, skip, mut f)
 }
 
