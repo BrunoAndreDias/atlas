@@ -90,11 +90,15 @@ priv fn path_problem(r: atlas.graph.Repo, rest: str) -> Option<str> {
     .None
 }
 
-priv fn file_problem(r: atlas.graph.Repo, rest: str) -> Option<str> {
+priv fn file_problem(r: atlas.graph.Repo, saved: atlas.notes.Notes, rest: str) -> Option<str> {
     let cells = rest.split("|")
     let path = cells[0].trim().clone()
-    if cells.len() < 2 || path.is_empty() || cells[1].trim().is_empty() { return .Some("write it as file PATH | what it does") }
+    if cells.len() < 2 || path.is_empty() { return .Some("write it as file PATH | what it does") }
     let all: Vec<str> = []
+    // A saved line can be taken back after its file is gone.
+    if cells[1].trim().is_empty() {
+        for x in saved.files { if x.path == path { return .None } }
+    }
     for f in r.files {
         if f.path == path { return .None }
         all.push(f.path.clone())
@@ -116,12 +120,12 @@ priv fn hide_problem(r: atlas.graph.Repo, linked: [str], id: str) -> Option<str>
 }
 
 /// `linked` holds the services named by saved links and by the links accepted so far.
-priv fn problem(r: atlas.graph.Repo, far: Far, linked: [str], line: str, stage: Stage) -> Option<str> {
+priv fn problem(r: atlas.graph.Repo, far: Far, saved: atlas.notes.Notes, linked: [str], line: str, stage: Stage) -> Option<str> {
     let cut = line.find(" ") ?? line.len()
     let verb = line[0..cut].clone()
     let rest = line[cut..line.len()].trim().clone()
     if verb == "box" && stage == .Paths { return path_problem(r, rest) }
-    if verb == "file" && stage == .Paths { return file_problem(r, rest) }
+    if verb == "file" && stage == .Paths { return file_problem(r, saved, rest) }
     if verb == "box" && stage == .Boxes {
         let id = rest.split("|")[0].trim().clone()
         for b in r.boxes { if b.id == id && !b.files.is_empty() { return .None } }
@@ -156,7 +160,7 @@ pub fn sift(text: str, r: atlas.graph.Repo, far: Far, saved: atlas.notes.Notes, 
     for raw in text.lines() {
         let line = raw.trim().clone()
         if line.is_empty() || line.starts_with("#") { continue }
-        if problem(r, far, linked, line, stage) is .Some(reason) { out.bad.push("$line: $reason"); continue }
+        if problem(r, far, saved, linked, line, stage) is .Some(reason) { out.bad.push("$line: $reason"); continue }
         if line.starts_with("link ") {
             if atlas.notes.arrow(line[5..line.len()].clone()) is .Some(a) { if a.to.starts_with("@") { linked.push(a.to.clone()) } }
         }

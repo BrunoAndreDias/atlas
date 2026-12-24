@@ -42,9 +42,7 @@ pub fn add(home: str, folder: str) -> Option<str> needs { std.sys.Fs } fails { s
 
 pub fn notes(home: str, name: str) -> atlas.notes.Notes needs { std.sys.Fs } {
     let text = try { std.sys.Fs.read_text("$home/$name.map")? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
-    let n = atlas.notes.Notes {}
-    let _ = atlas.notes.apply(mut n, text)
-    n
+    atlas.notes.read(text)
 }
 
 pub fn save(home: str, name: str, n: atlas.notes.Notes) needs { std.sys.Fs } fails { std.sys.IoError } {

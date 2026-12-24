@@ -74,6 +74,8 @@ pub fn repo(r: atlas.graph.Repo) -> str {
         if !r.files[f].does.is_empty() { out.push(" \"${r.files[f].does}\"") }
         out.push("\n")
     }
+    if !r.orphans.is_empty() { out.push("notes on files that are gone (remove with: file PATH |)\n") }
+    for p in r.orphans { out.push("$p\n") }
     out
 }
 

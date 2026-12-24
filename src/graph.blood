@@ -49,6 +49,8 @@ pub struct Repo {
     /// Every outside service the code uses, hidden or not, so an agent can still name a hidden one.
     services: Vec<str> = []
     packages: Vec<str> = []
+    /// Paths that have a note but no file, so that an agent can take the note back.
+    orphans: Vec<str> = []
     /// How the code reaches each outside service, worked out once when it is read.
     ways: Vec<atlas.route.Way> = []
     tests: u64 = 0
@@ -311,7 +313,11 @@ priv fn dress(mut repo: Repo, over: atlas.notes.Notes) {
             repo.boxes[i].note = n.note.clone()
         }
     }
-    for n in over.files { for i in 0..repo.files.len() { if repo.files[i].path == n.path { repo.files[i].does = n.text.clone() } } }
+    for n in over.files {
+        let found = false
+        for i in 0..repo.files.len() { if repo.files[i].path == n.path { repo.files[i].does = n.text.clone(); found = true } }
+        if !found { repo.orphans.push(n.path.clone()) }
+    }
     for l in over.links {
         let found = false
         for i in 0..repo.links.len() {
