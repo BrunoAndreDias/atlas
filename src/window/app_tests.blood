@@ -1,0 +1,967 @@
+namespace atlas.window
+
+priv fn src(path: str, text: str) -> atlas.code.Source { atlas.code.Source { path: path.clone(), bytes: std.bytes.of_str(text) } }
+
+/// Saves `lines` to the notes of `repo`, as an agent does while the window is open.
+priv fn edit(home: str, repo: str, lines: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let n = atlas.store.notes(home, repo)
+    assert atlas.notes.apply(mut n, lines).is_empty()
+    atlas.store.save(home, repo, n)?
+}
+
+priv fn opened_shop() -> State needs { std.tasks.Tasks } {
+    let n = atlas.notes.Notes {}
+    let _ = atlas.notes.apply(mut n, "box cart | Basket | | | |")
+    let r = atlas.code.build("shop", "/shop", atlas.code.Tree { sources: [
+        src("src/app/main.ts", "import { a } from '../cart/cart'"), src("src/cart/cart.ts", "import { b } from '../db/db'\nexport const a = 1"), src("src/db/db.ts", "export const b = 1"),
+    ] }, n)
+    let s = State {}
+    s.nav.load([move r])
+    show(mut s, .Repo { repo: "shop" }, .None)
+    settle(mut s)
+    s
+}
+
+/// What the map shows, read from the same answer the window draws.
+priv fn sights(s: State, now: u64, w: f32, h: f32) -> (atlas.map.Sight, Option<atlas.map.Sight>) { let f = s.nav.frame(now, w, h); (f.sight, f.left) }
+priv fn camera(s: State) -> atlas.map.Camera { s.nav.frame(s.nav.now, 1200.0, 700.0).camera }
+priv fn came(s: State) -> Option<u64> { s.nav.frame(s.nav.now, 1200.0, 700.0).came }
+priv fn depth(s: State) -> Option<f32> { s.nav.frame(s.nav.now, 1200.0, 700.0).depth }
+
+priv fn settle(mut s: State) {
+    // The wheel comes to rest first, and then the map does.
+    for _ in 0..3 { s.nav.now += 3_000_000_000; land(mut s) }
+}
+
+priv fn tell(mut s: State, move m: Msg) needs { std.sys.Fs, std.tasks.Tasks } {
+    let c = ui.Cmds.new<Msg>()
+    on(mut s, move m, mut c)
+}
+
+priv fn middle(s: State, id: str) -> (f32, f32) {
+    for t in s.nav.scene().tiles { if t.id == id { let (x, y) = atlas.map.spot(t); return sights(s, s.nav.now, 1200.0, 700.0).0.to(x, y) } }
+    (0.0, 0.0)
+}
+
+test "clicking a tile goes inside and Escape comes back" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = opened_shop()
+        let (x, y) = middle(s, "cart")
+        tell(mut s, .Down { x, y })
+        tell(mut s, .Up { x, y, w: 1200.0, h: 700.0 })
+        settle(mut s)
+        assert s.nav.place() is .Inside { box_id, .. } && box_id == "cart"
+        tell(mut s, .Back)
+        settle(mut s)
+        assert s.nav.place() is .Repo { .. }
+        tell(mut s, .Back)
+        settle(mut s)
+        assert s.nav.place() is .World && came(s).is_none()
+    }
+}
+priv fn wheel(mut s: State, x: f32, y: f32, dy: f32, n: u64) needs { std.sys.Fs, std.tasks.Tasks } {
+    for _ in 0..n { s.nav.now += 16_000_000; tell(mut s, .Wheel { x, y, dx: 0.0, dy, zoom: false, w: 1200.0, h: 700.0 }) }
+}
+
+test "scrolling in only zooms, on a tile and on the overview, and a click still goes inside" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = opened_shop()
+        let (x, y) = middle(s, "db")
+        wheel(mut s, x, y, -60.0, 60)
+        settle(mut s)
+        assert s.nav.place() is .Repo { .. } && depth(s).is_none() && camera(s).z == 6.0
+        let (x2, y2) = middle(s, "db")
+        assert near(x, x2) && near(y, y2)
+        tell(mut s, .Down { x, y })
+        tell(mut s, .Up { x, y, w: 1200.0, h: 700.0 })
+        settle(mut s)
+        assert s.nav.place() is .Inside { box_id, .. } && box_id == "db"
+        tell(mut s, .World)
+        settle(mut s)
+        let (rx, ry) = middle(s, "shop")
+        wheel(mut s, rx, ry, -60.0, 60)
+        settle(mut s)
+        assert s.nav.place() is .World && camera(s).z == 6.0
+    }
+}
+test "scrolling out stops when the map fits, and a new scroll goes up a level" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = opened_shop()
+        wheel(mut s, 300.0, 200.0, -60.0, 5)
+        wheel(mut s, 300.0, 200.0, 60.0, 60)
+        settle(mut s)
+        assert s.nav.place() is .Repo { .. } && camera(s).z == 1.0
+        wheel(mut s, 300.0, 200.0, 60.0, 6)
+        settle(mut s)
+        assert s.nav.place() is .World
+    }
+}
+test "scrolling in right after leaving a screen does not go back into it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for pause in [20_000_000u64, 300_000_000, 700_000_000] {
+            let s = opened_shop()
+            tell(mut s, .Open { repo: "shop", box_id: "cart" })
+            settle(mut s)
+            tell(mut s, .Back)
+            s.nav.now += pause
+            wheel(mut s, 600.0, 350.0, -40.0, 90)
+            settle(mut s)
+            assert s.nav.place() is .Repo { .. } && camera(s).z > 1.0
+        }
+        let s = opened_shop()
+        tell(mut s, .Open { repo: "shop", box_id: "cart" })
+        settle(mut s)
+        wheel(mut s, 600.0, 350.0, 60.0, 20)
+        wheel(mut s, 600.0, 350.0, -40.0, 90)
+        settle(mut s)
+        assert s.nav.place() is .Repo { .. } && camera(s).z > 1.0
+    }
+}
+test "scrolling back in after a short pause returns to the screen, and rings no box on it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = opened_shop()
+        s.nav.repos.push(atlas.code.build("till", "/till", atlas.code.Tree { sources: [src("a/a.ts", "")] }, atlas.notes.Notes {}))
+        wheel(mut s, 600.0, 350.0, 40.0, 1)
+        assert came(s).is_some()
+        s.nav.now += 200_000_000
+        wheel(mut s, 600.0, 350.0, -40.0, 1)
+        settle(mut s)
+        assert s.nav.place() is .Repo { .. } && came(s).is_none()
+    }
+}
+test "zooming in on the overview removes the ring" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = opened_shop()
+        s.nav.repos.push(atlas.code.build("till", "/till", atlas.code.Tree { sources: [src("a/a.ts", "")] }, atlas.notes.Notes {}))
+        tell(mut s, .Back)
+        settle(mut s)
+        assert came(s).is_some()
+        wheel(mut s, 600.0, 350.0, -40.0, 1)
+        assert s.nav.place() is .World && came(s).is_none()
+    }
+}
+test "a small scroll right after a click does not cancel it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = opened_shop()
+        let (x, y) = middle(s, "cart")
+        tell(mut s, .Down { x, y })
+        tell(mut s, .Up { x, y, w: 1200.0, h: 700.0 })
+        wheel(mut s, x, y, -5.0, 1)
+        settle(mut s)
+        assert s.nav.place() is .Inside { .. }
+    }
+}
+test "dragging moves the map and does not open a tile" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = opened_shop()
+        let (x, y) = middle(s, "cart")
+        let before = camera(s).x
+        tell(mut s, .Down { x, y })
+        tell(mut s, .Move { x: x + 50.0, y, w: 1200.0, h: 700.0 })
+        tell(mut s, .Up { x: x + 50.0, y, w: 1200.0, h: 700.0 })
+        settle(mut s)
+        assert s.nav.place() is .Repo { .. } && camera(s).x < before
+    }
+}
+/// Rolls the wheel for `n` events of 16 ms and returns the largest change of speed between two frames of 8 ms, as a part of the way per second.
+priv fn rolled(mut s: State, n: u64, dy: f32, at: str) -> f32 needs { std.sys.Fs, std.tasks.Tasks } {
+    let (x, y) = middle(s, at)
+    let last: Option<f32> = .None
+    let speed: f32 = 0.0
+    let jolt: f32 = 0.0
+    for i in 0..300u64 {
+        s.nav.now += 8_000_000
+        if i % 2 == 0 && i / 2 < n { tell(mut s, .Wheel { x, y, dx: 0.0, dy, zoom: false, w: 1200.0, h: 700.0 }) } else { land(mut s) }
+        let .Some(d) = depth(s) else { last = .None; continue }
+        if last is .Some(before) {
+            let v = (d - before) / 0.008
+            if (v - speed).abs() > jolt { jolt = (v - speed).abs() }
+            speed = v
+        }
+        last = .Some(d)
+    }
+    jolt
+}
+test "the wheel leaves a screen without jolts, also when it lets go" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = opened_shop()
+        tell(mut s, .Open { repo: "shop", box_id: "cart" })
+        settle(mut s)
+        assert rolled(mut s, 6, 35.0, "cart") < 0.35
+        assert s.nav.place() is .Repo { .. } && depth(s).is_none()
+    }
+}
+test "a touch of the wheel goes back to where it was" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = opened_shop()
+        tell(mut s, .Open { repo: "shop", box_id: "cart" })
+        settle(mut s)
+        let _ = rolled(mut s, 1, 10.0, "cart")
+        assert s.nav.place() is .Inside { .. } && depth(s).is_none()
+    }
+}
+test "turning the wheel back early returns to the screen without a jump" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = opened_shop()
+        tell(mut s, .Open { repo: "shop", box_id: "cart" })
+        settle(mut s)
+        wheel(mut s, 600.0, 350.0, 40.0, 4)
+        let (outer, before) = sights(s, s.nav.now, 1200.0, 700.0)
+        let .Some(inner) = before else { assert false; return }
+        tell(mut s, .Wheel { x: 600.0, y: 350.0, dx: 0.0, dy: -40.0, zoom: false, w: 1200.0, h: 700.0 })
+        let (inner2, after) = sights(s, s.nav.now, 1200.0, 700.0)
+        let .Some(outer2) = after else { assert false; return }
+        assert near(outer.x, outer2.x) && near(outer.k * 100.0, outer2.k * 100.0) && near(inner.y, inner2.y)
+        wheel(mut s, 600.0, 350.0, -40.0, 4)
+        settle(mut s)
+        assert s.nav.place() is .Inside { .. }
+    }
+}
+test "coming out of a repository keeps it in the middle first, and then shows the whole map" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = opened_shop()
+        s.nav.repos.push(atlas.code.build("till", "/till", atlas.code.Tree { sources: [src("a/a.ts", "")] }, atlas.notes.Notes {}))
+        tell(mut s, .Back)
+        settle(mut s)
+        assert s.nav.place() is .World && came(s) == .Some(0)
+        let (x, y) = middle(s, "shop")
+        assert near(x, 600.0) && near(y, atlas.map.middle(700.0))
+        tell(mut s, .Back)
+        settle(mut s)
+        assert camera(s).z == 1.0 && came(s).is_none()
+    }
+}
+test "Escape twice in a row goes out two levels" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = opened_shop()
+        tell(mut s, .Open { repo: "shop", box_id: "cart" })
+        settle(mut s)
+        tell(mut s, .Back)
+        s.nav.now += 100_000_000
+        tell(mut s, .Back)
+        settle(mut s)
+        assert s.nav.place() is .World
+    }
+}
+test "search finds a box by name and by the files in it, and Enter opens it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = opened_shop()
+        tell(mut s, .Find)
+        tell(mut s, .Query { text: "bask" })
+        assert search(s).len() == 1
+        tell(mut s, .Query { text: "db.ts" })
+        assert search(s)[0].box_id == "db"
+        tell(mut s, .First)
+        assert s.nav.place() is .Inside { box_id, .. } && box_id == "db"
+    }
+}
+
+priv fn near(a: f32, b: f32) -> bool { (a - b).abs() < 0.6 }
+
+test "opening a tile starts where the map was, keeps the inner map on its tile and ends at rest" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = opened_shop()
+        let (x, y) = middle(s, "cart")
+        tell(mut s, .Down { x, y })
+        tell(mut s, .Up { x, y, w: 1200.0, h: 700.0 })
+        let start = s.nav.now
+        for i in 0..101u64 {
+            let (new, before) = sights(s, start + i * 30_000_000, 1200.0, 700.0)
+            let .Some(old) = before else { assert false; return }
+            let drawn = s.nav.frame(s.nav.now, 1200.0, 700.0)
+            let .Some(_) = drawn.depth else { assert false; return }
+            let .Some(tile) = drawn.boards[0].open else { assert false; return }
+            let (tx, ty) = atlas.map.spot(drawn.boards[0].scene.tiles[tile])
+            let (ox, oy) = old.to(tx, ty)
+            let (cx, cy) = atlas.map.centre(s.nav.scene())
+            let (nx, ny) = new.to(cx, cy)
+            assert near(ox, nx) && near(oy, ny)
+            if i == 0 { assert near(ox, x) && near(oy, y) && old.alpha == 1.0 && new.alpha == 0.0 }
+            if i == 100 { assert near(nx, 600.0) && old.alpha == 0.0 && new.alpha == 1.0 }
+        }
+    }
+}
+test "Escape halfway into a tile turns around without a jump" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = opened_shop()
+        let (x, y) = middle(s, "cart")
+        tell(mut s, .Down { x, y })
+        tell(mut s, .Up { x, y, w: 1200.0, h: 700.0 })
+        s.nav.now += 250_000_000
+        let (inner, before) = sights(s, s.nav.now, 1200.0, 700.0)
+        let .Some(outer) = before else { assert false; return }
+        tell(mut s, .Back)
+        let (outer2, after) = sights(s, s.nav.now, 1200.0, 700.0)
+        let .Some(inner2) = after else { assert false; return }
+        assert near(outer.x, outer2.x) && near(outer.k * 100.0, outer2.k * 100.0) && near(inner.x, inner2.x) && near(inner.alpha * 100.0, inner2.alpha * 100.0)
+        settle(mut s)
+        assert s.nav.place() is .Repo { .. } && depth(s).is_none()
+    }
+}
+test "among files the wheel only zooms, and the point under the pointer stays in place on every frame" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = opened_shop()
+        tell(mut s, .Open { repo: "shop", box_id: "cart" })
+        settle(mut s)
+        let (before, _) = sights(s, s.nav.now, 1200.0, 700.0)
+        let mx = (300.0 - before.x) / before.k
+        for _ in 0..4 {
+            tell(mut s, .Wheel { x: 300.0, y: 200.0, dx: 0.0, dy: -30.0, zoom: false, w: 1200.0, h: 700.0 })
+            for _ in 0..3 {
+                s.nav.now += 9_000_000
+                let (v, _) = sights(s, s.nav.now, 1200.0, 700.0)
+                assert near(v.to(mx, 0.0).0, 300.0)
+            }
+        }
+        assert camera(s).z > 1.3
+    }
+}
+test "a wheel that keeps rolling out after a change of screen does not leave the new one" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = opened_shop()
+        tell(mut s, .Open { repo: "shop", box_id: "cart" })
+        settle(mut s)
+        wheel(mut s, 600.0, 350.0, 40.0, 90)
+        settle(mut s)
+        assert s.nav.place() is .Repo { .. } && camera(s).z == 1.0
+    }
+}
+
+/// A box with two levels of crowded folders, open on the inner one.
+priv fn deep() -> State needs { std.tasks.Tasks } {
+    let files: Vec<atlas.code.Source> = []
+    for i in 0..30u64 { files.push(src("src/big/a/b/f${i}.ts", "")); files.push(src("src/big/a/g${i}.ts", "")); files.push(src("src/big/h${i}.ts", "")) }
+    // Enough other code that `big` stays one box.
+    for i in 0..40u64 { for d in ["one", "two", "three", "four"] { files.push(src("src/$d/f${i}.ts", "")) } }
+    let s = State {}
+    s.nav.load([atlas.code.build("shop", "/shop", atlas.code.Tree { sources: move files }, atlas.notes.Notes {})])
+    for prefix in ["", "src/big/a", "src/big/a/b"] { show(mut s, .Inside { repo: "shop", box_id: "big", prefix: prefix.clone() }, .None); settle(mut s) }
+    s
+}
+test "scrolling out of a folder two levels down goes to its box, and a touch goes back" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = deep()
+        assert s.nav.scene().tiles.len() == 30
+        wheel(mut s, 600.0, 350.0, 10.0, 1)
+        settle(mut s)
+        assert s.nav.place() is .Inside { prefix, .. } && prefix == "src/big/a/b"
+        wheel(mut s, 600.0, 350.0, 60.0, 90)
+        settle(mut s)
+        assert s.nav.place() is .Inside { prefix, .. } && prefix.is_empty()
+    }
+}
+test "scrolling out of a box that has no tile goes up one level and stops there" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = opened_shop()
+        for b in mut s.nav.repos[0].boxes { if b.id == "cart" { b.hidden = true } }
+        tell(mut s, .Open { repo: "shop", box_id: "cart" })
+        settle(mut s)
+        wheel(mut s, 600.0, 350.0, 60.0, 5)
+        s.nav.now += 200_000_000
+        wheel(mut s, 600.0, 350.0, 60.0, 200)
+        settle(mut s)
+        assert s.nav.place() is .Repo { .. }
+        wheel(mut s, 600.0, 350.0, 60.0, 6)
+        settle(mut s)
+        assert s.nav.place() is .World
+    }
+}
+test "a touch of the wheel leaves the notes as they were" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for open in [true, false] {
+            let s = opened_shop()
+            tell(mut s, .Open { repo: "shop", box_id: "cart" })
+            settle(mut s)
+            if !open { tell(mut s, .Notes) }
+            wheel(mut s, 600.0, 350.0, 10.0, 1)
+            settle(mut s)
+            assert s.nav.place() is .Inside { .. } && s.notes_open == open
+        }
+    }
+}
+test "a touch of the wheel keeps the chosen file" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = opened_shop()
+        tell(mut s, .Open { repo: "shop", box_id: "cart" })
+        settle(mut s)
+        let (x, y) = middle(s, "src/cart/cart.ts")
+        tell(mut s, .Down { x, y })
+        tell(mut s, .Up { x, y, w: 1200.0, h: 700.0 })
+        let before = s.picked
+        assert before.is_some()
+        wheel(mut s, 600.0, 350.0, 10.0, 1)
+        settle(mut s)
+        assert s.nav.place() is .Inside { .. } && s.picked == before && s.notes_open
+    }
+}
+test "a scroll out that starts right after a jump from search still leaves" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = opened_shop()
+        tell(mut s, .Open { repo: "shop", box_id: "cart" })
+        settle(mut s)
+        tell(mut s, .Open { repo: "shop", box_id: "db" })
+        wheel(mut s, 600.0, 350.0, 60.0, 90)
+        settle(mut s)
+        assert s.nav.place() is .Repo { .. }
+    }
+}
+test "hiding the box the reader is in goes back to its repository" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/r/shop/src/cart")?
+        std.sys.write_text("/r/shop/src/cart/a.ts", "export const a = 1")?
+        std.sys.Fs.make_dir_all("/r/shop/src/db")?
+        std.sys.write_text("/r/shop/src/db/b.ts", "export const b = 1")?
+        assert atlas.store.add("/h", "/r/shop")?.is_some()
+        let s = State { home: "/h" }
+        load(mut s)
+        show(mut s, .Inside { repo: "shop", box_id: "cart", prefix: "" }, .None)
+        edit("/h", "shop", "hide cart")?
+        refresh(mut s)
+        assert s.nav.place() is .Repo { repo } && repo == "shop"
+    }
+}
+test "the tile of another repository opens that repository" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let none = atlas.notes.Notes {}
+        let shop = atlas.code.build("shop", "/shop", atlas.code.Tree { sources: [src("src/cart/a.ts", "import x from 'feed'\nimport y from 'db'"), src("src/db/b.ts", "")] }, none)
+        let feed = atlas.code.build("feed", "/feed", atlas.code.Tree { packages: [atlas.code.Alias { from: "feed", to: "" }] }, none)
+        let repos: Vec<atlas.code.Repo> = [move shop, move feed]
+        let s = State {}
+        s.nav.load(move repos)
+        show(mut s, .Repo { repo: "shop" }, .None)
+        let seen: u64 = 0
+        let feeds = [i for i in 0..s.nav.scene().tiles.len() if s.nav.scene().tiles[i].id == "feed:"]
+        for i in feeds { seen += 1; assert s.nav.enter(i) && s.nav.place() is .Repo { repo } && repo == "feed" }
+        assert seen == 1
+    }
+}
+/// A repository on disk with `cart` open: `app` uses `cart`, and in it `cart.ts` uses `low.ts`.
+priv fn changing() -> State needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    for d in ["/h", "/r/shop/app", "/r/shop/cart", "/r/till/a"] { std.sys.Fs.make_dir_all(d)? }
+    std.sys.write_text("/h/repos", "/r/shop\n/r/till\n")?
+    std.sys.write_text("/r/shop/app/main.ts", "import { pay } from '../cart/cart'")?
+    std.sys.write_text("/r/shop/cart/cart.ts", "import { low } from './low'\nexport const pay = 1")?
+    std.sys.write_text("/r/shop/cart/low.ts", "export const low = 1")?
+    std.sys.write_text("/r/till/a/a.ts", "")?
+    let s = State { home: "/h" }
+    load(mut s)
+    show(mut s, .Inside { repo: "shop", box_id: "cart", prefix: "" }, .None)
+    settle(mut s)
+    s
+}
+priv fn click(mut s: State, id: str) needs { std.sys.Fs, std.tasks.Tasks } {
+    let (x, y) = middle(s, id)
+    tell(mut s, .Down { x, y })
+    tell(mut s, .Up { x, y, w: 1200.0, h: 700.0 })
+}
+priv fn leave(mut s: State) needs { std.sys.Fs, std.tasks.Tasks } {
+    wheel(mut s, 600.0, 350.0, 60.0, 8)
+    settle(mut s)
+}
+priv fn chosen(s: State) -> str { if s.chosen is .Some(c) { c.path.clone() } else { "" } }
+
+test "a chosen file stays lit out to the repository, and Escape clears it before it goes back" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let s = changing()?
+        click(mut s, "cart/low.ts")
+        assert chosen(s) == "cart/low.ts" && !lit(s) && !s.nav.scene().traced
+        tell(mut s, .Changes { repo: "shop", path: "cart/low.ts" })
+        assert lit(s) && s.nav.scene().traced
+        leave(mut s)
+        assert s.nav.place() is .Repo { .. } && lit(s) && s.nav.scene().traced && s.notes_open
+        tell(mut s, .Back)
+        settle(mut s)
+        assert s.nav.place() is .Repo { .. } && chosen(s) == "" && !s.nav.scene().traced && !s.notes_open
+        tell(mut s, .Back)
+        settle(mut s)
+        assert s.nav.place() is .World
+    }
+}
+test "another file keeps the switch where it is, and the other side takes the light away" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let s = changing()?
+        tell(mut s, .Changes { repo: "shop", path: "cart/low.ts" })
+        click(mut s, "cart/cart.ts")
+        assert chosen(s) == "cart/cart.ts" && lit(s)
+        tell(mut s, .About)
+        assert chosen(s) == "cart/cart.ts" && !lit(s) && !s.nav.scene().traced
+        tell(mut s, .Back)
+        assert s.nav.place() is .Inside { .. } && chosen(s) == "" && s.picked.is_none()
+    }
+}
+test "leaving the repository lets go of the file" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let s = changing()?
+        tell(mut s, .Changes { repo: "shop", path: "cart/low.ts" })
+        leave(mut s)
+        assert s.nav.place() is .Repo { .. } && lit(s)
+        leave(mut s)
+        assert s.nav.place() is .World && chosen(s) == ""
+        tell(mut s, .Open { repo: "till", box_id: "" })
+        settle(mut s)
+        assert !s.nav.scene().traced
+    }
+}
+test "turning back on the way out of the repository keeps the file lit" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let s = changing()?
+        tell(mut s, .Changes { repo: "shop", path: "cart/low.ts" })
+        leave(mut s)
+        s.nav.now += 16_000_000
+        tell(mut s, .Wheel { x: 600.0, y: 350.0, dx: 0.0, dy: 10.0, zoom: false, w: 1200.0, h: 700.0 })
+        assert s.nav.place() is .World
+        settle(mut s)
+        assert s.nav.place() is .Repo { .. } && lit(s) && s.nav.scene().traced
+    }
+}
+test "a choice made on the way out is right on the screen the reader turns back to" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let s = changing()?
+        tell(mut s, .Changes { repo: "shop", path: "cart/low.ts" })
+        s.nav.now += 400_000_000
+        tell(mut s, .Wheel { x: 600.0, y: 350.0, dx: 0.0, dy: 10.0, zoom: false, w: 1200.0, h: 700.0 })
+        assert s.nav.place() is .Repo { .. } && s.picked.is_none()
+        tell(mut s, .Changes { repo: "shop", path: "app/main.ts" })
+        settle(mut s)
+        assert s.nav.place() is .Inside { .. } && chosen(s) == "app/main.ts" && s.picked.is_none()
+        for t in s.nav.scene().tiles { assert (t.glow == .Near) == (t.id == "app") }
+    }
+}
+test "reading the code again finds the file at its new index, and lets go of it when it is gone" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let s = changing()?
+        tell(mut s, .Changes { repo: "shop", path: "cart/low.ts" })
+        settle(mut s)
+        std.sys.write_text("/r/shop/app/again.ts", "import { low } from '../cart/low'")?
+        std.sys.write_text("/r/shop/cart/a.ts", "")?
+        tell(mut s, .Rescan)
+        settle(mut s)
+        let .Some(c) = s.chosen else { assert false; return }
+        assert s.nav.repos[0].files[c.reach.file].path == "cart/low.ts" && c.reach.total == 3 && c.reach.direct == 2
+        let .Some(i) = s.picked else { assert false; return }
+        assert s.nav.scene().tiles[i].id == "cart/low.ts" && s.nav.scene().tiles[i].glow == .Near
+        std.sys.Fs.remove_tree("/r/shop/cart/low.ts")?
+        tell(mut s, .Rescan)
+        settle(mut s)
+        assert chosen(s) == "" && s.picked.is_none() && !s.nav.scene().traced && s.nav.place() is .Inside { .. }
+    }
+}
+/// `changing` with a third box: `ui` uses `app`, so in `cart` it only has a tile while `low.ts` is lit.
+priv fn chained() -> State needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    let s = changing()?
+    std.sys.Fs.make_dir_all("/r/shop/ui")?
+    std.sys.write_text("/r/shop/ui/u.ts", "import { m } from '../app/main'")?
+    tell(mut s, .Rescan)
+    settle(mut s)
+    assert atlas.map.index_of(s.nav.scene(), "ui").is_none()
+    tell(mut s, .Changes { repo: "shop", path: "cart/low.ts" })
+    settle(mut s)
+    assert atlas.map.index_of(s.nav.scene(), "ui").is_some()
+    s
+}
+/// Goes into `ui` and turns back with the wheel before it opens.
+priv fn touched() -> State needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    let s = chained()?
+    click(mut s, "ui")
+    s.nav.now += 100_000_000
+    wheel(mut s, 600.0, 350.0, 10.0, 1)
+    assert s.nav.place() is .Inside { box_id, .. } && box_id == "cart" && depth(s).is_some()
+    s
+}
+
+test "clearing the light on the way back from an added tile keeps that tile until the map is still" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        for about in [false, true] {
+            let s = touched()?
+            tell(mut s, if about { .About } else { .Back })
+            assert !lit(s) && !s.nav.scene().traced
+            let _ = sights(s, s.nav.now, 1200.0, 700.0)
+            settle(mut s)
+            assert s.nav.place() is .Inside { .. } && atlas.map.index_of(s.nav.scene(), "ui").is_none()
+        }
+    }
+}
+test "an added tile the reader went into is gone after Escape clears the light and turns back" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let s = chained()?
+        click(mut s, "ui")
+        s.nav.now += 100_000_000
+        tell(mut s, .Back)
+        assert !lit(s)
+        s.nav.now += 50_000_000
+        tell(mut s, .Back)
+        settle(mut s)
+        assert s.nav.place() is .Inside { box_id, .. } && box_id == "cart"
+        assert atlas.map.index_of(s.nav.scene(), "ui").is_none() && s.nav.scene().wires.len() == atlas.map.build(s.nav.repos, s.nav.cross, s.nav.place()).wires.len()
+    }
+}
+test "another repository never shows the file of the one before" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let s = chained()?
+        leave(mut s)
+        assert s.nav.place() is .Repo { .. } && lit(s)
+        tell(mut s, .Open { repo: "till", box_id: "" })
+        assert depth(s).is_some() && !lit(s) && !s.notes_open && build(s)[0].text == "till"
+        // The switch was on screen a moment ago.
+        std.sys.Fs.make_dir_all("/r/till/cart")?
+        std.sys.write_text("/r/till/cart/low.ts", "")?
+        load(mut s)
+        tell(mut s, .About)
+        tell(mut s, .Changes { repo: "shop", path: "cart/low.ts" })
+        assert !chose(s) && !s.nav.scene().traced
+        settle(mut s)
+        assert s.nav.place() is .Repo { repo } && repo == "till" && chosen(s) == "" && !s.notes_open
+    }
+}
+test "turning back from another repository lights the file again" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let s = chained()?
+        std.sys.write_text("/h/shop.map", "link cart > till:a | asks")?
+        tell(mut s, .Rescan)
+        leave(mut s)
+        assert s.nav.place() is .Repo { .. } && lit(s)
+        click(mut s, "till:a")
+        assert repo_of(s) == "till" && !lit(s)
+        s.nav.now += 100_000_000
+        tell(mut s, .Back)
+        assert repo_of(s) == "shop" && lit(s) && s.nav.scene().traced
+        settle(mut s)
+        assert lit(s) && s.nav.scene().traced && s.notes_open
+    }
+}
+test "a box that is gone after reading the code again cannot be turned back to" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let s = chained()?
+        std.sys.write_text("/h/shop.map", "box all | All | | | app cart ui")?
+        tell(mut s, .Rescan)
+        assert s.nav.place() is .Repo { .. } && depth(s).is_none()
+    }
+}
+test "hiding the box of the lit file, from inside it, leaves for the repository with no way back" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let s = changing()?
+        tell(mut s, .Changes { repo: "shop", path: "cart/low.ts" })
+        settle(mut s)
+        std.sys.write_text("/r/shop/app/again.ts", "")?
+        std.sys.write_text("/h/shop.map", "hide cart")?
+        tell(mut s, .Rescan)
+        assert s.nav.place() is .Repo { .. } && depth(s).is_none() && chosen(s) == "" && !s.nav.scene().traced && !s.notes_open
+    }
+}
+test "a lit file that stays keeps its numbers when the box the reader is in is hidden" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let s = chained()?
+        click(mut s, "app")
+        settle(mut s)
+        assert s.nav.place() is .Inside { box_id, .. } && box_id == "app" && lit(s)
+        std.sys.write_text("/r/shop/app/again.ts", "import { low } from '../cart/low'")?
+        std.sys.write_text("/h/shop.map", "hide app")?
+        tell(mut s, .Rescan)
+        settle(mut s)
+        let .Some(c) = s.chosen else { assert false; return }
+        assert s.nav.place() is .Repo { .. } && lit(s) && s.nav.repos[0].files[c.reach.file].path == "cart/low.ts"
+        assert c.reach.steps.len() == s.nav.repos[0].files.len() && s.notes_open
+    }
+}
+test "hiding the lit file's box from the repository screen lets go of the file" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let s = changing()?
+        tell(mut s, .Changes { repo: "shop", path: "cart/low.ts" })
+        leave(mut s)
+        std.sys.write_text("/h/shop.map", "hide cart")?
+        tell(mut s, .Rescan)
+        settle(mut s)
+        assert s.nav.place() is .Repo { .. } && chosen(s) == "" && !s.nav.scene().traced && !s.notes_open
+        tell(mut s, .Changes { repo: "shop", path: "cart/low.ts" })
+        assert chosen(s) == ""
+    }
+}
+test "opening another repository's tile while a file is lit lets go of it" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let s = changing()?
+        std.sys.write_text("/h/shop.map", "link cart > till | asks")?
+        tell(mut s, .Rescan)
+        tell(mut s, .Changes { repo: "shop", path: "cart/low.ts" })
+        leave(mut s)
+        click(mut s, "till:")
+        settle(mut s)
+        assert s.nav.place() is .Repo { repo } && repo == "till" && chosen(s) == "" && !s.nav.scene().traced
+    }
+}
+test "hiding the only box of a repository goes to the overview, which does not open it" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/r/one/src/cart")?
+        std.sys.write_text("/r/one/src/cart/a.ts", "export const a = 1")?
+        assert atlas.store.add("/h", "/r/one")?.is_some()
+        let s = State { home: "/h" }
+        load(mut s)
+        show(mut s, .Inside { repo: "one", box_id: "cart", prefix: "" }, .None)
+        edit("/h", "one", "hide cart")?
+        refresh(mut s)
+        assert s.nav.place() is .World && depth(s).is_none()
+        assert s.nav.scene().tiles.len() == 1 && !s.nav.enter(0)
+        show(mut s, .Repo { repo: "one" }, .None)
+        assert s.nav.place() is .World
+    }
+}
+/// The overview of two repositories, one with a way out.
+priv fn spread() -> State needs { std.tasks.Tasks } {
+    let shop = atlas.code.build("shop", "/shop", atlas.code.Tree { sources: [
+        src("src/app/main.ts", "import { save } from '../db/db'"), src("src/db/db.ts", "import 'node:sqlite'\nexport const save = 1"),
+    ] }, atlas.notes.Notes {})
+    let docs = atlas.code.build("docs", "/docs", atlas.code.Tree { sources: [src("src/a.ts", "export const a = 1")] }, atlas.notes.Notes {})
+    let s = State {}
+    s.nav.load([move shop, move docs])
+    show(mut s, .World, .None)
+    settle(mut s)
+    s
+}
+
+priv fn said(s: State) -> str {
+    let out: Vec<str> = []
+    for n in build(s) { out.push(if n.side.is_empty() { n.text.clone() } else { "${n.text} ${n.side}" }) }
+    std.text.join(out, " | ")
+}
+
+test "the notes keep the ways out of the repository last pointed at, and Escape lets go of it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = spread()
+        assert s.notes_open && said(s).starts_with("Ways out")
+        let (x, y) = middle(s, "shop")
+        tell(mut s, .Move { x, y, w: 1200.0, h: 700.0 })
+        assert said(s) == "shop | 1 way out | To SQLite | App main.ts | Db db.ts:1 | SQLite"
+        tell(mut s, .Leave)
+        assert s.pointed == "shop" && said(s).starts_with("shop")
+        tell(mut s, .PointRoute { at: .Some(0) })
+        assert s.route == .Some(0)
+        tell(mut s, .Back)
+        assert s.pointed == "" && said(s).starts_with("Ways out")
+    }
+}
+test "a repository with a way out opens cut open, then whole, and Escape goes back one step at a time" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = spread()
+        let (x, y) = middle(s, "shop")
+        tell(mut s, .Down { x, y })
+        tell(mut s, .Up { x, y, w: 1200.0, h: 700.0 })
+        settle(mut s)
+        assert s.nav.place() is .Out { repo } && repo == "shop"
+        assert s.notes_open && said(s).starts_with("shop | 1 way out")
+        tell(mut s, .Full)
+        settle(mut s)
+        assert s.nav.place() is .Repo { .. } && !s.notes_open
+        tell(mut s, .Back)
+        settle(mut s)
+        assert s.nav.place() is .Out { .. }
+        // A file of the opened box leads into the box.
+        let (fx, fy) = middle(s, "src/db/db.ts")
+        tell(mut s, .Down { x: fx, y: fy })
+        tell(mut s, .Up { x: fx, y: fy, w: 1200.0, h: 700.0 })
+        settle(mut s)
+        assert s.nav.place() is .Inside { box_id, .. } && box_id == "db"
+        // A box opened from the cutaway goes back to it.
+        tell(mut s, .Back)
+        settle(mut s)
+        assert s.nav.place() is .Out { .. }
+        tell(mut s, .Back)
+        settle(mut s)
+        assert s.nav.place() is .World
+    }
+}
+test "a repository with no way out opens its whole map" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = spread()
+        let (x, y) = middle(s, "docs")
+        tell(mut s, .Down { x, y })
+        tell(mut s, .Up { x, y, w: 1200.0, h: 700.0 })
+        settle(mut s)
+        assert s.nav.place() is .Repo { repo } && repo == "docs"
+        tell(mut s, .Back)
+        settle(mut s)
+        assert s.nav.place() is .World
+    }
+}
+priv fn press(mut s: State, id: str) needs { std.sys.Fs, std.tasks.Tasks } {
+    let (x, y) = middle(s, id)
+    tell(mut s, .Down { x, y })
+    tell(mut s, .Up { x, y, w: 1200.0, h: 700.0 })
+    settle(mut s)
+}
+
+priv fn hover(mut s: State, id: str) needs { std.sys.Fs, std.tasks.Tasks } {
+    let (x, y) = middle(s, id)
+    tell(mut s, .Move { x, y, w: 1200.0, h: 700.0 })
+}
+
+priv fn back(mut s: State) needs { std.sys.Fs, std.tasks.Tasks } { tell(mut s, .Back); settle(mut s) }
+
+test "letting go of a lit file leaves the ways out beside the cutaway" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = spread()
+        show(mut s, .Inside { repo: "shop", box_id: "db", prefix: "" }, .None)
+        settle(mut s)
+        tell(mut s, .Changes { repo: "shop", path: "src/db/db.ts" })
+        tell(mut s, .Open { repo: "shop", box_id: "" })
+        settle(mut s)
+        assert s.nav.place() is .Out { .. } && s.notes_open && said(s).starts_with("shop | 1 way out")
+        // The file waits unseen, so Escape goes straight out instead of spending a press on it.
+        back(mut s)
+        assert s.nav.place() is .World && s.notes_open
+    }
+}
+test "the repository just left is the one the overview holds, whichever way it was opened" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = spread()
+        hover(mut s, "shop")
+        tell(mut s, .Open { repo: "docs", box_id: "" })
+        settle(mut s)
+        back(mut s)
+        assert s.nav.place() is .World && s.pointed == "docs" && said(s).starts_with("docs | No way out")
+        let .Some(i) = held_tile(s) else { assert false; return }
+        assert s.nav.scene().tiles[i].id == "docs"
+    }
+}
+test "a clicked service keeps its notes while the pointer crosses repositories, until Escape or a click elsewhere" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = spread()
+        press(mut s, "@SQLite")
+        hover(mut s, "shop")
+        hover(mut s, "docs")
+        assert said(s).starts_with("SQLite | Outside service | Used by | shop")
+        let .Some(i) = held_tile(s) else { assert false; return }
+        assert s.nav.scene().tiles[i].id == "@SQLite"
+        back(mut s)
+        assert s.picked.is_none() && !said(s).starts_with("SQLite")
+        press(mut s, "@SQLite")
+        tell(mut s, .Down { x: 2.0, y: 2.0 })
+        tell(mut s, .Up { x: 2.0, y: 2.0, w: 1200.0, h: 700.0 })
+        assert s.picked.is_none()
+    }
+}
+test "a service clicked in the cutaway shows who uses it, and Escape first closes that" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = spread()
+        press(mut s, "shop")
+        press(mut s, "@SQLite")
+        assert said(s).starts_with("SQLite | Outside service | Used by | db.ts")
+        back(mut s)
+        assert s.nav.place() is .Out { .. } && said(s).starts_with("shop | 1 way out")
+    }
+}
+test "a lit file leaves the cutaway as it is and is still lit on the whole map" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = spread()
+        show(mut s, .Inside { repo: "shop", box_id: "db", prefix: "" }, .None)
+        settle(mut s)
+        tell(mut s, .Changes { repo: "shop", path: "src/db/db.ts" })
+        tell(mut s, .Open { repo: "shop", box_id: "" })
+        settle(mut s)
+        let sc = s.nav.scene()
+        let .Some(c) = sc.cut else { assert false; return }
+        assert !sc.traced && sc.wires.len() == c.ways.len() && !lit(s)
+        tell(mut s, .Full)
+        settle(mut s)
+        assert lit(s) && s.nav.scene().traced
+    }
+}
+test "a box goes back to the screen it was opened from, also by the minus button and by scrolling out" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = spread()
+        press(mut s, "shop")
+        press(mut s, "src/db/db.ts")
+        tell(mut s, .Zoom { by: 0.74 })
+        settle(mut s)
+        assert s.nav.place() is .Out { .. }
+        press(mut s, "src/db/db.ts")
+        leave(mut s)
+        assert s.nav.place() is .Out { .. }
+        tell(mut s, .Full)
+        settle(mut s)
+        press(mut s, "db")
+        assert s.nav.place() is .Inside { .. }
+        back(mut s)
+        assert s.nav.place() is .Repo { .. }
+    }
+}
+test "a way of more than seven steps keeps both its ends and counts the middle" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let sources: Vec<atlas.code.Source> = []
+        for i in 0..10u64 {
+            let text = if i < 9 { "import { f } from '../m${i + 1}/f${i + 1}'\nexport function f() {}" } else { "import 'node:sqlite'\nexport function f() {}" }
+            sources.push(atlas.code.Source { path: "src/m$i/f$i.ts", bytes: std.bytes.of_str(text) })
+        }
+        let s = State {}
+        s.nav.load([atlas.code.build("long", "/long", atlas.code.Tree { sources: move sources }, atlas.notes.Notes {})])
+        show(mut s, .Out { repo: "long" }, .None)
+        settle(mut s)
+        assert said(s) == "long | 1 way out | To SQLite | M0 f0.ts | M1 f1.ts | 4 more steps | M6 f6.ts | M7 f7.ts | M8 f8.ts | M9 f9.ts:1 | SQLite"
+    }
+}
+test "reading the code again lets go of the way out under the pointer" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = spread()
+        show(mut s, .Out { repo: "shop" }, .None)
+        settle(mut s)
+        tell(mut s, .PointRoute { at: .Some(0) })
+        s.nav.reread(.None, s.picked)
+        follow(mut s)
+        assert s.route.is_none()
+    }
+}
+test "a clicked repository with nothing to show does not stop the pointer picking others" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let shop = atlas.code.build("shop", "/shop", atlas.code.Tree { sources: [src("src/db/db.ts", "import 'node:sqlite'")] }, atlas.notes.Notes {})
+        let none = atlas.code.build("none", "/none", atlas.code.Tree { sources: [src("src/a.ts", "export const a = 1")] }, atlas.notes.Notes { hidden: ["src"] })
+        let s = State {}
+        s.nav.load([move shop, move none])
+        show(mut s, .World, .None)
+        settle(mut s)
+        assert atlas.map.blank(s.nav.repos, "none")
+        press(mut s, "none")
+        hover(mut s, "shop")
+        assert s.picked.is_none() && s.pointed == "shop" && said(s).starts_with("shop | 1 way out")
+    }
+}
+test "regrouping the files of the open folder keeps the reader in its box" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/r/shop/cart/sub")?
+        std.sys.write_text("/r/shop/cart/a.ts", "export const a = 1")?
+        std.sys.write_text("/r/shop/cart/sub/b.ts", "export const b = 1")?
+        assert atlas.store.add("/h", "/r/shop")?.is_some()
+        let s = State { home: "/h" }
+        load(mut s)
+        show(mut s, .Inside { repo: "shop", box_id: "cart", prefix: "cart/sub" }, .None)
+        edit("/h", "shop", "box part | Part | | | cart/sub")?
+        refresh(mut s)
+        assert s.nav.place() is .Inside { box_id, prefix, .. } && box_id == "cart" && prefix == ""
+        // The box itself goes, and its repository is still there.
+        edit("/h", "shop", "box core | Core | | | cart/a.ts")?
+        refresh(mut s)
+        assert s.nav.place() is .Repo { repo } && repo == "shop"
+    }
+}
+test "the ring and the open notes stay with their tile when the tiles change places" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        for d in ["/r/one/a", "/r/two/a"] { std.sys.Fs.make_dir_all(d)? }
+        std.sys.write_text("/r/one/a/a.ts", "import x from 'redis'")?
+        std.sys.write_text("/r/two/a/a.ts", "import x from 'pg'")?
+        assert atlas.store.add("/h", "/r/one")?.is_some()
+        assert atlas.store.add("/h", "/r/two")?.is_some()
+        let s = State { home: "/h" }
+        load(mut s)
+        show(mut s, .Repo { repo: "two" }, .None)
+        settle(mut s)
+        show(mut s, .World, .None)
+        settle(mut s)
+        assert came(s) is .Some(i) && s.nav.scene().tiles[i].id == "two"
+        s.picked = atlas.map.index_of(s.nav.scene(), "@Postgres")
+        assert s.picked.is_some()
+        std.sys.write_text("/h/repos", "/r/two\n")?
+        refresh(mut s)
+        assert came(s) is .Some(i) && s.nav.scene().tiles[i].id == "two"
+        assert s.picked is .Some(i) && s.nav.scene().tiles[i].id == "@Postgres"
+        std.sys.write_text("/h/repos", "/r/one\n")?
+        refresh(mut s)
+        assert came(s).is_none() && s.picked.is_none()
+    }
+}

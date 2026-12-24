@@ -1,0 +1,427 @@
+namespace atlas.window
+
+/// Drives the drawn window with pointer, wheel and key events, the way macOS delivers them.
+priv struct Post { s: State, inbox: Vec<Msg> = [] }
+priv struct Desk { w: ui.Scene<Msg>, p: Post, shell: ui.FakeShell }
+
+priv fn Desk.open() -> Desk needs { std.tasks.Tasks } {
+    let src = atlas.code.Tree { sources: [
+        atlas.code.Source { path: "src/app/main.ts", bytes: std.bytes.of_str("import { a } from '../cart/cart'") },
+        atlas.code.Source { path: "src/cart/cart.ts", bytes: std.bytes.of_str("export const a = 1") },
+    ] }
+    let s = State {}
+    s.nav.load([atlas.code.build("shop", "/shop", move src, atlas.notes.Notes {})])
+    show(mut s, .Repo { repo: "shop" }, .None)
+    // Past the opening movement.
+    s.nav.now = 3_000_000_000
+    land(mut s)
+    let d = Desk { w: ui.Scene.open<Msg>(1024, 1440.0, 900.0), p: Post { s: move s }, shell: ui.FakeShell {} }
+    d.frame()
+    d
+}
+
+priv fn Desk.frame(mut d: Desk) { let _ = d.w.step_with(d.p, mut d.shell, ui.OutlineText {}, |p, mut v| draw(p.s, mut v)) }
+
+priv fn Desk.send(mut d: Desk, ev: ui.Input) needs { std.sys.Fs, std.tasks.Tasks } {
+    d.w.input_with(mut d.p, ev, |p, mut v| draw(p.s, mut v), |mut p, move m, move c| { p.inbox.push(move m); c })
+    let got = move d.p.inbox
+    d.p.inbox = []
+    for m in move got {
+        let c = ui.Cmds.new<Msg>()
+        on(mut d.p.s, move m, mut c)
+        d.w.invalidate()
+        d.frame()
+        while c.pop() is .Some(e) { if e is .Focus { key } { d.w.input_with(mut d.p, .Focus { id: key }, |p, mut v| draw(p.s, mut v), |mut p, move m, move c| { p.inbox.push(move m); c }) } }
+    }
+    d.frame()
+}
+
+/// Lets the camera finish.
+priv fn Desk.settle(mut d: Desk) needs { std.sys.Fs, std.tasks.Tasks } {
+    for _ in 0..3 { d.p.s.nav.now += 3_000_000_000; land(mut d.p.s) }
+    d.w.invalidate()
+    d.frame()
+}
+
+priv fn Desk.find(d: Desk, id: str) -> (f32, f32) {
+    for t in d.p.s.nav.scene().tiles {
+        if t.id == id {
+            let (mx, my) = atlas.map.spot(t)
+            let (x, y) = d.p.s.nav.frame(d.p.s.nav.now, 1440.0, 900.0 - HEAD - FOOT).sight.to(mx, my)
+            return (x, y + HEAD)
+        }
+    }
+    (0.0, 0.0)
+}
+
+test "a real click on a tile opens it and the Escape key returns" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let d = Desk.open()
+        let (x, y) = d.find("cart")
+        d.send(.Move { x, y })
+        assert d.p.s.hover.is_some()
+        d.send(.Down { x, y })
+        d.send(.Up { x, y })
+        d.settle()
+        assert d.p.s.nav.place() is .Inside { box_id, .. } && box_id == "cart"
+        d.send(.Key { key: .Escape })
+        d.settle()
+        assert d.p.s.nav.place() is .Repo { .. }
+    }
+}
+test "the keys zoom and fit the map, and the wheel zooms without going into a tile" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let d = Desk.open()
+        let (x, y) = d.find("cart")
+        d.send(.Key { key: .Char { ch: 61u32 } })
+        d.settle()
+        assert d.p.s.nav.frame(d.p.s.nav.now, 1440.0, 900.0).camera.z > 1.05
+        d.send(.Key { key: .Char { ch: 48u32 } })
+        d.settle()
+        assert d.p.s.nav.frame(d.p.s.nav.now, 1440.0, 900.0).camera.z == 1.0
+        d.send(.Wheel { x, y, dy: -40.0, precise: true })
+        d.settle()
+        assert d.p.s.nav.place() is .Repo { .. } && d.p.s.nav.frame(d.p.s.nav.now, 1440.0, 900.0).camera.z > 1.05
+    }
+}
+test "slash opens search, typing filters and Enter goes there" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let d = Desk.open()
+        d.send(.Key { key: .Char { ch: 47u32 } })
+        assert d.p.s.searching
+        d.send(.Commit { text: "cart" })
+        assert d.p.s.query == "cart"
+        d.send(.Key { key: .Enter })
+        d.settle()
+        assert d.p.s.nav.place() is .Inside { box_id, .. } && box_id == "cart"
+    }
+}
+test "the edge of a tab answers a click without moving the map" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let d = Desk.open()
+        d.send(.Down { x: 41.0, y: HEAD + 32.0 })
+        d.send(.Up { x: 41.0, y: HEAD + 32.0 })
+        assert d.p.s.nav.place() is .World && !d.p.s.dragged
+    }
+}
+test "the switch in the notes lights the map and turns it off again" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let d = Desk.open()
+        d.w.prefer(.Instant)
+        show(mut d.p.s, .Inside { repo: "shop", box_id: "cart", prefix: "" }, .None)
+        d.settle()
+        on(mut d.p.s, .Changes { repo: "shop", path: "src/cart/cart.ts" }, mut ui.Cmds.new<Msg>())
+        d.w.invalidate()
+        d.frame()
+        assert lit(d.p.s)
+        // The notes start 352 points from the right, and the switch is their third line.
+        d.send(.Down { x: 1170.0, y: HEAD + 98.0 })
+        d.send(.Up { x: 1170.0, y: HEAD + 98.0 })
+        assert d.p.s.chosen.is_some() && !lit(d.p.s)
+        d.send(.Down { x: 1310.0, y: HEAD + 98.0 })
+        d.send(.Up { x: 1310.0, y: HEAD + 98.0 })
+        assert lit(d.p.s) && !d.p.s.dragged
+        d.send(.Key { key: .Escape })
+        assert d.p.s.chosen.is_none() && d.p.s.nav.place() is .Inside { .. }
+    }
+}
+test "one click on the button with the box's name goes out and keeps the file lit" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let d = Desk.open()
+        show(mut d.p.s, .Inside { repo: "shop", box_id: "cart", prefix: "" }, .None)
+        d.settle()
+        // Its place depends on the width of the letters. Coming from the right, it is the first thing that leaves the box.
+        let x: f32 = 600.0
+        while d.p.s.nav.place() is .Inside { .. } && x > 0.0 { x -= 10.0; d.send(.Down { x, y: HEAD + 32.0 }); d.send(.Up { x, y: HEAD + 32.0 }) }
+        show(mut d.p.s, .Inside { repo: "shop", box_id: "cart", prefix: "" }, .None)
+        d.settle()
+        on(mut d.p.s, .Changes { repo: "shop", path: "src/cart/cart.ts" }, mut ui.Cmds.new<Msg>())
+        d.w.invalidate()
+        d.settle()
+        d.send(.Down { x, y: HEAD + 32.0 })
+        d.send(.Up { x, y: HEAD + 32.0 })
+        d.settle()
+        assert d.p.s.nav.place() is .Repo { .. } && lit(d.p.s) && d.p.s.nav.scene().traced
+    }
+}
+
+test "in a narrow window the button out of a box stays on the tabs' row" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let repos: Vec<atlas.code.Repo> = []
+        for name in ["shop", "warehouse-service", "billing-service", "search-service", "mail-service"] {
+            let src = atlas.code.Tree { sources: [atlas.code.Source { path: "src/cart/cart.ts", bytes: std.bytes.of_str("export const a = 1") }] }
+            repos.push(atlas.code.build(name, "/$name", move src, atlas.notes.Notes {}))
+        }
+        let s = State {}
+        s.nav.load(move repos)
+        show(mut s, .Inside { repo: "shop", box_id: "cart", prefix: "" }, .None)
+        s.nav.now = 3_000_000_000
+        land(mut s)
+        let d = Desk { w: ui.Scene.open<Msg>(1024, 620.0, 900.0), p: Post { s: move s }, shell: ui.FakeShell {} }
+        d.frame()
+        let x: f32 = 620.0
+        while d.p.s.nav.place() is .Inside { .. } && x > 0.0 { x -= 10.0; d.send(.Down { x, y: HEAD + 32.0 }); d.send(.Up { x, y: HEAD + 32.0 }) }
+        assert d.p.s.nav.place() is .Repo { .. }
+    }
+}
+
+test "with a box and the notes open, eight tabs close up and all stay" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let repos: Vec<atlas.code.Repo> = []
+        for name in ["shop", "warehouse-app", "billing-api", "search-server", "mail-service", "report-builder", "payments", "docs"] {
+            let src = atlas.code.Tree { sources: [atlas.code.Source { path: "src/cart/cart.ts", bytes: std.bytes.of_str("export const a = 1") }] }
+            repos.push(atlas.code.build(name, "/$name", move src, atlas.notes.Notes {}))
+        }
+        let s = State {}
+        s.nav.load(move repos)
+        show(mut s, .Inside { repo: "shop", box_id: "cart", prefix: "" }, .None)
+        s.nav.now = 3_000_000_000
+        land(mut s)
+        let d = Desk { w: ui.Scene.open<Msg>(1024, 1440.0, 900.0), p: Post { s: move s }, shell: ui.FakeShell {} }
+        d.frame()
+        // The last tab is the first of them met from the right, left of the notes.
+        let x: f32 = 1080.0
+        let found = false
+        while !found && x > 0.0 {
+            x -= 8.0
+            d.send(.Down { x, y: HEAD + 32.0 })
+            d.send(.Up { x, y: HEAD + 32.0 })
+            found = d.p.s.nav.place() is .Repo { repo } && repo == "docs"
+            if !found { show(mut d.p.s, .Inside { repo: "shop", box_id: "cart", prefix: "" }, .None); d.settle() }
+        }
+        assert found
+    }
+}
+
+test "the pointer on a way out in the notes picks it, and off it lets go" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        // Opened cut open from the first frame, so the notes do not have to slide in.
+        let src = atlas.code.Tree { sources: [atlas.code.Source { path: "src/db/db.ts", bytes: std.bytes.of_str("import 'node:sqlite'") }] }
+        let s = State {}
+        s.nav.load([atlas.code.build("shop", "/shop", move src, atlas.notes.Notes {})])
+        show(mut s, .Out { repo: "shop" }, .None)
+        s.nav.now = 3_000_000_000
+        land(mut s)
+        let d = Desk { w: ui.Scene.open<Msg>(1024, 1440.0, 900.0), p: Post { s: move s }, shell: ui.FakeShell {} }
+        d.frame()
+        // Down the notes until the pointer meets the way.
+        let found = false
+        for i in 0..30u64 {
+            d.send(.Move { x: 1200.0, y: HEAD + 40.0 + i.to_f32() * 6.0 })
+            if d.p.s.route == .Some(0) { found = true; break }
+        }
+        assert found
+        d.send(.Move { x: 300.0, y: 500.0 })
+        assert d.p.s.route.is_none()
+    }
+}
+
+test "a link that carries more names gets more light" {
+    let tracks = [track([Bow { a: ui.canvas.Pt { x: 0.0, y: 0.0 }, b: ui.canvas.Pt { x: 100.0, y: 0.0 }, c: ui.canvas.Pt { x: 200.0, y: 0.0 } }], false, 0.0)]
+    let few: Vec<Comet> = []
+    let many: Vec<Comet> = []
+    stream(mut few, tracks, 0, 1.0, 0, 1, 0)
+    stream(mut many, tracks, 0, 1.0, 0, 20, 0)
+    assert few.len() == 1 && many.len() == 3 && many[0].width > few[0].width
+}
+
+/// A repository whose server has one chain of files to each of twelve services.
+priv fn crowded() -> atlas.code.Repo needs { std.tasks.Tasks } {
+    let libs = ["node:sqlite", "pg", "mysql2", "mongodb", "redis", "@supabase/supabase-js", "firebase", "discord.js", "@slack/web-api", "telegraf", "stripe", "resend"]
+    let sources: Vec<atlas.code.Source> = []
+    for i in 0..libs.len() {
+        for k in 0..9u64 {
+            let text = if k < 8 { "import { f } from './s${i}f${k + 1}'\nexport function f() {}" } else { "import '${libs[i]}'\nexport function f() {}" }
+            sources.push(atlas.code.Source { path: "server/s${i}f$k.ts", bytes: std.bytes.of_str(text) })
+        }
+    }
+    atlas.code.build("big", "/big", atlas.code.Tree { sources: move sources }, atlas.notes.Notes {})
+}
+
+test "a crowded cutaway draws every link, over as many canvases as it takes" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = State {}
+        s.nav.load([crowded()])
+        show(mut s, .Out { repo: "big" }, .None)
+        s.nav.now = 3_000_000_000
+        land(mut s)
+        assert s.nav.scene().wires.len() == 108
+        let d = Desk { w: ui.Scene.open<Msg>(4096, 1440.0, 900.0), p: Post { s: move s }, shell: ui.FakeShell {} }
+        d.frame()
+        let dropped: u32 = 0
+        for c in d.w.slab.v.decl.canvases { dropped += c.dropped }
+        assert dropped == 0
+    }
+}
+
+test "a lone slash prints no label on a line" {
+    let l = atlas.code.Link { from: "a", to: "b", kind: .Request, label: "", uses: ["/"], count: 1 }
+    assert say(l, false) == ""
+    let two = atlas.code.Link { from: "a", to: "b", kind: .Request, label: "", uses: ["/", "/api/x"], count: 2 }
+    assert say(two, false) == "2 requests"
+    let service = atlas.code.Link { from: "a", to: "b", kind: .Service, label: "", uses: ["/"], count: 1 }
+    assert say(service, true) == ""
+    let more = atlas.code.Link { from: "a", to: "b", kind: .Service, label: "", uses: ["/", "/api/x"], count: 2 }
+    assert say(more, true) == "/api/x +1"
+}
+
+test "two lines that leave one tile start apart, the one that goes further on top" {
+    let s = atlas.map.Scene {}
+    for at in [(0u64, 0u64), (0, 1), (1, 1)] {
+        let t = atlas.map.tile("t", "t", "", "", .Main)
+        t.col = at.0
+        t.row = at.1
+        t.x = at.0.to_f32() * 236.0
+        t.y = at.1.to_f32() * 178.0
+        s.tiles.push(move t)
+    }
+    s.wires = [atlas.map.Wire { from: 0, to: 1, link: 0, drawn: true }, atlas.map.Wire { from: 0, to: 2, link: 0, drawn: true }]
+    let g = atlas.map.Sight { k: 1.0, x: 0.0, y: 0.0 }
+    let down = path_of(s, s.wires[0], g)
+    let across = path_of(s, s.wires[1], g)
+    assert down.a.y - across.a.y >= 16.0
+    // The upper one also turns further out, so the two do not cross.
+    assert across.b.x - down.b.x >= 10.0
+}
+
+test "the ring round a tile goes round its name" {
+    for half in [20.0f32, 90.0, 140.0] {
+        let (rx, ry) = halo(half, 1.0)
+        // The ring is centred 10 under the tile, and the name runs from 46 to 70 under it.
+        let (x, y) = (half / rx, (70.0f32 - 10.0) / ry)
+        assert x * x + y * y < 1.0
+    }
+}
+
+test "the open repository keeps its tab, and the others give way from the end" {
+    assert std.text.join(tab_fit([100.0, 100.0, 100.0], .Some(2), 250.0).map() { b => if b { "1" } else { "0" } }, "") == "101"
+    assert std.text.join(tab_fit([100.0, 100.0, 100.0], .None, 400.0).map() { b => if b { "1" } else { "0" } }, "") == "111"
+    assert std.text.join(tab_fit([100.0, 100.0], .Some(1), 50.0).map() { b => if b { "1" } else { "0" } }, "") == "01"
+}
+
+/// Twelve boxes in a chain, each also using the last, so most of those links are only shown on pointing.
+priv fn chain() -> atlas.code.Repo needs { std.tasks.Tasks } {
+    let sources: Vec<atlas.code.Source> = []
+    for i in 0..12u64 {
+        let text = ""
+        if i < 11 { text.push("import { b } from '../m${i + 1}/a'\n") }
+        if i < 9 { text.push("import { c } from '../m${i + 3}/a'\n") }
+        sources.push(atlas.code.Source { path: "src/m$i/a.ts", bytes: std.bytes.of_str(text) })
+    }
+    atlas.code.build("chain", "/chain", atlas.code.Tree { sources: move sources }, atlas.notes.Notes {})
+}
+
+test "a link shown only on pointing passes between the tiles, not through them" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let sc = atlas.map.build([chain()], [], .Repo { repo: "chain" })
+        let g = atlas.map.Sight { k: 1.0, x: 0.0, y: 0.0 }
+        let hidden: u64 = 0
+        for i in 0..sc.wires.len() {
+            let e = sc.wires[i]
+            if e.drawn { continue }
+            hidden += 1
+            for p in points(bows(sc, i, g)) {
+                for k in 0..sc.tiles.len() {
+                    if k == e.from || k == e.to { continue }
+                    // The tile's face and the two lines under it.
+                    assert !((p.0 - sc.tiles[k].x).abs() < 40.0 && p.1 > sc.tiles[k].y - 50.0 && p.1 < sc.tiles[k].y + 80.0)
+                }
+            }
+        }
+        assert hidden > 0
+    }
+}
+
+/// The sizes of a tile's two lines while its screen is `grow` times its settled size.
+priv fn sized(grow: f32) -> (f32, f32) { sizes(atlas.map.Sight { k: 1.4 * grow, x: 0.0, y: 0.0, grow }) }
+
+test "letters stop following a screen that zooms far, and are the map's own at rest" {
+    assert sized(1.0) == (letters(25.2), letters(18.9))
+    assert sized(1.3) == sized(1.7)
+    assert sized(0.5) == sized(0.8)
+}
+
+/// Points so close along a run that none can step over a line of text.
+priv fn close(run: [Bow]) -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = []
+    for b in run {
+        for i in 0..200u64 {
+            let t = i.to_f32() / 199.0
+            let n = 1.0 - t
+            out.push((n * n * b.a.x + 2.0 * n * t * b.b.x + t * t * b.c.x, n * n * b.a.y + 2.0 * n * t * b.b.y + t * t * b.c.y))
+        }
+    }
+    out
+}
+
+/// One box that uses seventeen others, which also use each other, so that they stand in several columns.
+priv fn hub() -> atlas.code.Repo needs { std.tasks.Tasks } {
+    let all = ""
+    let lines = ""
+    let sources: Vec<atlas.code.Source> = []
+    for i in 0..17u64 {
+        all.push("import { b } from '../m$i/a'\n")
+        lines.push("box m$i | Shop part $i | Pages and components\n")
+        let text = ""
+        if i + 4 < 17 { text.push("import { c } from '../m${i + 4}/a'\n") }
+        if i + 5 < 17 && i % 3 == 0 { text.push("import { d } from '../m${i + 5}/a'\n") }
+        sources.push(atlas.code.Source { path: "src/m$i/a.ts", bytes: std.bytes.of_str(text) })
+    }
+    sources.push(atlas.code.Source { path: "src/hub/a.ts", bytes: std.bytes.of_str(all) })
+    atlas.code.build("hub", "/hub", atlas.code.Tree { sources: move sources }, atlas.notes.read(lines))
+}
+
+test "no run of a pointed box crosses the text of a tile it does not link" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let sc = atlas.map.build([hub()], [], .Repo { repo: "hub" })
+        let g = atlas.map.Sight { k: 1.0, x: 0.0, y: 0.0 }
+        let mine: u64 = 0
+        for i in 0..sc.wires.len() {
+            let e = sc.wires[i]
+            if sc.tiles[e.from].id != "hub" { continue }
+            mine += 1
+            for p in close(bows(sc, i, g)) {
+                for k in 0..sc.tiles.len() {
+                    if k == e.from || k == e.to { continue }
+                    // The name and the line under it, twenty letters long, on a map at half size as in a laptop window, and the halo of a moving light.
+                    assert !((p.0 - sc.tiles[k].x).abs() < 86.0 && p.1 > sc.tiles[k].y + 46.0 && p.1 < sc.tiles[k].y + 112.0)
+                }
+            }
+        }
+        assert mine == 17
+    }
+}
+test "a line of a lit file keeps off the words under the tiles at its ends" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let g = atlas.map.Sight { k: 1.0, x: 0.0, y: 0.0 }
+        for to in [(232.0f32, -400.0f32), (232.0, 400.0), (0.0, 400.0), (0.0, -400.0), (-464.0, -200.0), (900.0, 0.0)] {
+            let s = atlas.map.Scene { traced: true }
+            for p in [("a", 0.0f32, 0.0f32), ("b", to.0, to.1)] {
+                let t = atlas.map.tile(p.0, p.0, "", "", .Main)
+                t.x = p.1
+                t.y = p.2
+                s.tiles.push(move t)
+            }
+            s.wires.push(atlas.map.Wire { from: 0, to: 1, link: 0, drawn: false, glow: .Far })
+            s.bends.push([])
+            let run = close(bows(s, 0, g))
+            assert !run.is_empty()
+            for p in run { for t in s.tiles { assert !((p.0 - t.x).abs() < 86.0 && p.1 > t.y + 46.0 && p.1 < t.y + 100.0) } }
+        }
+    }
+}
+test "names stop growing before the window has to keep each letter apart" {
+    // The window's store holds letters up to 124 dots, and a Retina screen has two dots to a point.
+    for k in [0.5f32, 1.0, 3.0, 9.0] {
+        let (big, small) = sizes(atlas.map.Sight { k, x: 0.0, y: 0.0 })
+        assert big * 2.0 < 124.0 && small <= big
+    }
+}
+test "letters never shrink while the map grows" {
+    let last: f32 = 0.0
+    for i in 0..400 {
+        let now = letters(8.0 + i.to_f32() * 0.1)
+        assert now >= last
+        last = now
+    }
+}

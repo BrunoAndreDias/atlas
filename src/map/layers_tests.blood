@@ -1,0 +1,10 @@
+namespace atlas.map
+
+test "a link that skips a column passes between two stacked tiles, clear of their words" {
+    let s = Scene {}
+    s.tiles = [tile("a", "a", "", "", .Main), tile("b", "b", "", "", .Main)]
+    s.tiles[1].y = ROW
+    // The nudge that keeps neighbouring links apart moves it up to 3 either way.
+    let y = gap_at(s, [0, 1], ROW / 2.0)
+    assert y - 3.0 >= UNDER && y + 3.0 <= ROW - ABOVE
+}

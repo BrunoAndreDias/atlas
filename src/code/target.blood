@@ -1,0 +1,287 @@
+/// What an import or a request in the code points at: a file, an outside service, or nothing on the map.
+namespace atlas.code
+
+/// `at` is an index in the files of the repository. `id` is `@name`, as in a link.
+/// `Hidden` is a request that only a hidden file serves: nothing draws it, but it is still this repository's own.
+pub enum Target { File { at: u64 }, Hidden { at: u64 }, Service { id: str }, Unknown }
+
+/// How imports find files in one repository. `index` gives each path its place in the list of files.
+pub struct Layout {
+    index: Map<str, u64>
+    aliases: Vec<Alias> = []
+    packages: Vec<Alias> = []
+    /// What is in the repository but not in `index`, as in `Tree`.
+    others: Set<str> = Set.new()
+}
+
+/// What the import `m` in the file `from` points at, each target with the names it provides.
+/// Python's `from pkg import a, b` can name several submodules, so one import can reach several files.
+pub fn Layout.of_import(l: Layout, from: str, m: Import) -> Vec<(Target, Vec<str>)> {
+    let out: Vec<(Target, Vec<str>)> = []
+    let rest: Vec<str> = []
+    if from.ends_with(".py") && !m.names.is_empty() {
+        let stem = if m.spec.ends_with(".") { m.spec.clone() } else { "${m.spec}." }
+        for name in m.names {
+            if file_of(l, from, "$stem$name") is .Some(at) { out.push((.File { at }, [name.clone()])) } else { rest.push(name.clone()) }
+        }
+        if rest.is_empty() { return out }
+    } else { rest = m.names.clone() }
+    let whole: Target = if file_of(l, from, m.spec) is .Some(at) { .File { at } }
+        else if library(from, m.spec) is .Some(s) { .Service { id: "@$s" } }
+        else { .Unknown }
+    out.push((move whole, move rest))
+    out
+}
+
+/// What a request reaches from inside the repository that holds `files`.
+pub fn of_call(files: [File], c: Endpoint) -> Target {
+    let host = bare_host(c.host)
+    if !is_private(host) { return .Service { id: "@${host_name(host)}" } }
+    if answer(files, c.path, false) is .Some(at) { return .File { at } }
+    if answer(files, c.path, true) is .Some(at) { return .Hidden { at } }
+    .Unknown
+}
+
+/// The one other repository that answers a request from repository `home`, and its file. `.None` when `home` answers it, or when several others do.
+pub fn abroad(repos: [Repo], home: u64, c: Endpoint) -> Option<(u64, u64)> {
+    // A front end behind a proxy asks for `/api/x` without a host. One word, such as `/settings`, is likelier its own page.
+    if c.host.is_empty() && c.path.split("/").len() < 3 { return .None }
+    if !(of_call(repos[home].files, c) is .Unknown) { return .None }
+    let hit: Option<(u64, u64)> = .None
+    for b in 0..repos.len() {
+        if b == home { continue }
+        if answer(repos[b].files, c.path, false) is .Some(at) {
+            if hit.is_some() { return .None }
+            hit = .Some((b, at))
+        }
+    }
+    hit
+}
+
+/// The repository file an import points at, or `.None` for a library.
+priv fn file_of(l: Layout, from: str, spec: str) -> Option<u64> {
+    let dir = parent(from)
+    if from.ends_with(".py") { return resolve_python(dir, spec, l.index) }
+    for base in bases(l, dir, spec) {
+        let hit = probe(base, l.index)
+        if hit.is_some() { return hit }
+    }
+    .None
+}
+
+/// Where in the repository a script's import may lead: beside the file, through an alias, or into a workspace package.
+priv fn bases(l: Layout, dir: str, spec: str) -> Vec<str> {
+    if spec.starts_with(".") { return [under(dir, spec)] }
+    let out: Vec<str> = []
+    for a in l.aliases {
+        if a.from.ends_with("*") {
+            let head = a.from[0..a.from.len() - 1].clone()
+            if spec.starts_with(head) { out.push(a.to.replace("*", spec[head.len()..spec.len()].clone())) }
+        } else if a.from == spec { out.push(a.to.clone()) }
+    }
+    for p in l.packages {
+        if p.to.is_empty() { continue }
+        if spec == p.from || spec.starts_with("${p.from}/") {
+            let rest = if spec.len() > p.from.len() { spec[p.from.len() + 1..spec.len()].clone() } else { "" }
+            out.push(under(p.to, rest))
+            out.push(under("${p.to}/src", rest))
+        }
+    }
+    out
+}
+
+/// True when an import leads to something of this repository that Atlas does not read, such as a JSON file or a generated folder.
+pub fn Layout.keeps(l: Layout, from: str, spec: str) -> bool {
+    if spec.starts_with(".") { return true }
+    if from.ends_with(".py") { return false }
+    for base in bases(l, parent(from), spec) {
+        for end in ["", ".json", ".d.ts", "/index.d.ts"] { if l.others.contains("$base$end") { return true } }
+        let up = parent(base)
+        while !up.is_empty() { if l.others.contains(up) { return true }; up = parent(up) }
+    }
+    false
+}
+
+/// `name` inside `dir`, where an empty `dir` is the repository root.
+priv fn within(dir: str, name: str) -> str { if dir.is_empty() { name.clone() } else { "$dir/$name" } }
+
+priv fn probe(base: str, index: Map<str, u64>) -> Option<u64> {
+    for end in ["", ".ts", ".tsx", ".js", ".jsx", ".mjs"] {
+        if index.lookup("$base$end") is .Some(i) { return .Some(i) }
+    }
+    for name in ["index.ts", "index.tsx", "index.js", "index.mjs"] {
+        if index.lookup(within(base, name)) is .Some(i) { return .Some(i) }
+    }
+    for pair in [(".js", ".ts"), (".js", ".tsx"), (".jsx", ".tsx"), (".mjs", ".mts")] {
+        if base.ends_with(pair.0) {
+            let stem = base[0..base.len() - pair.0.len()].clone()
+            if index.lookup("$stem${pair.1}") is .Some(i) { return .Some(i) }
+        }
+    }
+    .None
+}
+
+priv fn resolve_python(dir: str, spec: str, index: Map<str, u64>) -> Option<u64> {
+    let dots: u64 = 0
+    while dots < spec.len() && spec.byte(dots) == '.' { dots += 1 }
+    let tail = spec[dots..spec.len()].clone()
+    let rest = tail.replace(".", "/")
+    let bases: Vec<str> = []
+    if dots > 0 {
+        let base = dir.clone()
+        for _ in 1..dots { base = parent(base) }
+        bases.push(move base)
+    } else {
+        let base = dir.clone()
+        loop {
+            bases.push(base.clone())
+            if base.is_empty() { break }
+            base = parent(base)
+        }
+        bases.push("src")
+    }
+    for b in bases {
+        let full = under(b, rest)
+        for path in ["$full.py", within(full, "__init__.py")] { if index.lookup(path) is .Some(i) { return .Some(i) } }
+    }
+    .None
+}
+
+/// Libraries and hosts worth drawing as an outside service.
+priv const SERVICES: [(str, str); 45] = [
+    ("node:sqlite", "SQLite"), ("bun:sqlite", "SQLite"), ("better-sqlite3", "SQLite"), ("sqlite3", "SQLite"), ("@libsql/client", "SQLite"),
+    ("pg", "Postgres"), ("postgres", "Postgres"), ("psycopg", "Postgres"), ("psycopg2", "Postgres"), ("asyncpg", "Postgres"), ("@neondatabase/serverless", "Postgres"),
+    ("mysql2", "MySQL"), ("mongodb", "MongoDB"), ("mongoose", "MongoDB"), ("pymongo", "MongoDB"), ("redis", "Redis"), ("ioredis", "Redis"),
+    ("@supabase/supabase-js", "Supabase"), ("firebase", "Firebase"), ("firebase-admin", "Firebase"), ("discord.js", "Discord"), ("discord", "Discord"),
+    ("@slack/web-api", "Slack"), ("@slack/bolt", "Slack"), ("telegraf", "Telegram"), ("stripe", "Stripe"), ("resend", "Resend"),
+    ("@anthropic-ai/sdk", "Claude"), ("@anthropic-ai/claude-agent-sdk", "Claude"), ("anthropic", "Claude"), ("openai", "OpenAI"),
+    ("@aws-sdk/client-s3", "S3"), ("boto3", "AWS"), ("kafkajs", "Kafka"), ("amqplib", "RabbitMQ"), ("bullmq", "Redis"),
+    ("web-push", "Web push"), ("nodemailer", "Email"), ("api.github.com", "GitHub"), ("github.com", "GitHub"), ("api.anthropic.com", "Claude"), ("api.openai.com", "OpenAI"), ("www.youtube.com", "YouTube"), ("i.ytimg.com", "YouTube"), ("@octokit/rest", "GitHub"),
+]
+
+priv fn service_of(key: str) -> Option<str> {
+    for s in SERVICES { if s.0 == key { return .Some(s.1.clone()) } }
+    .None
+}
+
+/// The service a library is, also when the import names a path inside it, as in `firebase/app` or `redis.asyncio`.
+priv fn library(from: str, spec: str) -> Option<str> {
+    let whole = service_of(spec)
+    if whole.is_some() { return whole }
+    if from.ends_with(".py") { return service_of(spec.split(".")[0]) }
+    let parts = spec.split("/")
+    service_of(if spec.starts_with("@") && parts.len() > 1 { "${parts[0]}/${parts[1]}" } else { parts[0].clone() })
+}
+
+/// The host without its port and without empty labels. A `*` stands for a part only known at run time.
+priv fn bare_host(host: str) -> str {
+    let labels: Vec<str> = []
+    for label in host.split(":")[0].split(".") { if !label.is_empty() { labels.push(label.clone()) } }
+    std.text.join(labels, ".")
+}
+
+priv fn is_local(bare: str) -> bool {
+    bare.replace(".", "").replace("*", "").is_empty() || bare == "localhost" || bare == "127.0.0.1" || bare == "0.0.0.0" || bare == "[" || !bare.contains(".")
+}
+
+priv fn host_name(bare: str) -> str {
+    let labels: Vec<str> = []
+    for label in bare.split(".") {
+        let known = label.replace("-*", "").replace("*-", "").replace("*", "")
+        if !known.is_empty() { labels.push(move known) }
+    }
+    let name = std.text.join(labels, ".")
+    if service_of(name) is .Some(s) { return s }
+    if name.starts_with("www.") { name[4..name.len()].clone() } else { name }
+}
+
+priv fn octet(part: str) -> Option<u64> {
+    let n: Option<u64> = try { .Some(std.num.parse_u64(part)?) } catch { std.Malformed { .. } => .None, std.Overflow { .. } => .None }
+    if n is .Some(v) { if v < 256 { return .Some(v) } }
+    .None
+}
+
+/// True for an IPv4 address in a private range, or in the carrier range that Tailscale uses.
+/// Parts only known at run time are allowed where the known ones already decide the range.
+priv fn is_private_ip(bare: str) -> bool {
+    let parts = bare.split(".")
+    // One `*` can stand for several numbers, as in `192.168.*`.
+    if parts.len() > 4 || parts.len() < 2 || (parts.len() < 4 && !bare.contains("*")) { return false }
+    for p in parts { if !p.contains("*") && octet(p).is_none() { return false } }
+    let .Some(a) = octet(parts[0]) else { return false }
+    if a == 10 { return true }
+    let .Some(b) = octet(parts[1]) else { return false }
+    (a == 172 && b >= 16 && b < 32) || (a == 192 && b == 168) || (a == 100 && b >= 64 && b < 128)
+}
+
+/// True when the host of an address, also with a port, is one only your own machines can reach.
+pub fn is_own(host: str) -> bool { is_private(bare_host(host)) }
+
+/// True for a host only your own machines can reach.
+priv fn is_private(bare: str) -> bool {
+    is_local(bare) || is_private_ip(bare) || bare.ends_with(".ts.net") || bare.ends_with(".local") || bare.ends_with(".internal") || bare.ends_with(".lan")
+}
+
+/// When a requested path can reach a served one, the number of segments both spell the same,
+/// and the number of fixed words of `route` that only a `*` of the call matches. `*` stands for one or more segments.
+priv fn path_match(call: str, route: str) -> Option<(u64, u64)> {
+    let a = call.split("/")
+    let b = route.split("/")
+    // `/` and `/*` answer everything, so they say nothing about who was asked.
+    if b.len() < 2 || b[1].is_empty() || b[1].contains("*") || (a.len() > 1 && a[1].contains("*")) { return .None }
+    let exact: u64 = 0
+    let guessed: u64 = 0
+    let i: u64 = 0
+    while i < a.len() && i < b.len() {
+        let wild = b[i].contains("*") || b[i].starts_with(":") || b[i].starts_with("$") || b[i].starts_with("{") || b[i].starts_with("<")
+        if wild && i + 1 == b.len() { return .Some((exact, guessed)) }
+        if !wild && a[i] != b[i] && !a[i].contains("*") { return .None }
+        // `users*` is `users` with something known only at run time after it, such as a query string.
+        if !wild { if a[i] == b[i] || (!b[i].is_empty() && a[i] == "${b[i]}*") { exact += 1 } else { guessed += 1 } }
+        i += 1
+    }
+    if a.len() == b.len() { .Some((exact, guessed)) } else { .None }
+}
+
+/// The served path that answers `call` best among the hidden or the shown `files`, as the index of its file:
+/// most segments spelled the same, then fewest fixed words guessed for a `*`, then longest.
+priv fn answer(files: [File], call: str, hidden: bool) -> Option<u64> {
+    let best: Option<u64> = .None
+    let most: u64 = 0
+    let fewest: u64 = 0
+    let size: u64 = 0
+    for f in 0..files.len() {
+        if files[f].hidden != hidden { continue }
+        for r in files[f].facts.routes {
+            if r.path.len() <= 1 { continue }
+            let .Some(found) = path_match(call, r.path) else { continue }
+            let (exact, guessed) = found
+            let better = exact > most || (exact == most && (guessed < fewest || (guessed == fewest && r.path.len() > size)))
+            if best.is_none() || better { best = .Some(f); most = exact; fewest = guessed; size = r.path.len() }
+        }
+    }
+    best
+}
+
+/// The line where a file reaches the outside service `id`: the first use of what it imported from the library,
+/// or its import when nothing here uses it, or else its first call there, before an address that is only kept.
+pub fn line_of(from: str, facts: Facts, id: str) -> u64 {
+    let used: u64 = 0
+    let imported: u64 = 0
+    for m in facts.imports {
+        let .Some(s) = library(from, m.spec) else { continue }
+        if "@$s" != id { continue }
+        if imported == 0 { imported = m.line }
+        if m.used > 0 && (used == 0 || m.used < used) { used = m.used }
+    }
+    if used > 0 { return used }
+    if imported > 0 { return imported }
+    let kept: u64 = 0
+    for c in facts.calls {
+        let host = bare_host(c.host)
+        if is_private(host) || "@${host_name(host)}" != id { continue }
+        if !c.kept { return c.line }
+        if kept == 0 { kept = c.line }
+    }
+    kept
+}

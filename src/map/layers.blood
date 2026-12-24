@@ -1,0 +1,380 @@
+/// Places the boxes of one repository so that its links run left to right, and decides which links are worth a line.
+namespace atlas.map
+
+const WIDE: f32 = 232.0
+/// Between columns when there are many of them.
+const TIGHT: f32 = 216.0
+/// Room for a tile and its name, with a gap under it that a link can pass through.
+const ROW: f32 = 200.0
+/// Room for a link that passes a column without stopping.
+const LANE: f32 = 44.0
+/// Height of the strip below.
+pub const BAND: f32 = 178.0
+
+/// How much each pair of tiles wants to read left to right, by `from * n + to`. 0 when they have no link.
+priv struct Ties { n: u64, pull: Vec<i64> }
+priv fn Ties.of(t: Ties, a: u64, b: u64) -> i64 { t.pull[a * t.n + b] }
+priv fn Ties.both(t: Ties, a: u64, b: u64) -> bool { t.of(a, b) > 0 && t.of(b, a) > 0 }
+/// Two boxes that call each other share one line, so only a label decides which comes first.
+priv fn Ties.price(t: Ties, a: u64, b: u64) -> i64 {
+    if t.both(a, b) { return if t.of(a, b) >= 3 { 1 } else { 0 } }
+    t.of(a, b)
+}
+
+pub fn arrange(mut s: Scene) {
+    let n = s.tiles.len()
+    if n == 0 { return }
+    let shared = popular(s)
+    let ties = tie(s, shared)
+    let order = sort(ties, shared)
+    let pos: Vec<u64> = []
+    for _ in 0..n { pos.push(0) }
+    for i in 0..order.len() { pos[order[i]] = i }
+    let ahead: Vec<Vec<u64>> = []
+    for a in 0..n {
+        let to: Vec<u64> = []
+        for b in 0..n { if ties.of(a, b) > 0 && pos[a] < pos[b] { to.push(b) } }
+        ahead.push(move to)
+    }
+    let rank = columns(s, order, ahead)
+    choose(mut s, ties, order, pos, ahead, shared)
+    lay(mut s, order, rank, shared)
+}
+
+/// Boxes that nearly every other box uses, and that use nothing themselves. Lines to them would only hide the rest.
+priv fn popular(s: Scene) -> Vec<bool> {
+    let boxes: u64 = 0
+    for t in s.tiles { if t.role == .Main { boxes += 1 } }
+    let out: Vec<bool> = []
+    for i in 0..s.tiles.len() {
+        let users: Set<u64> = Set.new()
+        let uses = false
+        for w in s.wires { if w.to == i { users.insert(w.from) } else if w.from == i { uses = true } }
+        out.push(boxes > 5 && s.tiles[i].role == .Main && !uses && users.len() * 5 >= (boxes - 1) * 3)
+    }
+    out
+}
+
+priv fn tie(s: Scene, shared: [bool]) -> Ties {
+    let n = s.tiles.len()
+    let t = Ties { n, pull: [] }
+    for _ in 0..n * n { t.pull.push(0) }
+    for w in s.wires {
+        if shared[w.to] { continue }
+        let key = w.from * n + w.to
+        let pull: i64 = if !s.links[w.link].label.is_empty() { 3 } else { 1 }
+        if pull > t.pull[key] { t.pull[key] = pull }
+    }
+    t
+}
+
+/// An order in which as few links as possible point backwards.
+priv fn sort(t: Ties, shared: [bool]) -> Vec<u64> {
+    let head: Vec<u64> = []
+    let tail: Vec<u64> = []
+    let left: Vec<u64> = []
+    for i in 0..t.n { if !shared[i] { left.push(i) } }
+    while !left.is_empty() {
+        let end: Option<u64> = .None
+        let start: Option<u64> = .None
+        let best: u64 = 0
+        let most: i64 = -1_000_000
+        for k in 0..left.len() {
+            let into: i64 = 0
+            let away: i64 = 0
+            for o in left { into += t.of(o, left[k]); away += t.of(left[k], o) }
+            if away == 0 && end.is_none() { end = .Some(k) }
+            if into == 0 && start.is_none() { start = .Some(k) }
+            if away - into > most { most = away - into; best = k }
+        }
+        let k = end ?? (start ?? best)
+        if end.is_some() { tail.push(left[k]) } else { head.push(left[k]) }
+        let rest: Vec<u64> = []
+        for i in 0..left.len() { if i != k { rest.push(left[i]) } }
+        left = move rest
+    }
+    for i in 0..tail.len() { head.push(tail[tail.len() - 1 - i]) }
+    // Then every box moves to the place where the fewest links run back.
+    for _ in 0..4 {
+        for i in head.clone() {
+            let others: Vec<u64> = []
+            for o in head { if o != i { others.push(o) } }
+            let price: i64 = 0
+            for o in others { price += t.price(o, i) }
+            let low = price
+            let slot: u64 = 0
+            for q in 0..others.len() {
+                price += t.price(i, others[q]) - t.price(others[q], i)
+                if price < low { low = price; slot = q + 1 }
+            }
+            let next: Vec<u64> = []
+            for q in 0..others.len() { if q == slot { next.push(i) }; next.push(others[q]) }
+            if slot == others.len() { next.push(i) }
+            head = move next
+        }
+    }
+    head
+}
+
+/// The column of each tile: right of everything that uses it. Outside services come last.
+priv fn columns(s: Scene, order: [u64], ahead: [Vec<u64>]) -> Vec<u64> {
+    let rank: Vec<u64> = []
+    let used: Vec<bool> = []
+    for _ in 0..s.tiles.len() { rank.push(0); used.push(false) }
+    for a in order { for b in ahead[a] { used[b] = true; if rank[b] < rank[a] + 1 { rank[b] = rank[a] + 1 } } }
+    // A box nobody uses sits right before the first one it needs.
+    for i in 0..order.len() {
+        let a = order[order.len() - 1 - i]
+        if used[a] || ahead[a].is_empty() { continue }
+        let first = rank[ahead[a][0]]
+        for b in ahead[a] { if rank[b] < first { first = rank[b] } }
+        rank[a] = first - 1
+    }
+    let last: u64 = 0
+    for a in order { if s.tiles[a].role == .Main && rank[a] > last { last = rank[a] } }
+    for a in order { if s.tiles[a].role != .Main && used[a] && ahead[a].is_empty() { rank[a] = last + 1 } }
+    rank
+}
+
+/// Marks the links that get a line. One that a longer way round already shows is left to hovering.
+priv fn choose(mut s: Scene, t: Ties, order: [u64], pos: [u64], ahead: [Vec<u64>], shared: [bool]) {
+    let n = t.n
+    let reach: Vec<bool> = []
+    for _ in 0..n * n { reach.push(false) }
+    for i in 0..order.len() {
+        let a = order[order.len() - 1 - i]
+        for b in ahead[a] { reach[a * n + b] = true; for c in 0..n { if reach[b * n + c] { reach[a * n + c] = true } } }
+    }
+    let line: Map<u64, u64> = Map.new()
+    for k in 0..s.wires.len() {
+        let w = s.wires[k]
+        s.wires[k].drawn = false
+        if shared[w.to] { continue }
+        let two = t.both(w.from, w.to)
+        s.wires[k].two = two
+        if pos[w.from] > pos[w.to] {
+            if two { continue }
+            s.wires[k].back = true
+        } else if !two && t.of(w.from, w.to) == 1 {
+            let long = false
+            for m in ahead[w.from] { if m != w.to && reach[m * n + w.to] { long = true } }
+            if long { continue }
+        }
+        // An import and a request between the same two boxes share a line, and the one with words keeps it.
+        let key = w.from * n + w.to
+        if line.lookup(key) is .Some(o) {
+            if !s.links[s.wires[o].link].label.is_empty() || s.links[w.link].kind == .Import { continue }
+            s.wires[o].drawn = false
+        }
+        line.insert(key, k)
+        s.wires[k].drawn = true
+    }
+}
+
+/// The columns while they are being sorted. Numbers past the last tile are lanes.
+priv struct Grid { cols: Vec<Vec<u64>>, y: Vec<f32>, near: Vec<Vec<u64>>, tiles: u64 }
+priv fn Grid.tall(g: Grid, i: u64) -> f32 { if i < g.tiles { ROW } else { LANE } }
+priv fn Grid.stack(mut g: Grid, by: f32) {
+    for c in g.cols {
+        let h: f32 = 0.0
+        for i in c { h += g.tall(i) * by }
+        let y = 0.0 - h / 2.0
+        for i in c { let q = g.tall(i) * by; g.y[i] = y + q / 2.0; y += q }
+    }
+}
+priv fn Grid.length(g: Grid) -> f32 {
+    let sum: f32 = 0.0
+    for i in 0..g.near.len() { for o in g.near[i] { sum += (g.y[i] - g.y[o]).abs() } }
+    sum
+}
+/// Sorts one column by the middle of what each entry is joined to.
+priv fn Grid.settle(mut g: Grid, c: u64) {
+    let mean: Vec<f32> = []
+    for _ in 0..g.y.len() { mean.push(0.0) }
+    for i in g.cols[c] {
+        let sum: f32 = 0.0
+        for o in g.near[i] { sum += g.y[o] }
+        mean[i] = if g.near[i].is_empty() { g.y[i] } else { sum / g.near[i].len().to_f32() }
+    }
+    let list = g.cols[c].clone()
+    for a in 1..list.len() {
+        let k = a
+        while k > 0 && mean[list[k - 1]] > mean[list[k]] { let hold = list[k]; list[k] = list[k - 1]; list[k - 1] = hold; k -= 1 }
+    }
+    g.cols[c] = move list
+}
+
+/// How far above and below its middle a tile with its name reaches. In a laptop window a map is about half size,
+/// where letters stop shrinking, so the words under a tile reach furthest there. It leaves room for the halo of a moving light.
+const ABOVE: f32 = 70.0
+const UNDER: f32 = 116.0
+/// A tile stands this much above the middle of its row, because the words under it reach further than its icon does.
+const LIFT: f32 = 8.0
+
+priv fn blocked(s: Scene, col: [u64], y: f32) -> bool {
+    for i in col { if i < s.tiles.len() && y > s.tiles[i].y - ABOVE && y < s.tiles[i].y + UNDER { return true } }
+    false
+}
+
+/// The height nearest `want` at which a level line passes the column `col` between its tiles.
+priv fn gap_at(s: Scene, col: [u64], want: f32) -> f32 {
+    if !blocked(s, col, want) { return want }
+    let best = want
+    let near: f32 = 1.0e9
+    for i in col {
+        if i >= s.tiles.len() { continue }
+        for y in [s.tiles[i].y - ABOVE - 4.0, s.tiles[i].y + UNDER + 4.0] {
+            if (y - want).abs() < near && !blocked(s, col, y) { near = (y - want).abs(); best = y }
+        }
+    }
+    best
+}
+
+/// Half the width of each column's widest words, about. A run stays level that far to each side of the middle, and
+/// climbs or falls only in the gutter that is left, so it never cuts through a name or the line under it.
+priv fn clearance(s: Scene, cols: [Vec<u64>], step: f32) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for col in cols {
+        let half: f32 = 58.0
+        for i in col {
+            if i >= s.tiles.len() { continue }
+            half = std.num.max(half, s.tiles[i].name.len().to_f32() * 6.0 + 4.0)
+            half = std.num.max(half, s.tiles[i].sub.len().to_f32() * 4.8 + 4.0)
+        }
+        // Some gutter has to be left to turn in.
+        out.push(std.num.min(half, step / 2.0 - 20.0))
+    }
+    out
+}
+
+priv fn lay(mut s: Scene, order: [u64], rank: [u64], shared: [bool]) {
+    let n = s.tiles.len()
+    let last: u64 = 0
+    for a in order { if rank[a] > last { last = rank[a] } }
+    let g = Grid { cols: [], y: [], near: [], tiles: n }
+    for _ in 0..last + 1 { g.cols.push([]) }
+    for _ in 0..n { g.y.push(0.0); g.near.push([]) }
+    for a in order { g.cols[rank[a]].push(a) }
+    let column: Vec<u64> = rank.to_vec()
+    let lanes: Vec<Vec<u64>> = []
+    for w in s.wires {
+        let mine: Vec<u64> = []
+        if w.drawn && !w.back {
+            let from = w.from
+            for c in rank[w.from] + 1..rank[w.to] {
+                let lane = g.y.len()
+                g.y.push(0.0)
+                g.near.push([from])
+                g.near[from].push(lane)
+                g.cols[c].push(lane)
+                column.push(c)
+                mine.push(lane)
+                from = lane
+            }
+            g.near[from].push(w.to)
+            g.near[w.to].push(from)
+        }
+        lanes.push(move mine)
+    }
+    g.stack(1.0)
+    let short = g.length()
+    let keep = g.cols.clone()
+    for turn in 0..24u64 {
+        for i in 0..g.cols.len() { g.settle(if turn % 2 == 0 { g.cols.len() - 1 - i } else { i }); g.stack(1.0) }
+        let now = g.length()
+        if now < short { short = now; keep = g.cols.clone() }
+    }
+    g.cols = move keep
+    let step = if g.cols.len() > 8 { TIGHT } else { WIDE }
+    let width = g.cols.len().to_f32() * step
+    let some = false
+    for x in shared { if x { some = true } }
+    // A wide map uses the height it has.
+    let tall: f32 = 0.0
+    for c in g.cols { let h: f32 = 0.0; for i in c { h += g.tall(i) }; if h > tall { tall = h } }
+    let by = if tall > 0.0 { clamp((width * 0.42 - (if some { BAND + 24.0 } else { 0.0 })) / tall, 1.0, 1.5) } else { 1.0 }
+    g.stack(by)
+    tall *= by
+    s.step = step
+    s.w = if width < 4.0 * WIDE { 4.0 * WIDE } else { width }
+    let side = (s.w - width) / 2.0
+    for a in order { s.tiles[a].x = side + (rank[a].to_f32() + 0.5) * step; s.tiles[a].y = g.y[a] + tall / 2.0 - LIFT }
+    s.h = tall
+    if some {
+        let count: f32 = 0.0
+        for x in shared { if x { count += 1.0 } }
+        let at: f32 = 0.0
+        for i in 0..n { if shared[i] { s.tiles[i].x = s.w / 2.0 + (at - (count - 1.0) / 2.0) * WIDE; s.tiles[i].y = tall + 92.0; at += 1.0 } }
+        s.band = .Some(tall + 24.0)
+        s.h = tall + BAND + 28.0
+    }
+    let clear = clearance(s, g.cols, step)
+    for k in 0..s.wires.len() {
+        let w = s.wires[k]
+        let bends: Vec<(f32, f32)> = []
+        if w.drawn {
+            let a = s.tiles[w.from]
+            let b = s.tiles[w.to]
+            if w.back { bends.push((a.x, a.y - 62.0)); bends.push((b.x, b.y - 62.0)) } else {
+                bends.push((a.x + 52.0, a.y))
+                bends.push((a.x + clear[rank[w.from]], a.y))
+                for i in lanes[k] {
+                    let x = side + (column[i].to_f32() + 0.5) * step
+                    bends.push((x - clear[column[i]], g.y[i] + tall / 2.0))
+                    bends.push((x + clear[column[i]], g.y[i] + tall / 2.0))
+                }
+                bends.push((b.x - clear[rank[w.to]], b.y))
+                bends.push((b.x - 52.0, b.y))
+            }
+        } else {
+            // Only pointing at a box shows this one. It takes the gaps between the tiles, a little apart from its neighbours.
+            let a = s.tiles[w.from]
+            let b = s.tiles[w.to]
+            let nudge = (k % 3).to_f32() * 3.0 - 3.0
+            if shared[w.to] {
+                // Down the gutter beside its column, then along the empty strip above the band.
+                // The gutter on the target's side, so the line never turns back on itself.
+                let to: f32 = if b.x < a.x { -1.0 } else { 1.0 }
+                bends.push((a.x + 52.0 * to, a.y))
+                bends.push((a.x + clear[rank[w.from]] * to, a.y))
+                bends.push((a.x + step / 2.0 * to + nudge, tall + 10.0 + nudge))
+                bends.push((b.x, b.y - 62.0))
+            } else if rank[w.to] == rank[w.from] {
+                bends.push((a.x + 52.0, a.y))
+                bends.push((a.x + clear[rank[w.from]], a.y))
+                bends.push((a.x + step / 2.0 + nudge, (a.y + b.y) / 2.0))
+                bends.push((b.x + clear[rank[w.to]], b.y))
+                bends.push((b.x + 52.0, b.y))
+            } else {
+                let right = rank[w.to] > rank[w.from]
+                let side_of: f32 = if right { 1.0 } else { -1.0 }
+                let far = if right { rank[w.to] - rank[w.from] } else { rank[w.from] - rank[w.to] }
+                bends.push((a.x + 52.0 * side_of, a.y))
+                bends.push((a.x + clear[rank[w.from]] * side_of, a.y))
+                for j in 1..far {
+                    let c = if right { rank[w.from] + j } else { rank[w.from] - j }
+                    let x = side + (c.to_f32() + 0.5) * step
+                    let want = a.y + (b.y - a.y) * j.to_f32() / far.to_f32()
+                    let y = gap_at(s, g.cols[c], want) + nudge
+                    bends.push((x - clear[c] * side_of, y))
+                    bends.push((x + clear[c] * side_of, y))
+                }
+                bends.push((b.x - clear[rank[w.to]] * side_of, b.y))
+                bends.push((b.x - 52.0 * side_of, b.y))
+            }
+        }
+        s.bends.push(move bends)
+    }
+    // The way back of a two-way link follows the same line.
+    for k in 0..s.wires.len() {
+        let w = s.wires[k]
+        if w.drawn || !w.two { continue }
+        for o in 0..s.wires.len() {
+            if s.wires[o].drawn && s.wires[o].from == w.to && s.wires[o].to == w.from {
+                let turned: Vec<(f32, f32)> = []
+                for i in 0..s.bends[o].len() { turned.push(s.bends[o][s.bends[o].len() - 1 - i]) }
+                s.bends[k] = move turned
+            }
+        }
+    }
+}

@@ -1,0 +1,659 @@
+/// Follows an outside address through the names it is kept under to the request that uses it,
+/// as in `const API = "https://..."` and then `fetch(API + path)`.
+namespace atlas.code
+
+/// An outside address under a name, good up to token `end`. A member is kept as `this.name`, `Class.name` or `object.name`.
+/// A client made for an address, as `axios.create({ baseURL: "..." })` makes one, is kept as `name.()`.
+/// Without an address, the name means something else here than it does further out.
+priv struct Held { name: str, to: Option<Endpoint>, end: u64 }
+
+@derive(Copy, Eq)
+priv enum Space { Class, Function, Block, Pattern }
+/// A stretch of code that has names of its own, from token `open` up to `end`. The parameters of a function end at `close`.
+/// `title` is the token that names a class, 0 when it has no name.
+@derive(Copy)
+priv struct Scope { space: Space, open: u64, close: u64, end: u64, title: u64 = 0 }
+
+/// The name an address gets: the token of the variable, and what follows it, as `.base` does in `config.base`.
+priv struct Place { at: u64, tail: str }
+
+/// What `name` stands for at token `i`: the last one held wins.
+priv fn held_as(held: [Held], name: str, i: u64) -> Option<Endpoint> {
+    let out: Option<Endpoint> = .None
+    for h in held { if h.end >= i && h.name == name { out = h.to.clone() } }
+    out
+}
+
+/// True for a function that sends a request to the address it is given.
+priv fn sends(name: [u8], owner: [u8]) -> bool {
+    one_of(name, ["fetch", "doFetch", "fetchJson", "request", "WebSocket", "EventSource", "sendBeacon", "URL", "ky", "got", "axios", "urlopen", "Request"])
+        || one_of(owner, ["axios", "http", "https", "ky", "got", "client", "requests", "httpx", "session", "api"])
+}
+
+/// True when the function named at token `k` is `URL` in `redirect(new URL("..."))`, which sends the reader there and asks nothing.
+priv fn redirects(d: [u8], t: [Token], k: u64) -> bool {
+    word(d, t, k) == b"URL" && k > 2 && word(d, t, k - 1) == b"new" && word(d, t, k - 2) == b"(" && one_of(word(d, t, k - 3), ["redirect", "permanentRedirect"])
+}
+
+/// The bracket that token `i` is inside of, when it is a round one.
+priv fn call_around(d: [u8], t: [Token], i: u64) -> Option<u64> {
+    let depth: u64 = 0
+    let k = i
+    while k > 0 && i - k < 200 {
+        k -= 1
+        if t[k].kind != .Punct { continue }
+        let w = word(d, t, k)
+        if one_of(w, [")", "]", "}"]) { depth += 1 } else if one_of(w, ["(", "[", "{"]) {
+            if depth == 0 { return if w == b"(" { .Some(k) } else { .None } }
+            depth -= 1
+        }
+    }
+    .None
+}
+
+/// The token where the choice that ends in token `i` starts, as in `dev ? "..." : "..."`, `setting ?? "..."` or `"..." if dev else "..."`.
+priv fn choice_start(d: [u8], t: [Token], i: u64, python: bool) -> u64 {
+    if i < 2 { return i }
+    let p = word(d, t, i - 1)
+    if !(if python { p == b"else" } else { p == b"?" || p == b":" || (p == b"|" && word(d, t, i - 2) == b"|") }) { return i }
+    // Where the value after each `:` that still waits for its `?` starts.
+    let waiting: Vec<u64> = []
+    let depth: u64 = 0
+    let k = i
+    while k > 0 {
+        k -= 1
+        if i - k > 80 { return i }
+        let w = word(d, t, k)
+        if one_of(w, [")", "]", "}"]) { depth += 1; continue }
+        if one_of(w, ["(", "[", "{"]) { if depth == 0 { return waiting.get(0) ?? (k + 1) }; depth -= 1; continue }
+        if depth > 0 { continue }
+        let before: [u8] = if k > 0 { word(d, t, k - 1) } else { d[0..0] }
+        let after = word(d, t, k + 1)
+        if w == b"=" && after == b">" { return waiting.get(0) ?? (k + 2) }
+        let sets = w == b"=" && after != b"=" && !one_of(before, ["=", "!", "<", ">"])
+        if sets || one_of(w, [",", ";", "return", "default"]) || (python && w == b":") { return waiting.get(0) ?? (k + 1) }
+        if w == b":" { waiting.push(k + 1) }
+        // Not the one in `a?.b` or `a ?? b`.
+        if w == b"?" && !one_of(after, [".", "?"]) && before != b"?" { waiting.truncate(if waiting.is_empty() { 0 } else { waiting.len() - 1 }) }
+        // Python goes on over lines inside brackets.
+        if starts_line(d, t, k) && !(python && call_around(d, t, k).is_some()) { return waiting.get(0) ?? k }
+    }
+    waiting.get(0) ?? 0
+}
+
+/// The token where the value made of the address at token `i` starts: `new` in `new URL("...")`, which asks nothing by itself,
+/// or the start of the choice it is one side of.
+priv fn whole_value(d: [u8], t: [Token], i: u64, python: bool) -> u64 {
+    let start = choice_start(d, t, i, python)
+    let .Some(k) = callee_at(d, t, start) else { return start }
+    if k > 0 && word(d, t, k) == b"URL" && word(d, t, k - 1) == b"new" { choice_start(d, t, k - 1, python) } else { start }
+}
+
+/// The token where the path of members that ends at token `i` starts: `config` in `config.api.base`.
+/// `.None` when it starts at something without a name, such as a call.
+priv fn path_start(d: [u8], t: [Token], i: u64) -> Option<u64> {
+    let k = i
+    loop {
+        // `this.#base`
+        let j = if k > 1 && word(d, t, k - 1) == b"#" { k - 1 } else { k }
+        if j == 0 || word(d, t, j - 1) != b"." { return .Some(k) }
+        if j < 2 { return .None }
+        k = if j > 2 && word(d, t, j - 2) == b"?" { j - 3 } else { j - 2 }
+        if !is_kind(t, k, .Ident) { return .None }
+    }
+}
+
+/// The path of members between tokens `from` and `to` as a name. What belongs to the object itself starts with `this.`.
+priv fn path_name(d: [u8], t: [Token], from: u64, to: u64) -> str {
+    let out = own(word(d, t, from))
+    if from < to && (out == "self" || out == "cls") { out = "this" }
+    for k in from + 1..to + 1 { if t[k].kind == .Ident { out = "$out.${own(word(d, t, k))}" } }
+    out
+}
+
+/// True when token `i` is the address given to a function that sends a request, also one that was passed in, such as `safeFetch`.
+/// That is its first argument, or `url=` in Python.
+priv fn sent(d: [u8], t: [Token], i: u64, python: bool) -> bool {
+    let first = i
+    if python && i > 2 && word(d, t, i - 1) == b"=" && word(d, t, i - 2) == b"url" {
+        let .Some(open) = call_around(d, t, i) else { return false }
+        first = open + 1
+    }
+    let .Some(k) = callee_at(d, t, whole_value(d, t, first, python)) else { return false }
+    let name = word(d, t, k)
+    let owner: [u8] = if k > 1 && word(d, t, k - 1) == b"." { word(d, t, k - 2) } else { d[0..0] }
+    sends(name, owner) || std.text.ascii_lower_str(own(name)).contains("fetch")
+}
+
+priv fn declares(w: [u8]) -> bool { one_of(w, ["const", "let", "var"]) }
+
+/// The token that names what the `=` at token `eq` gives a value.
+priv fn named(d: [u8], t: [Token], eq: u64) -> Option<u64> {
+    if eq == 0 || one_of(word(d, t, eq - 1), ["=", "!", "<", ">", "+"]) { return .None }
+    // `let next: string | undefined =` has its type in between.
+    let j = eq
+    while j > 0 && eq - j < 12 {
+        j -= 1
+        let w = word(d, t, j)
+        if declares(w) && is_kind(t, j + 1, .Ident) && one_of(word(d, t, j + 2), ["=", ":"]) { return .Some(j + 1) }
+        if one_of(w, [";", "{", "}", "(", ")", "=", ","]) { break }
+    }
+    let k = eq - 1
+    if k > 1 && word(d, t, k - 1) == b":" && t[k - 1].line == t[k].line { k -= 2 }
+    if is_kind(t, k, .Ident) { .Some(k) } else { .None }
+}
+
+/// The client that is made by the call whose options open at token `open`: `axios.create({`, or `httpx.Client(` in Python.
+priv fn client(d: [u8], t: [Token], open: u64, python: bool) -> Option<Place> {
+    let .Some(k) = callee_at(d, t, if python { open + 1 } else { open }) else { return .None }
+    if !one_of(word(d, t, k), if python { ["Client", "AsyncClient"] } else { ["create", "extend"] }) { return .None }
+    let .Some(start) = path_start(d, t, k) else { return .None }
+    if python && start > 0 && word(d, t, start - 1) == b"with" {
+        let j = past(d, t, open, "(", ")")
+        return if word(d, t, j) == b"as" && is_kind(t, j + 1, .Ident) { .Some(Place { at: j + 1, tail: ".()" }) } else { .None }
+    }
+    let .Some(p) = place(d, t, start, python) else { return .None }
+    .Some(Place { at: p.at, tail: "${p.tail}.()" })
+}
+
+/// The name that the address at token `i` is kept under: `X = "..."`, `X = setting ?? "..."` or `X = { base: "..." }`.
+priv fn place(d: [u8], t: [Token], i: u64, python: bool) -> Option<Place> {
+    let start = whole_value(d, t, i, python)
+    // Brackets that only group.
+    while start > 1 && word(d, t, start - 1) == b"(" && callee_at(d, t, start).is_none() { start = whole_value(d, t, start - 1, python) }
+    if start < 2 { return .None }
+    let before = word(d, t, start - 1)
+    if before == b"default" && word(d, t, start - 2) == b"export" { return .Some(Place { at: start - 1, tail: "" }) }
+    if before == b"=" {
+        if python {
+            // `url=` in a call names an argument, and in a `def` a parameter.
+            if call_around(d, t, start - 1) is .Some(open) {
+                if word(d, t, start - 2) == b"base_url" { if client(d, t, open, true) is .Some(p) { return .Some(p) } }
+                if open < 2 || word(d, t, open - 2) != b"def" { return .None }
+            }
+        }
+        let .Some(k) = named(d, t, start - 1) else { return .None }
+        return .Some(Place { at: k, tail: "" })
+    }
+    // `{ API }` is short for `{ API: API }`.
+    if !python && start == i && is_kind(t, i, .Ident) && one_of(before, ["{", ","]) && one_of(word(d, t, i + 1), [",", "}"]) {
+        let .Some(open) = object_around(d, t, i) else { return .None }
+        let .Some(p) = place(d, t, open, false) else { return .None }
+        return .Some(Place { at: p.at, tail: "${p.tail}.${own(word(d, t, i))}" })
+    }
+    if python || before != b":" || start < 4 || !one_of(word(d, t, start - 3), ["{", ","]) { return .None }
+    let key = if is_kind(t, start - 2, .Ident) { own(word(d, t, start - 2)) } else if is_kind(t, start - 2, .Str) { literal(d, t[start - 2]) } else { return .None }
+    let .Some(open) = object_around(d, t, start - 2) else { return .None }
+    if key == "baseURL" || key == "baseUrl" || key == "prefixUrl" { if client(d, t, open, false) is .Some(p) { return .Some(p) } }
+    let .Some(p) = place(d, t, open, false) else { return .None }
+    .Some(Place { at: p.at, tail: "${p.tail}.$key" })
+}
+
+/// The bracket of the object that token `i` is a key of.
+priv fn object_around(d: [u8], t: [Token], i: u64) -> Option<u64> {
+    let depth: u64 = 0
+    let k = i
+    while k > 0 && i - k < 2_000 {
+        k -= 1
+        if t[k].kind != .Punct { continue }
+        let w = word(d, t, k)
+        if one_of(w, [")", "]", "}"]) { depth += 1 } else if one_of(w, ["(", "[", "{"]) {
+            if depth == 0 { return if w == b"{" { .Some(k) } else { .None } }
+            depth -= 1
+        }
+    }
+    .None
+}
+
+/// True when the member named at token `k` is `static`, so that others read it as `Class.name`.
+priv fn is_static(d: [u8], t: [Token], k: u64) -> bool {
+    let j = k
+    while j > 0 && one_of(word(d, t, j - 1), ["#", "private", "public", "protected", "readonly", "override", "static"]) {
+        j -= 1
+        if word(d, t, j) == b"static" { return true }
+    }
+    false
+}
+
+/// For each opening bracket the token that closes it, and the end of the file for all else.
+priv fn closers(d: [u8], t: [Token]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let open: Vec<u64> = []
+    for i in 0..t.len() {
+        out.push(t.len())
+        if t[i].kind != .Punct { continue }
+        let w = word(d, t, i)
+        if one_of(w, ["(", "[", "{"]) { open.push(i); continue }
+        let want: [u8] = if w == b")" { b"(" } else if w == b"]" { b"[" } else if w == b"}" { b"{" } else { continue }
+        // A bracket in the text of a page may have no partner, and is passed over.
+        let k = open.len()
+        while k > 0 && word(d, t, open[k - 1]) != want { k -= 1 }
+        if k == 0 { continue }
+        out[open[k - 1]] = i
+        open.truncate(k - 1)
+    }
+    out
+}
+
+/// True when token `i` starts a statement on a new line without a semicolon before it.
+priv fn starts_line(d: [u8], t: [Token], i: u64) -> bool {
+    i > 0 && t[i].line != t[i - 1].line && t[i].kind != .Punct && (t[i - 1].kind != .Punct || one_of(word(d, t, i - 1), [")", "]", "}"]))
+        && !one_of(word(d, t, i - 1), ["await", "new", "typeof", "in", "of", "instanceof"]) && !one_of(word(d, t, i), ["in", "of", "instanceof", "as"])
+}
+
+/// True when token `i` is between the `?` and the `:` of a choice, or in a `case`.
+priv fn is_choice(d: [u8], t: [Token], i: u64) -> bool {
+    let depth: u64 = 0
+    let colons: u64 = 0
+    let k = i
+    while k > 0 && i - k < 60 {
+        k -= 1
+        let w = word(d, t, k)
+        if one_of(w, [")", "]", "}"]) { depth += 1; continue }
+        if one_of(w, ["(", "[", "{"]) { if depth == 0 { return false }; depth -= 1; continue }
+        if depth > 0 { continue }
+        if w == b";" { return false }
+        if w == b"case" { return colons == 0 }
+        if w == b":" && !(k > 0 && word(d, t, k - 1) == b"?") { colons += 1 }
+        // Not the one in `a?.b`, `a ?? b` or `a?: string`.
+        if w == b"?" && !one_of(word(d, t, k + 1), [".", "?", ":"]) && !(k > 0 && word(d, t, k - 1) == b"?") {
+            if colons == 0 { return true }
+            colons -= 1
+        }
+    }
+    false
+}
+
+/// The last token of the body of an arrow function that starts at token `k`.
+priv fn arrow_end(d: [u8], t: [Token], ends: [u64], k: u64) -> u64 {
+    if word(d, t, k) == b"{" { return ends[k] }
+    let j = k
+    while j < t.len() {
+        let w = word(d, t, j)
+        if one_of(w, ["(", "[", "{"]) { j = ends[j] } else if one_of(w, [";", ",", ")", "]", "}"]) { return j }
+        else if j > k && (declares(w) || one_of(w, ["function", "export", "class", "return"]) || starts_line(d, t, j)) { return j - 1 }
+        j += 1
+    }
+    t.len()
+}
+
+/// The last token of the function whose parameters open at token `open`. `.None` when that bracket is something else.
+priv fn function_end(d: [u8], t: [Token], ends: [u64], open: u64) -> Option<u64> {
+    let p = ends[open] + 1
+    if p >= t.len() || (open > 0 && one_of(word(d, t, open - 1), ["if", "for", "while", "switch", "catch", "with"])) { return .None }
+    // `): Promise<{ ok: boolean }> {` has its type in between.
+    let typed = word(d, t, p) == b":"
+    if typed && is_choice(d, t, open) { return .None }
+    let far = p + 60
+    let deep: u64 = 0
+    while p < t.len() && p < far {
+        let w = word(d, t, p)
+        if deep == 0 && w == b"=" && word(d, t, p + 1) == b">" { return .Some(arrow_end(d, t, ends, p + 2)) }
+        if w == b"{" && deep == 0 {
+            let q = ends[p] + 1
+            if !typed || !(word(d, t, q) == b"{" || word(d, t, q) == b"=") { return .Some(ends[p]) }
+            p = q
+            continue
+        }
+        if !typed || (deep == 0 && (one_of(w, [";", ",", ")", "}", "="]) || declares(w) || w == b"return")) { return .None }
+        if w == b"<" { deep += 1 } else if w == b">" && deep > 0 && word(d, t, p - 1) != b"=" { deep -= 1 }
+        p = if one_of(w, ["(", "[", "{"]) { ends[p] + 1 } else { p + 1 }
+    }
+    .None
+}
+
+/// How far the line of token `i` is from the left edge.
+priv fn margin(d: [u8], t: [Token], i: u64) -> u64 {
+    let k = i
+    while k > 0 && t[k - 1].line == t[i].line { k -= 1 }
+    let at = t[k].start
+    while at > 0 && d[at - 1] != '\n' { at -= 1 }
+    t[k].start - at
+}
+
+/// The last token of the Python block that the `def` or `class` at token `i` starts.
+priv fn block_end(d: [u8], t: [Token], ends: [u64], i: u64) -> u64 {
+    let edge = margin(d, t, i)
+    let j = i + 1
+    while j < t.len() {
+        if t[j].line != t[j - 1].line && margin(d, t, j) <= edge { return j - 1 }
+        j = if t[j].kind == .Punct && one_of(word(d, t, j), ["(", "[", "{"]) { ends[j] + 1 } else { j + 1 }
+    }
+    t.len()
+}
+
+/// The bracket that opens the body of the class named after token `i`, past what it extends.
+priv fn class_body(d: [u8], t: [Token], ends: [u64], i: u64) -> Option<u64> {
+    let k = i + 1
+    let deep: u64 = 0
+    while k < t.len() && k < i + 200 {
+        let w = word(d, t, k)
+        if deep == 0 && w == b"{" { return .Some(k) }
+        if deep == 0 && one_of(w, [";", "=", ")", "}"]) { return .None }
+        if w == b"<" { deep += 1 } else if w == b">" && deep > 0 && word(d, t, k - 1) != b"=" { deep -= 1 }
+        k = if one_of(w, ["(", "[", "{"]) { ends[k] + 1 } else { k + 1 }
+    }
+    .None
+}
+
+/// True when Python gives the name at token `i` a value with others, as in `url, x = pair` or `for i, url in pairs`.
+priv fn unpacks(d: [u8], t: [Token], i: u64) -> bool {
+    let j = i + 1
+    while j < t.len() && t[j].line == t[i].line && word(d, t, j) != b"in" && (t[j].kind == .Ident || one_of(word(d, t, j), [",", "*"])) { j += 1 }
+    let looped = word(d, t, j) == b"in"
+    if !looped && !(word(d, t, j) == b"=" && word(d, t, j + 1) != b"=" && word(d, t, i + 1) == b",") { return false }
+    let k = i
+    while k > 0 && t[k - 1].line == t[i].line {
+        k -= 1
+        if word(d, t, k) == b"for" { return looped }
+        if t[k].kind != .Ident && !one_of(word(d, t, k), [",", "*"]) { return false }
+    }
+    !looped
+}
+
+/// The outside address in string `i`. A template that starts with a held name continues that address.
+priv fn away(d: [u8], t: [Token], i: u64, held: [Held], python: bool) -> Option<Endpoint> {
+    let tok = t[i]
+    let text = literal(d, tok)
+    let holed = if python { tok.start > 0 && d[tok.start - 1] == 'f' && text.starts_with("{") } else { tok.kind == .Template && text.starts_with("*") }
+    if !holed {
+        let .Some(ep) = address(text) else { return .None }
+        return if ep.host.is_empty() || ep.host == "*" { .None } else { .Some(Endpoint { line: tok.line, ..ep }) }
+    }
+    // Past the quote and the opening of the hole.
+    let from = tok.start + (if python { 2u64 } else { 3u64 })
+    let end = from
+    while end < tok.end && (is_ident(d[end]) || d[end] == '.' || d[end] == '#' || d[end] == '?') { end += 1 }
+    if end >= tok.end || d[end] != '}' { return .None }
+    let name = own(d[from..end]).replace("#", "").replace("?", "")
+    for me in ["self.", "cls."] { if name.starts_with(me) { name = "this.${name[me.len()..name.len()]}" } }
+    let .Some(base) = held_as(held, name, i) else { return .None }
+    let rest = if python { text[end - tok.start..text.len()].clone() } else { text[1..text.len()].clone() }
+    let .Some(ep) = joined(base, rest) else { return .None }
+    .Some(Endpoint { line: tok.line, ..ep })
+}
+
+/// The address `rest` further than `base`.
+priv fn joined(base: Endpoint, rest: str) -> Option<Endpoint> {
+    let more = if rest.is_empty() || rest.starts_with("/") || rest.starts_with("?") || rest.starts_with("#") { rest.clone() } else { "/$rest" }
+    let head = if base.path.ends_with("/") && !more.is_empty() { base.path[0..base.path.len() - 1].clone() } else { base.path.clone() }
+    address("https://${base.host}$head$more")
+}
+
+/// Notes a request to `to` on line `line`. It takes the place of what was known of the same address.
+priv fn ask(mut f: Facts, to: Endpoint, line: u64) {
+    for i in 0..f.calls.len() {
+        let c = f.calls[i]
+        let same = c.host == to.host && c.path == to.path
+        if same && !c.kept { return }
+        if same || (c.host == "*" && c.line == to.line && to.path.ends_with(c.path)) {
+            f.calls[i] = Endpoint { host: to.host.clone(), path: to.path.clone(), line }
+            return
+        }
+    }
+    f.calls.push(Endpoint { host: to.host.clone(), path: to.path.clone(), line })
+}
+
+/// Where the names of a file hold.
+/// `latest` is the last name that got an address, and that address.
+priv struct Names { held: Vec<Held> = [], scopes: Vec<Scope> = [], last: u64 = 0, latest: Option<(Place, Endpoint)> = .None }
+
+/// The last token of the innermost scope around token `i` of kind `space`.
+priv fn Names.within(n: Names, i: u64, space: Space) -> u64 {
+    let end = n.last
+    for s in n.scopes { if s.open <= i && s.end >= i && s.space == space { end = s.end } }
+    end
+}
+
+/// The innermost scope at token `i` that gives names a place.
+priv fn Names.home(n: Names, i: u64) -> Scope {
+    let out = Scope { space: .Block, open: 0, close: 0, end: n.last }
+    for s in n.scopes { if s.open <= i && s.end >= i && s.space != .Pattern { out = s } }
+    out
+}
+
+/// The last token for which the name of the innermost class around token `i` holds.
+priv fn Names.around_class(n: Names, i: u64) -> u64 {
+    let (out, end) = (n.last, n.last)
+    for s in n.scopes {
+        if s.open > i || s.end < i || s.space == .Pattern { continue }
+        if s.space == .Class { out = end }
+        end = s.end
+    }
+    out
+}
+
+priv fn Names.put(mut n: Names, name: str, to: Option<Endpoint>, i: u64, end: u64) {
+    n.held.retain() { h => h.end >= i }
+    n.held.push(Held { name: name.clone(), to: to.clone(), end })
+}
+
+/// Lets `name` and its members stand for something else up to token `end`, when they stand for an address now.
+priv fn Names.hide(mut n: Names, name: str, i: u64, end: u64) {
+    let gone: Vec<str> = []
+    for h in n.held { if (h.name == name || h.name.starts_with("$name.")) && !gone.contains(h.name) { gone.push(h.name.clone()) } }
+    for g in gone { if held_as(n.held, g, i).is_some() { n.put(g, .None, i, end) } }
+}
+
+/// Keeps `to` under the name at `p`, for as long as that name holds.
+priv fn Names.keep(mut n: Names, d: [u8], t: [Token], p: Place, to: Endpoint, python: bool) {
+    let k = p.at
+    if n.latest is .Some(l) {
+        // Of the two sides of a choice the first one counts, unless it is only for your own machine.
+        let same = l.0.at == k && l.0.tail == p.tail
+        if same && (!is_own(l.1.host) || is_own(to.host)) { return }
+    }
+    n.latest = .Some((Place { at: k, tail: p.tail.clone() }, to.clone()))
+    let .Some(from) = path_start(d, t, k) else { return }
+    let name = "${path_name(d, t, from, k)}${p.tail}"
+    let before: [u8] = if k > 0 { word(d, t, k - 1) } else { d[0..0] }
+    let object = n.within(k, .Class)
+    if from < k {
+        let end = if name.starts_with("this.") { object } else { n.within(k, .Function) }
+        if !name.starts_with("this.") { for h in n.held { if h.end >= k && h.name == name { end = h.end } } }
+        n.put(name, .Some(to.clone()), k, end)
+        // A client that is sent to another address.
+        for set in [".defaults.baseURL", ".base_url"] {
+            if !name.ends_with(set) { continue }
+            let made = "${name[0..name.len() - set.len()]}.()"
+            if held_as(n.held, made, k).is_some() { n.put(made, .Some(to.clone()), k, end) }
+        }
+        return
+    }
+    let function: Option<u64> = .None
+    for s in n.scopes { if s.open <= k && s.space == .Function && s.close > k { function = .Some(s.end) } }
+    if function is .Some(end) {
+        // `constructor(private base = "...")` makes a member too.
+        if one_of(before, ["private", "public", "protected", "readonly"]) { n.put("this.$name", .Some(to.clone()), k, object) }
+        n.put(name, .Some(to.clone()), k, end)
+        return
+    }
+    let home = n.home(k)
+    if home.space == .Class {
+        n.put("this.$name", .Some(to.clone()), k, home.end)
+        if home.title > 0 && (python || is_static(d, t, k)) { n.put("${own(word(d, t, home.title))}.$name", .Some(to.clone()), k, n.around_class(k)) }
+        // The body of a Python class uses its names bare.
+        if python { n.put(name, .Some(to.clone()), k, home.end) }
+        return
+    }
+    // A name that is set in a block may be declared outside it.
+    let unpacked = false
+    for s in n.scopes { if s.open <= k && s.end >= k { unpacked = s.space == .Pattern } }
+    let end = if python || declares(before) || unpacked || before == b"export" { home.end } else { n.within(k, .Function) }
+    n.put(name, .Some(to.clone()), k, end)
+}
+
+/// Asks what the client at token `i`, made for `base`, is called with, as in `api.get("/user")` or `api("/user")`.
+priv fn ask_client(d: [u8], t: [Token], i: u64, base: Endpoint, mut f: Facts) {
+    let j = i + 1
+    let method = d[0..0]
+    if word(d, t, j) == b"." && one_of(word(d, t, j + 1), ["get", "post", "put", "patch", "delete", "head", "options", "request", "stream"]) { method = word(d, t, j + 1); j += 2 }
+    if word(d, t, j) == b"<" { j = past(d, t, j, "<", ">") }
+    if word(d, t, j) != b"(" { return }
+    let to = Endpoint { host: base.host.clone(), path: base.path.clone(), line: t[i].line }
+    if is_kind(t, j + 1, .Str) || is_kind(t, j + 1, .Template) {
+        let text = literal(d, t[j + 1])
+        // A whole address takes the place of the client's own.
+        if text.contains("://") { return }
+        if joined(base, text) is .Some(ep) { to = Endpoint { line: t[i].line, ..ep } }
+        if address(text) is .Some(own_path) {
+            // Read by itself, `api.get("/user")` looks like a path that is served or asked here.
+            let line = t[j + 1].line
+            if serves(method, word(d, t, i)) { drop_last(mut f.routes, own_path, line) } else { drop_last(mut f.calls, own_path, line) }
+        }
+    }
+    let line = to.line
+    ask(mut f, to, line)
+}
+
+/// Takes out the last of `list` that is on line `line` and has the path of `e` and no host.
+priv fn drop_last(mut list: Vec<Endpoint>, e: Endpoint, line: u64) {
+    let at = list.len()
+    for i in 0..list.len() { if list[i].line == line && list[i].path == e.path && (list[i].host.is_empty() || list[i].host == "*") { at = i } }
+    let i: u64 = 0
+    list.retain() { _ => i += 1; i != at + 1 }
+}
+
+/// The addresses a file has under names that others can import, by the name they import.
+priv fn Names.offered(n: Names, d: [u8], t: [Token]) -> Vec<Named> {
+    let out: Vec<Named> = []
+    let done: Set<str> = Set.new()
+    for h in n.held {
+        if h.end < n.last || h.name.starts_with("this.") || done.contains(h.name) { continue }
+        done.insert(h.name.clone())
+        if held_as(n.held, h.name, n.last) is .Some(to) { out.push(Named { name: h.name.clone(), to }) }
+    }
+    // `export { API as BASE }` and `export default api`
+    let i: u64 = 0
+    while i + 1 < t.len() {
+        if word(d, t, i) == b"export" && word(d, t, i + 1) == b"default" {
+            let k = if word(d, t, i + 2) == b"class" { i + 3 } else { i + 2 }
+            if !one_of(word(d, t, k + 1), [".", "("]) { let more = renamed(out, own(word(d, t, k)), "default"); for m in move more { out.push(move m) } }
+        }
+        if word(d, t, i) != b"export" || word(d, t, i + 1) != b"{" { i += 1; continue }
+        i += 2
+        while i < t.len() && word(d, t, i) != b"}" {
+            if word(d, t, i) == b"as" {
+                let more = renamed(out, own(word(d, t, i - 1)), own(word(d, t, i + 1)))
+                for m in move more { out.push(move m) }
+            }
+            i += 1
+        }
+    }
+    out
+}
+
+/// Those of `from` that are `name` or a member of it, under the name `here` instead.
+pub fn renamed(from: [Named], name: str, here: str) -> Vec<Named> {
+    let out: Vec<Named> = []
+    for n in from {
+        if n.name == name || n.name.starts_with("$name.") { out.push(Named { name: "$here${n.name[name.len()..n.name.len()]}", to: n.to.clone() }) }
+    }
+    out
+}
+
+/// Opens a function whose parameters are between tokens `open` and `close`. They hide the same names outside it.
+priv fn Names.enter(mut n: Names, d: [u8], t: [Token], open: u64, close: u64, end: u64) {
+    let home = n.home(open)
+    n.scopes.retain() { s => s.end >= open }
+    n.scopes.push(Scope { space: .Function, open, close, end })
+    // A method does not see the bare names of its class.
+    if home.space == .Class {
+        let bare: Vec<str> = []
+        for h in n.held { if h.end == home.end && !h.name.starts_with("this.") { bare.push(h.name.clone()) } }
+        for name in bare { n.hide(name, open, end) }
+    }
+    let k = open + 1
+    while k < close && k < t.len() {
+        if t[k].kind == .Ident && one_of(word(d, t, k - 1), ["(", ",", "{", ".", "*"]) && one_of(word(d, t, k + 1), [",", ")", ":", "=", "}", "?"]) {
+            n.hide(own(word(d, t, k)), k, end)
+        }
+        k += 1
+    }
+}
+
+/// `given` are the addresses the file imports, under the names it uses.
+priv fn follow(d: [u8], t: [Token], python: bool, given: [Named], mut f: Facts) {
+    let ends = closers(d, t)
+    // Past the end of any scope, so that only the names of the file itself reach it.
+    let n = Names { last: t.len() + 1 }
+    for g in given { n.held.push(Held { name: g.name.clone(), to: .Some(g.to.clone()), end: n.last }) }
+    // The token that names the class whose body opens at a token.
+    let titles: Map<u64, u64> = Map.new()
+    for i in 0..t.len() {
+        let tok = t[i]
+        let w = word(d, t, i)
+        if tok.kind == .Punct {
+            if python { continue }
+            if w == b"(" {
+                if function_end(d, t, ends, i) is .Some(end) { n.enter(d, t, i, ends[i], end) }
+            } else if w == b"{" || (w == b"[" && i > 0 && declares(word(d, t, i - 1))) {
+                n.scopes.retain() { s => s.end >= i }
+                let space: Space = if i > 0 && declares(word(d, t, i - 1)) { .Pattern } else if titles.lookup(i).is_some() { .Class } else { .Block }
+                n.scopes.push(Scope { space, open: i, close: 0, end: ends[i], title: if space == .Class { titles.lookup(i) ?? 0 } else { 0 } })
+            }
+            continue
+        }
+        if tok.kind == .Str || tok.kind == .Template {
+            let .Some(to) = away(d, t, i, n.held, python) else { continue }
+            if sent(d, t, i, python) { ask(mut f, to, tok.line); continue }
+            if place(d, t, i, python) is .Some(p) { n.keep(d, t, p, to, python) }
+            continue
+        }
+        if tok.kind != .Ident { continue }
+        if python && w == b"class" {
+            n.scopes.push(Scope { space: .Class, open: i, close: 0, end: block_end(d, t, ends, i), title: i + 1 })
+            continue
+        }
+        if python && w == b"def" && word(d, t, i + 2) == b"(" {
+            n.enter(d, t, i + 2, ends[i + 2], block_end(d, t, ends, i))
+            continue
+        }
+        if w == b"class" && !(i > 0 && word(d, t, i - 1) == b".") {
+            if class_body(d, t, ends, i) is .Some(k) { titles.insert(k, if is_kind(t, i + 1, .Ident) && !one_of(word(d, t, i + 1), ["extends", "implements"]) { i + 1 } else { 0 }) }
+            continue
+        }
+        let next = word(d, t, i + 1)
+        if !python && next == b"=" && word(d, t, i + 2) == b">" {
+            // `url => fetch(url)`
+            let end = arrow_end(d, t, ends, i + 3)
+            n.scopes.push(Scope { space: .Function, open: i, close: i, end })
+            n.hide(own(w), i, end)
+            continue
+        }
+        if n.held.is_empty() { continue }
+        let .Some(at) = path_start(d, t, i) else { continue }
+        let name = path_name(d, t, at, i)
+        let plain = at == i
+        if held_as(n.held, "$name.()", i) is .Some(base) { ask_client(d, t, i, base, mut f) }
+        let unpacked = false
+        let param = false
+        for s in n.scopes {
+            if s.end >= i { unpacked = s.space == .Pattern }
+            if s.space == .Function && s.close > i { param = true }
+        }
+        unpacked = if python { plain && unpacks(d, t, i) } else { unpacked && one_of(word(d, t, i - 1), ["{", "[", ",", ":", "."]) && one_of(next, [",", "}", "]", "="]) }
+        let declared = unpacked || (!python && i > 0 && declares(word(d, t, i - 1)))
+        // `url=` in a Python call names an argument.
+        let set = next == b"=" && word(d, t, i + 2) != b"=" && !(python && !param && call_around(d, t, i).is_some())
+        if declared || set {
+            let end = i
+            for h in n.held { if h.end >= i && (h.name == name || h.name.starts_with("$name.")) { end = std.num.max(end, h.end) } }
+            // What a function sets holds for sure only inside it.
+            if !name.starts_with("this.") { end = std.num.min(end, n.within(i, .Function)) }
+            let home = n.home(i)
+            if declared || (python && plain) { end = home.end }
+            n.hide(name, i, end)
+            if home.space == .Class && plain { n.hide("this.$name", i, home.end) }
+            continue
+        }
+        let read = next == b"." && one_of(word(d, t, i + 2), ["href", "toString"])
+        let .Some(to) = held_as(n.held, name, i) else { continue }
+        let or = one_of(next, ["?", "|"]) && word(d, t, i + 2) == next
+        if (one_of(next, [",", ")", "+", ":"]) || (python && one_of(next, ["if", "or"])) || or || read) && sent(d, t, at, python) { ask(mut f, to, tok.line); continue }
+        // `this.base = base` hands the address on, and so does `{ base: API }`. One in a string is found when that comes.
+        let ended = i + 1 >= t.len() || t[i + 1].line != tok.line || read || one_of(next, [";", ",", ")", "}", ":", "if", "or", "else", "as"]) || or
+        if ended { if place(d, t, at, python) is .Some(p) { n.keep(d, t, p, to, python) } }
+    }
+    f.offers = n.offered(d, t)
+}
