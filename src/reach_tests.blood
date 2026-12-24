@@ -110,3 +110,68 @@ test "an agent reads the same answer as text" {
         assert atlas.report.detail(shop(""), "cart/low.ts") == "cart/low.ts: 3 dependents, 1 direct\ncart/cart.ts\napp 1 of 1\nui 1 of 2\ncart 1 of 3\n"
     }
 }
+test "a dependent in a hidden box is counted, and neither listed nor lit" {
+    provide { std.tasks.PoolTasks } {
+        let all = [shop("hide app")]
+        assert atlas.report.detail(all[0], "cart/low.ts") == "cart/low.ts: 3 dependents, 1 direct\ncart/cart.ts\nui 1 of 2\ncart 1 of 3\n1 in hidden boxes\n"
+        assert atlas.report.detail(all[0], "log/log.ts") == "log/log.ts: 3 dependents, 3 direct\nui/page.ts\ncart/free.ts\nui 1 of 2\ncart 1 of 3\n1 in hidden boxes\n"
+        assert atlas.report.detail(all[0], "app/main.ts") == "No box app/main.ts in shop.\n"
+        for w in all[0].wires { assert !all[0].files[w.from].hidden && !all[0].files[w.to].hidden }
+    }
+}
+test "a file behind a hidden one still depends on the file" {
+    provide { std.tasks.PoolTasks } {
+        let all = [shop("hide ui")]
+        let x = walk(all[0], at(all[0], "cart/cart.ts"))
+        assert x.holds(at(all[0], "app/main.ts")) && x.steps[at(all[0], "app/main.ts")] == 2
+    }
+}
+test "what depends on a file is what the links say: each submodule, and the route that wins" {
+    provide { std.tasks.PoolTasks } {
+        let r = atlas.graph.build("a", "/a", atlas.scan.Tree { sources: [
+            src("api/all.ts", "app.all('/api/*', f)"), src("api/users.ts", "app.get('/api/users', f)"),
+            src("py/main.py", "from . import a, b"), src("py/a.py", ""), src("py/b.py", ""),
+            src("web/w.ts", "fetch(`/api/users$${qs}`)\nfetch(`https://api.$${host}/api/users`)"),
+        ] }, atlas.notes.Notes {})
+        assert walk(r, at(r, "api/users.ts")).total == 1 && walk(r, at(r, "api/all.ts")).total == 0
+        assert walk(r, at(r, "py/a.py")).direct == 1 && walk(r, at(r, "py/b.py")).direct == 1
+    }
+}
+test "a caller of a route only a hidden file serves still depends on what that file uses" {
+    provide { std.tasks.PoolTasks } {
+        let n = atlas.notes.Notes {}
+        let _ = atlas.notes.apply(mut n, "hide server")
+        let all = [atlas.graph.build("a", "/a", atlas.scan.Tree { sources: [
+            src("client/x.ts", "fetch('/api/users')"), src("lib/db.ts", ""), src("server/users.ts", "import '../lib/db'\napp.get('/api/users', f)"),
+        ] }, n)]
+        let x = walk(all[0], at(all[0], "lib/db.ts"))
+        assert x.total == 2 && x.steps[at(all[0], "client/x.ts")] == 2
+        assert all[0].links.is_empty() && all[0].wires.is_empty()
+        let s = atlas.scene.build(all, [], .Repo { repo: "a" })
+        light(mut s, all[0], .Repo { repo: "a" }, x)
+        assert lines(s) == "Client-Lib"
+    }
+}
+/// `top` uses `mid`, `mid` uses `low`, `low` uses `base`.
+priv fn ladder(notes: str) -> atlas.graph.Repo needs { std.tasks.Tasks } {
+    let n = atlas.notes.Notes {}
+    let _ = atlas.notes.apply(mut n, notes)
+    atlas.graph.build("a", "/a", atlas.scan.Tree { sources: [
+        src("base/b.ts", ""), src("low/l.ts", "import '../base/b'"), src("mid/m.ts", "import '../low/l'"), src("top/t.ts", "import '../mid/m'"),
+    ] }, n)
+}
+priv fn drawn(notes: str, place: atlas.scene.Place) -> str needs { std.tasks.Tasks } {
+    let all = [ladder(notes)]
+    let s = atlas.scene.build(all, [], place)
+    light(mut s, all[0], place, walk(all[0], at(all[0], "base/b.ts")))
+    lines(s)
+}
+test "a file lit through hidden files has a dashed line to the next one that shows" {
+    provide { std.tasks.PoolTasks } {
+        let repo: atlas.scene.Place = .Repo { repo: "a" }
+        assert drawn("hide mid", repo) == "Low=Base Top-Low"
+        assert drawn("hide low", repo) == "Mid-Base Top-Mid"
+        assert drawn("hide mid\nhide low", repo) == "Top-Base"
+        assert drawn("hide mid", .Inside { repo: "a", box_id: "base", prefix: "" }) == "Low=b.ts Top-Low"
+    }
+}

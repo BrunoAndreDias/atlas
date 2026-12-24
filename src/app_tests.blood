@@ -398,6 +398,37 @@ test "a scroll out that starts right after a jump from search still leaves" {
         assert s.place is .Repo { .. }
     }
 }
+test "hiding the box the reader is in goes back to its repository" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/r/shop/src/cart")?
+        std.sys.write_text("/r/shop/src/cart/a.ts", "export const a = 1")?
+        std.sys.Fs.make_dir_all("/r/shop/src/db")?
+        std.sys.write_text("/r/shop/src/db/b.ts", "export const b = 1")?
+        assert atlas.mcp.write("/h", "", "repo /r/shop") is .Ok(_)
+        let s = State { home: "/h" }
+        load(mut s)
+        show(mut s, .Inside { repo: "shop", box_id: "cart", prefix: "" }, .None)
+        assert atlas.mcp.write("/h", "shop", "hide cart") is .Ok(_)
+        refresh(mut s)
+        assert s.place is .Repo { repo } && repo == "shop"
+    }
+}
+test "the tile of another repository opens that repository" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let none = atlas.notes.Notes {}
+        let shop = atlas.graph.build("shop", "/shop", atlas.scan.Tree { sources: [src("src/cart/a.ts", "import x from 'feed'\nimport y from 'db'"), src("src/db/b.ts", "")] }, none)
+        let feed = atlas.graph.build("feed", "/feed", atlas.scan.Tree { packages: [atlas.scan.Alias { from: "feed", to: "" }] }, none)
+        let repos: Vec<atlas.graph.Repo> = [move shop, move feed]
+        let cross = atlas.graph.across(repos)
+        let s = State { repos: move repos, cross: move cross }
+        show(mut s, .Repo { repo: "shop" }, .None)
+        let seen: u64 = 0
+        for i in 0..s.scene.tiles.len() {
+            if s.scene.tiles[i].id == "feed" { seen += 1; assert target(s, i) is .Some(.Repo { repo }) && repo == "feed" }
+        }
+        assert seen == 1
+    }
+}
 /// A repository on disk with `cart` open: `app` uses `cart`, and in it `cart.ts` uses `low.ts`.
 priv fn changing() -> State needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
     for d in ["/h", "/r/shop/app", "/r/shop/cart", "/r/till/a"] { std.sys.Fs.make_dir_all(d)? }
@@ -598,5 +629,72 @@ test "a box that is gone after reading the code again cannot be turned back to" 
         std.sys.write_text("/h/shop.map", "box all | All | | | app cart ui")?
         tell(mut s, .Rescan)
         assert s.place is .World && s.trip.is_none() && chosen(s) == ""
+    }
+}
+test "hiding the box of the lit file, from inside it, leaves for the repository with no way back" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let s = changing()?
+        tell(mut s, .Changes { repo: "shop", path: "cart/low.ts" })
+        settle(mut s)
+        std.sys.write_text("/r/shop/app/again.ts", "")?
+        std.sys.write_text("/h/shop.map", "hide cart")?
+        tell(mut s, .Rescan)
+        assert s.place is .Repo { .. } && s.trip.is_none() && chosen(s) == "" && !s.scene.traced && !s.notes_open
+    }
+}
+test "a lit file that stays keeps its numbers when the box the reader is in is hidden" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let s = chained()?
+        click(mut s, "app")
+        settle(mut s)
+        assert s.place is .Inside { box_id, .. } && box_id == "app" && lit(s)
+        std.sys.write_text("/r/shop/app/again.ts", "import { low } from '../cart/low'")?
+        std.sys.write_text("/h/shop.map", "hide app")?
+        tell(mut s, .Rescan)
+        settle(mut s)
+        let .Some(c) = s.chosen else { assert false; return }
+        assert s.place is .Repo { .. } && lit(s) && s.repos[0].files[c.reach.file].path == "cart/low.ts"
+        assert c.reach.steps.len() == s.repos[0].files.len() && s.notes_open
+    }
+}
+test "hiding the lit file's box from the repository screen lets go of the file" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let s = changing()?
+        tell(mut s, .Changes { repo: "shop", path: "cart/low.ts" })
+        leave(mut s)
+        std.sys.write_text("/h/shop.map", "hide cart")?
+        tell(mut s, .Rescan)
+        settle(mut s)
+        assert s.place is .Repo { .. } && chosen(s) == "" && !s.scene.traced && !s.notes_open
+        tell(mut s, .Changes { repo: "shop", path: "cart/low.ts" })
+        assert chosen(s) == ""
+    }
+}
+test "opening another repository's tile while a file is lit lets go of it" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let s = changing()?
+        std.sys.write_text("/h/shop.map", "link cart > till | asks")?
+        tell(mut s, .Rescan)
+        tell(mut s, .Changes { repo: "shop", path: "cart/low.ts" })
+        leave(mut s)
+        click(mut s, "till")
+        settle(mut s)
+        assert s.place is .Repo { repo } && repo == "till" && chosen(s) == "" && !s.scene.traced
+    }
+}
+test "hiding the only box of a repository goes to the overview, which does not open it" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/r/one/src/cart")?
+        std.sys.write_text("/r/one/src/cart/a.ts", "export const a = 1")?
+        assert atlas.mcp.write("/h", "", "repo /r/one") is .Ok(_)
+        let s = State { home: "/h" }
+        load(mut s)
+        show(mut s, .Inside { repo: "one", box_id: "cart", prefix: "" }, .None)
+        assert atlas.mcp.write("/h", "one", "hide cart") is .Ok(_)
+        refresh(mut s)
+        assert s.place is .World && s.trip.is_none()
+        assert s.scene.tiles.len() == 1 && target(s, 0).is_none()
+        show(mut s, .Repo { repo: "one" }, .None)
+        assert s.place is .World
     }
 }

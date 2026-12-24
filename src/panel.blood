@@ -63,7 +63,7 @@ pub fn build(s: atlas.app.State) -> Vec<Line> {
     for r in s.repos { rows.push((r.name.clone(), "${r.lines} lines")) }
     list(mut out, "On the map", rows, .Row, 30)
     let links: Vec<(str, str)> = []
-    for l in s.cross { links.push(("${l.from} → ${l.to}", "")) }
+    for l in s.cross { links.push(("${l.from} → ${l.to}", l.label.clone())) }
     list(mut out, "Links between them", links, .Row, 20)
     out
 }
@@ -155,7 +155,7 @@ priv fn changes(mut out: Vec<Line>, r: atlas.graph.Repo, x: atlas.reach.Reach) {
     put(mut out, .Sub, "${x.direct} directly, ${x.total - x.direct} through other files", "")
     let direct: Vec<(str, str)> = []
     for f in 0..r.files.len() {
-        if x.steps[f] != 1 { continue }
+        if x.steps[f] != 1 || r.files[f].hidden { continue }
         let names: Vec<str> = []
         for w in r.wires { if w.from == f && w.to == x.file { for u in w.uses { if !names.contains(u) { names.push(u.clone()) } } } }
         direct.push((atlas.reach.short(r.files[f].path), if names.is_empty() { "" } else if names.len() == 1 { names[0].clone() } else { "${names[0]} +${names.len() - 1}" }))

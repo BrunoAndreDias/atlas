@@ -1,8 +1,8 @@
 /// Finds the lines an agent wrote about boxes that are not there, so nothing is saved that the map cannot show.
 namespace atlas.check
 
-/// Ends outside this repository. `boxes` is every `repo:box` there is.
-pub struct Far { boxes: Vec<str> = [] }
+/// Ends outside this repository. `boxes` is every `repo:box` there is, and `repos` the other repositories.
+pub struct Far { boxes: Vec<str> = [], repos: Vec<str> = [] }
 /// Each stage judges its own lines against a map built without the lines refused before it.
 @derive(Copy, Eq)
 pub enum Stage { Paths, Boxes, Links }
@@ -47,13 +47,6 @@ priv fn seen(r: atlas.graph.Repo) -> Vec<str> {
     out
 }
 
-/// Services the code uses, hidden or not.
-priv fn services(r: atlas.graph.Repo) -> Vec<str> {
-    let out: Vec<str> = []
-    for f in r.files { for s in f.services { if !out.contains(s) { out.push(s.clone()) } } }
-    out
-}
-
 /// The same service in other capitals, which the map would draw a second time.
 priv fn twin(id: str, names: [str]) -> Option<str> {
     for s in names { if s != id && std.text.ascii_lower_str(s) == std.text.ascii_lower_str(id) { return .Some("the map already has $s, use that name") } }
@@ -77,11 +70,13 @@ priv fn link_problem(r: atlas.graph.Repo, far: Far, linked: [str], a: atlas.note
     if from.is_some() { return from }
     if a.to.starts_with("@") {
         // A new service is fine.
-        let same = twin(a.to, services(r))
+        let same = twin(a.to, r.services)
         return if same.is_some() || atlas.scan.has(linked, a.to) { same } else { twin(a.to, linked) }
     }
     if a.to.contains(":") { return if far.boxes.contains(a.to) { .None } else { .Some(missing("box", a.to, far.boxes)) } }
-    box_problem(r, a.to)
+    // A repository's name is where a package link ends. A box of this one with that name comes first.
+    for b in r.boxes { if b.id == a.to { return box_problem(r, a.to) } }
+    if far.repos.contains(a.to) { .None } else { box_problem(r, a.to) }
 }
 
 priv fn path_problem(r: atlas.graph.Repo, rest: str) -> Option<str> {
@@ -97,7 +92,7 @@ priv fn path_problem(r: atlas.graph.Repo, rest: str) -> Option<str> {
 
 priv fn hide_problem(r: atlas.graph.Repo, linked: [str], id: str) -> Option<str> {
     if id.starts_with("@") {
-        let all = services(r)
+        let all = r.services.clone()
         for s in linked { all.push(s.clone()) }
         return if all.contains(id) { .None } else { .Some(missing("service", id, all)) }
     }

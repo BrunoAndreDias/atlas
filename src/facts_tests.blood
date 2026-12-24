@@ -31,3 +31,8 @@ test "python imports, routes, requests and settings" {
     assert std.text.join(f.envs, " ") == "API_KEY"
     assert std.text.join(f.symbols.map() { s => s.name.clone() }, " ") == "items Box"
 }
+test "a part stuck to the end of a whole host is not part of its name" {
+    for c in [("https://api.github.com*/x", "api.github.com"), ("http://localhost*/x", "localhost"), ("https://api.*/x", "api.*"), ("http://192.168.1.*/x", "192.168.1.*"), ("https://*/x", "*")] {
+        assert address(c.0) is .Some(e) && e.host == c.1
+    }
+}

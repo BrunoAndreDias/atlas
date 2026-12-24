@@ -75,3 +75,53 @@ test "the answer names saved links that lose their box" {
         assert said("box db | Store") == "saved\n"
     }
 }
+test "a hidden service is still a name the map knows" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        shop()?
+        assert said("hide @Postgres") == "saved\n"
+        assert said("hide @Postgres") == "saved\n"
+        assert said("link cart > @postgres | x").contains("the map already has @Postgres")
+    }
+}
+test "a saved link to a box another repository hides is listed nowhere" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        shop()?
+        assert said("link cart > feed:list | asks") == "saved\n"
+        assert write("/h", "feed", "hide list") is .Ok(_)
+        for p in atlas.work.places("/h") {
+            if p.name == "shop" { assert !atlas.report.repo(atlas.work.load("/h", p)).contains("feed:list") }
+        }
+        assert !atlas.report.repos(atlas.work.load_all("/h")).contains("feed:list")
+        assert kept().contains("link cart > feed:list | asks")
+    }
+}
+test "a package link can be labelled by the repository it reaches" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        shop()?
+        std.sys.write_text("/r/feed/package.json", "{\"name\": \"@acme/feed\"}")?
+        std.sys.write_text("/r/shop/src/cart/d.ts", "import x from '@acme/feed/list'")?
+        assert said("link cart > fed | x").contains("no box fed")
+        assert said("link cart > feed | buttons") == "saved\n"
+        let all = atlas.work.load_all("/h")
+        assert atlas.report.repos(all).contains("shop:cart > feed package \"buttons\"")
+        assert atlas.report.repo(all[0]).contains("cart > feed note \"buttons\"")
+    }
+}
+test "a hidden box is not listed by id or folder, and a box line shows it again" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        shop()?
+        assert said("hide odd") == "saved\n"
+        for p in atlas.work.places("/h") {
+            if p.name != "shop" { continue }
+            let r = atlas.work.load("/h", p)
+            for id in ["odd", "src/odd"] { assert atlas.report.detail(r, id) == "No box $id in shop.\n" }
+            let all = atlas.report.detail(r, "src")
+            assert all.starts_with("src 2 files\n") && !all.contains("odd")
+        }
+        assert said("box odd | Odd") == "saved\n"
+        for p in atlas.work.places("/h") {
+            if p.name == "shop" { assert atlas.report.detail(atlas.work.load("/h", p), "odd").contains("src/odd/c.ts") }
+        }
+        assert (answer("/h", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}") ?? "").contains("a later box line with that ID shows it again")
+    }
+}

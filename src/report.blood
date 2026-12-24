@@ -151,7 +151,7 @@ priv fn listing(r: atlas.graph.Repo, files: [u64], base: str, most: u64) -> str 
 /// One box, or one folder when `id` is a path.
 pub fn detail(r: atlas.graph.Repo, id: str) -> str {
     for b in r.boxes {
-        if b.id != id { continue }
+        if b.id != id || b.hidden { continue }
         let big = b.files.len() > BIG
         let out = "${b.id} ${b.name} ${b.path}\n"
         if !b.note.is_empty() { out.push("${b.note}\n") }
@@ -163,7 +163,7 @@ pub fn detail(r: atlas.graph.Repo, id: str) -> str {
     if r.file_at(id) is .Some(f) { return changes(r, f) }
     let dir = if id.ends_with("/") { id[0..id.len() - 1].clone() } else { id.clone() }
     let files: Vec<u64> = []
-    for f in 0..r.files.len() { if r.files[f].path.starts_with("$dir/") { files.push(f) } }
+    for f in 0..r.files.len() { if !r.files[f].hidden && r.files[f].path.starts_with("$dir/") { files.push(f) } }
     if !files.is_empty() { return "$dir ${files.len()} files\n${listing(r, files, dir, 12)}" }
     "No box $id in ${r.name}.\n"
 }
@@ -172,7 +172,11 @@ pub fn detail(r: atlas.graph.Repo, id: str) -> str {
 priv fn changes(r: atlas.graph.Repo, f: u64) -> str {
     let x = atlas.reach.walk(r, f)
     let out = "${r.files[f].path}: ${x.total} dependents, ${x.direct} direct\n"
-    for i in 0..r.files.len() { if x.steps[i] == 1 { out.push("${r.files[i].path}\n") } }
-    for i in 0..r.boxes.len() { if x.boxes[i] > 0 { out.push("${r.boxes[i].id} ${x.boxes[i]} of ${r.boxes[i].files.len()}\n") } }
+    for i in 0..r.files.len() { if x.steps[i] == 1 && !r.files[i].hidden { out.push("${r.files[i].path}\n") } }
+    let hidden: u64 = 0
+    for i in 0..r.boxes.len() {
+        if r.boxes[i].hidden { hidden += x.boxes[i] } else if x.boxes[i] > 0 { out.push("${r.boxes[i].id} ${x.boxes[i]} of ${r.boxes[i].files.len()}\n") }
+    }
+    if hidden > 0 { out.push("$hidden in hidden boxes\n") }
     out
 }

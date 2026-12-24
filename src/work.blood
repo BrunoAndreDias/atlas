@@ -54,7 +54,13 @@ pub fn save(home: str, name: str, n: atlas.notes.Notes) needs { std.sys.Fs } fai
 
 pub fn load(home: str, p: Place) -> atlas.graph.Repo needs { std.sys.Fs, std.tasks.Tasks } {
     let tree = try { atlas.scan.read(p.root)? } catch { std.sys.IoError { .. } => atlas.scan.Tree {} }
-    atlas.graph.build(p.name, p.root, move tree, notes(home, p.name))
+    let over = notes(home, p.name)
+    // The boxes other repositories hide, so that a saved link to one is listed nowhere. These are not saved.
+    for q in places(home) {
+        if q.name == p.name { continue }
+        for id in notes(home, q.name).hidden { if !id.starts_with("@") { over.hidden.push("${q.name}:$id") } }
+    }
+    atlas.graph.build(p.name, p.root, move tree, over)
 }
 
 pub fn load_all(home: str) -> Vec<atlas.graph.Repo> needs { std.sys.Fs, std.tasks.Tasks } {
