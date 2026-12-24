@@ -125,6 +125,12 @@ pub fn is_other_repo(repos: [atlas.graph.Repo], home: str, id: str) -> bool {
     id != home && repo_at(repos, id).is_some()
 }
 
+/// Whether the overview has any way out to tell about.
+pub fn any_way_out(repos: [atlas.graph.Repo]) -> bool {
+    for r in repos { if !r.ways.is_empty() { return true } }
+    false
+}
+
 /// True when a repository has boxes and every one is hidden, so that its screen would be empty.
 pub fn blank(repos: [atlas.graph.Repo], name: str) -> bool {
     if repo_at(repos, name) is .Some(r) { return !repos[r].boxes.is_empty() && repos[r].shown() == 0 }

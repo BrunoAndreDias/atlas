@@ -705,3 +705,37 @@ test "hiding the only box of a repository goes to the overview, which does not o
         assert s.nav.place() is .World
     }
 }
+/// The overview of two repositories, one with a way out.
+priv fn spread() -> State needs { std.tasks.Tasks } {
+    let shop = atlas.graph.build("shop", "/shop", atlas.scan.Tree { sources: [
+        src("src/app/main.ts", "import { save } from '../db/db'"), src("src/db/db.ts", "import 'node:sqlite'\nexport const save = 1"),
+    ] }, atlas.notes.Notes {})
+    let docs = atlas.graph.build("docs", "/docs", atlas.scan.Tree { sources: [src("src/a.ts", "export const a = 1")] }, atlas.notes.Notes {})
+    let s = State {}
+    s.nav.load([move shop, move docs])
+    show(mut s, .World, .None)
+    settle(mut s)
+    s
+}
+
+priv fn words(s: State) -> str {
+    let out: Vec<str> = []
+    for n in atlas.panel.build(s) { out.push(if n.side.is_empty() { n.text.clone() } else { "${n.text} ${n.side}" }) }
+    std.text.join(out, " | ")
+}
+
+test "the notes keep the ways out of the repository last pointed at, and Escape lets go of it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = spread()
+        assert s.notes_open && words(s).starts_with("Ways out")
+        let (x, y) = middle(s, "shop")
+        tell(mut s, .Move { x, y, w: 1200.0, h: 700.0 })
+        assert words(s) == "shop | 1 way out | To SQLite | App main.ts | Db db.ts:1 | SQLite"
+        tell(mut s, .Leave)
+        assert s.pointed == "shop" && words(s).starts_with("shop")
+        tell(mut s, .PointRoute { at: .Some(0) })
+        assert s.route == .Some(0)
+        tell(mut s, .Back)
+        assert s.pointed == "" && words(s).starts_with("Ways out")
+    }
+}

@@ -40,6 +40,11 @@ pub fn main() -> u8 {
                     if !found { std.sys.Stdio.eprintln("No file $path in ${args[2]} on the map."); return 1 }
                 }
                 let first: Vec<atlas.app.Msg> = []
+                // The overview with a repository pointed at.
+                if args.len() == 3 && args[2].starts_with("point:") {
+                    first.push(.Point { repo: args[2][6..args[2].len()].clone() })
+                    return atlas.window.open(home, .World, args[1], move first)
+                }
                 if changes { first.push(.Changes { repo: args[2].clone(), path: last[8..last.len()].clone() }) }
                 return atlas.window.open(home, place_of(args.slice(0, if changes { args.len() - 1 } else { args.len() }), 2), args[1], move first)
             }

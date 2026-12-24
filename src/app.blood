@@ -15,6 +15,10 @@ pub struct State {
     picked: Option<u64> = .None
     chosen: Option<Choice> = .None
     notes_open: bool = false
+    /// The repository last pointed at on the overview. Its ways out stay in the notes while the pointer is elsewhere.
+    pointed: str = ""
+    /// The way out pointed at in the notes.
+    route: Option<u64> = .None
     /// Whether the notes were open on the screen being left, for a reader who turns back.
     notes_were: bool = false
     /// The tile picked on the screen being left.
@@ -46,6 +50,10 @@ pub enum Msg {
     Open { repo: str, box_id: str }
     World
     Notes
+    /// The pointer is on way out `at` in the notes, or has left it.
+    PointRoute { at: Option<u64> }
+    /// Point at a repository on the overview.
+    Point { repo: str }
     Theme
     /// A movement may have ended.
     Tick
@@ -73,7 +81,7 @@ pub fn lit(s: State) -> bool { chose(s) && held(s) }
 priv fn held(s: State) -> bool { if s.chosen is .Some(c) { c.lit } else { false } }
 
 /// Whether the notes open by themselves on a screen.
-priv fn noted(s: State, on: atlas.nav.Screen) -> bool { on.inside || (!on.repo.is_empty() && if s.chosen is .Some(c) { c.lit && c.repo == on.repo } else { false }) }
+priv fn noted(s: State, on: atlas.nav.Screen) -> bool { on.inside || on.routed || (!on.repo.is_empty() && if s.chosen is .Some(c) { c.lit && c.repo == on.repo } else { false }) }
 
 pub fn repo_of(s: State) -> str {
     match s.nav.place() { .World => "", .Repo { repo } => repo.clone(), .Inside { repo, .. } => repo.clone() }
@@ -123,6 +131,7 @@ priv fn follow(mut s: State) {
         match c {
             .Opened { screen } => {
                 s.hover = .None
+                s.route = .None
                 s.picked_was = s.picked
                 s.picked = .None
                 // Inside the repository the lit map follows the reader. On the way out the choice waits unseen until they arrive, because they may turn back.
@@ -169,6 +178,12 @@ pub fn land(mut s: State) {
 
 /// The tile under a point of a window of this size, right now.
 priv fn under(s: State, x: f32, y: f32, w: f32, h: f32) -> Option<u64> { s.nav.tile_at(s.nav.frame(s.nav.now, w, h).sight, x, y) }
+
+priv fn point(mut s: State, move repo: str) {
+    s.pointed = move repo
+    s.picked = .None
+    s.route = .None
+}
 
 /// Boxes and repositories whose name or id holds every word of the query.
 pub fn search(s: State) -> Vec<Hit> {
@@ -239,7 +254,13 @@ priv fn act(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, 
                 s.nav.drag(x - s.px, y - s.py, w, h)
                 s.px = x
                 s.py = y
-            } else { s.hover = under(s, x, y, w, h) }
+            } else {
+                s.hover = under(s, x, y, w, h)
+                if s.hover is .Some(i) && s.nav.place() is .World {
+                    let t = s.nav.scene().tiles[i]
+                    if t.role == .Main { point(mut s, t.id.clone()) }
+                }
+            }
         }
         .Up { x, y, w, h } => {
             let click = s.down && !s.dragged
@@ -262,7 +283,13 @@ priv fn act(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, 
         .Zoom { by } => s.nav.zoom(by)
         .Pan { dx, dy } => s.nav.pan(dx, dy)
         .Fit => s.nav.fit()
+        .PointRoute { at } => s.route = at
+        .Point { repo } => point(mut s, move repo)
         .Back => {
+            if !s.searching && !s.pointed.is_empty() && s.picked.is_none() && s.nav.place() is .World && s.nav.wait_ms().is_none() {
+                s.pointed = ""
+                return
+            }
             // A lit file and the search close before a change of screen turns back, any choice before going up.
             match s.nav.back(s.searching || lit(s), s.picked.is_some() || chose(s)) {
                 .Over => if s.searching { s.searching = false } else { unchoose(mut s) }

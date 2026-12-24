@@ -2,10 +2,11 @@
 namespace atlas.panel
 
 @derive(Copy, Eq)
-pub enum Kind { Title, Sub, Note, Head, Row, Code, Switch, Total, Bar }
+pub enum Kind { Title, Sub, Note, Head, Row, Code, Switch, Total, Bar, Way, Step }
 
 /// A `Bar` is a row with a line below it, coloured by `tint` and filled up to `part`.
-pub struct Line { kind: Kind, text: str, side: str = "", tint: u64 = 0, part: f32 = 0.0 }
+/// A `Way` heads way out number `route`, and each `Step` under it is a stop: `side` is its file and `note` what it does there.
+pub struct Line { kind: Kind, text: str, side: str = "", tint: u64 = 0, part: f32 = 0.0, route: u64 = 0, note: str = "", door: bool = false, last: bool = false }
 
 priv fn put(mut out: Vec<Line>, kind: Kind, text: str, side: str) { out.push(Line { kind, text: text.clone(), side: side.clone() }) }
 
@@ -32,6 +33,10 @@ pub fn build(s: atlas.app.State) -> Vec<Line> {
             if c.lit { changes(mut out, s.nav.repos[at], c.reach) } else { file(mut out, s.nav.repos[at], c.reach.file) }
             return out
         }
+    }
+    if repo.is_empty() && s.picked.is_none() && atlas.scene.any_way_out(s.nav.repos) {
+        overview(mut out, s)
+        return out
     }
     if atlas.scene.repo_at(s.nav.repos, repo) is .Some(at) {
         let r = s.nav.repos[at]
@@ -67,6 +72,54 @@ pub fn build(s: atlas.app.State) -> Vec<Line> {
     for l in s.nav.cross { links.push(("${l.from} → ${l.to}", l.label.clone())) }
     list(mut out, "Links between them", links, .Row, 20)
     out
+}
+
+/// The ways out of the repository pointed at, or how to ask for them.
+priv fn overview(mut out: Vec<Line>, s: atlas.app.State) {
+    if atlas.scene.repo_at(s.nav.repos, s.pointed) is .Some(at) { ways(mut out, s.nav.repos[at]); return }
+    put(mut out, .Title, "Ways out", "")
+    put(mut out, .Note, "Point at a repository to see how its code reaches the outside.", "")
+    let rows: Vec<(str, str)> = []
+    for r in s.nav.repos { rows.push((r.name.clone(), if r.ways.is_empty() { "none" } else { atlas.scene.plural(r.ways.len(), "way") })) }
+    list(mut out, "Repositories", rows, .Row, 30)
+}
+
+/// A way out longer than this shows its start and its end.
+const STEPS: u64 = 7
+
+pub fn ways(mut out: Vec<Line>, r: atlas.graph.Repo) {
+    put(mut out, .Title, r.name, "")
+    if r.ways.is_empty() {
+        put(mut out, .Sub, "No way out", "")
+        put(mut out, .Note, "Atlas found no code here that reaches an outside service. Click it to see its map.", "")
+        return
+    }
+    put(mut out, .Sub, "${atlas.scene.plural(r.ways.len(), "way")} out", "")
+    for i in 0..r.ways.len() {
+        let w = r.ways[i]
+        let service = w.service[1..w.service.len()].clone()
+        let tint = atlas.scene.tint_for(w.service)
+        out.push(Line { kind: .Way, text: if w.verb.is_empty() { "To $service" } else { "To $service · ${w.verb}" }, tint, route: i })
+        let n = w.steps.len()
+        for k in 0..n {
+            if n > STEPS && k >= 2 && k < n - 4 {
+                if k == 2 { out.push(Line { kind: .Step, text: "${n - 6} more steps", tint, route: i }) }
+                continue
+            }
+            let step = w.steps[k]
+            let file = if step.file is .Some(f) {
+                let name = atlas.work.name_of(r.files[f].path)
+                if step.line > 0 { "$name:${step.line}" } else { name }
+            } else { "" }
+            let note = step.note.clone()
+            if step.door && w.others > 0 {
+                if !note.is_empty() { note.push(" · ") }
+                note.push("${atlas.scene.plural(w.others, "other file")} ${if w.others == 1 { "reaches" } else { "reach" }} it too")
+            }
+            out.push(Line { kind: .Step, text: r.boxes[step.box_ix].name.clone(), side: move file, note: move note, door: step.door, tint, route: i })
+        }
+        out.push(Line { kind: .Step, text: service, tint, route: i, last: true })
+    }
 }
 
 /// An outside service: who uses it and for what.

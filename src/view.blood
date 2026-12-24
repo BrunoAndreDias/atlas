@@ -113,7 +113,9 @@ priv fn board(mut v: ui.View<atlas.app.Msg>, key: str, l: atlas.look.Look, s: at
     let nested = open.is_some()
     let much = if g.grow > 1.0 { std.f32.ln(g.grow) } else { 0.0 }
     let show = if nested { Parts { wires: 1.0 - atlas.motion.ramp(much, 0.5, 1.4), tiles: g.alpha, fixed: 1.0 - atlas.motion.ramp(much, 0.9, 1.7) } } else { Parts { wires: g.alpha, tiles: g.alpha, fixed: g.alpha } }
-    let focus: Option<u64> = if main && !nested && !sc.traced { s.hover } else { .None }
+    // On the overview the repository pointed at stays lit, so the reader can move over to the notes.
+    let kept: Option<u64> = if at is .World && !s.pointed.is_empty() { atlas.scene.index_of(sc, s.pointed) } else { .None }
+    let focus: Option<u64> = if main && !nested && !sc.traced { if s.hover.is_some() { s.hover } else { kept } } else { .None }
     let live = atlas.app.lively(s) && !sc.traced
     if show.wires > 0.0 {
         v.stack("$key-w", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { opacity: show.wires }) }) { mut v =>
@@ -315,6 +317,13 @@ priv fn path_of(sc: atlas.scene.Scene, e: atlas.scene.Wire, g: atlas.motion.Sigh
     // Turns beside the first tile rather than on top of one in between.
     let x = ax + 118.0 * k * right + shift
     Path { a, b: ui.canvas.Pt.new(x, a.y), c: ui.canvas.Pt.new(x, (a.y + z.y) / 2.0), d: ui.canvas.Pt.new(x, z.y), e: z, straight: false }
+}
+
+/// The one service whose way out is pointed at in the notes, as `@name`.
+priv fn traced_way(s: atlas.app.State) -> str {
+    let .Some(i) = s.route else { return "" }
+    if atlas.scene.repo_at(s.nav.repos, s.pointed) is .Some(r) { if i < s.nav.repos[r].ways.len() { return s.nav.repos[r].ways[i].service.clone() } }
+    ""
 }
 
 priv fn lit(sc: atlas.scene.Scene, e: atlas.scene.Wire, focus: Option<u64>) -> f32 {
@@ -709,10 +718,18 @@ priv fn notes(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.St
                 let lines = atlas.panel.build(s)
                 for i in 0..lines.len() {
                     let n = lines[i]
+                    if n.kind == .Step { continue }
+                    if n.kind == .Way {
+                        let end = i + 1
+                        while end < lines.len() && lines[end].kind == .Step { end += 1 }
+                        way(mut v, l, s, lines.slice(i, end), inner)
+                        continue
+                    }
                     let (style, font) = match n.kind {
                         .Title => (title, ui.Font.sized(18.0, ui.FACE_BOLD)), .Sub => (sub, ui.Font.sized(12.5, ui.FACE_REGULAR)), .Note => (row, ui.Font.sized(13.0, ui.FACE_REGULAR))
                         .Head => (head, ui.Font.sized(11.0, ui.FACE_BOLD)), .Row => (row, ui.Font.sized(13.0, ui.FACE_REGULAR)), .Code => (code, ui.Font.sized(11.5, ui.FACE_MONO))
                         .Bar => (row, ui.Font.sized(13.0, ui.FACE_REGULAR)), .Total => (total, ui.Font.sized(32.0, ui.FACE_BOLD)), .Switch => (sub, ui.Font.sized(12.5, ui.FACE_REGULAR))
+                        .Way => (strong, ui.Font.sized(14.0, ui.FACE_SEMIBOLD)), .Step => (row, ui.Font.sized(13.0, ui.FACE_REGULAR))
                     }
                     if n.kind == .Note { v.text_box("note$i", n.text, .Fixed { pt: inner }, .Hug, style); continue }
                     if n.kind == .Switch { switch(mut v, l, s, inner); continue }
@@ -746,6 +763,72 @@ priv fn notes(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.St
         }
         v.on_input(|move ev| match ev.kind { .Down { .. } => .Take, .Move => .Take, .Up { .. } => .Take, _ => .Pass })
     }
+}
+
+/// Height of one stop on a way out, without and with words under it.
+const STOP: f32 = 20.0
+const SAID: f32 = 34.0
+
+/// One way out: its stops on a line, with the one that reaches the service filled in.
+priv fn way(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.State, lines: [atlas.panel.Line], w: f32) {
+    let head = lines[0]
+    let on = s.route == .Some(head.route)
+    let back = v.style(ui.Style { bg: .Some(if on { l.hover } else { l.paper }), radius: 9.0 })
+    let title = type_of(mut v, 14.0, ui.FACE_BOLD, l.ink)
+    let name = type_of(mut v, 13.0, ui.FACE_SEMIBOLD, l.ink)
+    let code = type_of(mut v, 11.5, ui.FACE_MONO, l.ink)
+    let strong = type_of(mut v, 11.5, ui.FACE_MONO, l.on_tint)
+    let soft = type_of(mut v, 12.0, ui.FACE_REGULAR, l.soft)
+    let pill = v.style(ui.Style { bg: .Some(l.tint(head.tint, 1.0)), radius: 4.0 })
+    let outer = w + 8.0
+    v.row_at("way-gap", head.route, ui.Box { w: .Fixed { pt: w }, h: .Hug, pad: ui.Insets { left: 0.0, top: 10.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.col("way", ui.Box { w: .Fixed { pt: outer }, h: .Hug, pad: ui.Insets.all(6.0), style: back }) { mut v =>
+            v.text("title", head.text, title)
+            v.spacer("after", .Fixed { pt: 1.0 }, .Fixed { pt: 6.0 })
+            for i in 1..lines.len() {
+                let n = lines[i]
+                let tall = if n.note.is_empty() { STOP } else { SAID }
+                v.row_at("stop", i, ui.Box { w: .Fill, h: .Fixed { pt: tall }, gap: 8.0 }) { mut v =>
+                    let first = i == 1
+                    let ink = l.tint(n.tint, 1.0)
+                    let thin = l.tint(n.tint, 0.55)
+                    let inner = l.paper
+                    v.canvas("dot", ui.Size { w: 14.0, h: tall }, |mut c, _t| {
+                        if !first { c.line(ui.canvas.Pt { x: 7.0, y: 0.0 }, ui.canvas.Pt { x: 7.0, y: 3.0 }, ui.canvas.StrokeStyle { width: 1.6, ink: thin }) }
+                        if !n.last { c.line(ui.canvas.Pt { x: 7.0, y: 15.0 }, ui.canvas.Pt { x: 7.0, y: tall }, ui.canvas.StrokeStyle { width: 1.6, ink: thin }) }
+                        let mid = ui.canvas.Pt { x: 7.0, y: 9.0 }
+                        disc(mut c, mid, 12.0, ink)
+                        if !n.door { disc(mut c, mid, 8.0, inner) }
+                    })
+                    v.col("what", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                        v.row("top", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                            let bold = ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+                            let box_name = fitted(mut v, n.text, bold, w * 0.55)
+                            let used = v.measure_text(box_name, bold)
+                            v.text("box", box_name, name)
+                            if !n.side.is_empty() {
+                                let mono = ui.Font.sized(11.5, ui.FACE_MONO)
+                                let file = fitted(mut v, n.side, mono, w - used - 34.0)
+                                if n.door { v.row("door", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets.xy(4.0, 1.0), style: pill }) { mut v => v.text("f", file, strong) } }
+                                else { v.text("file", file, code) }
+                            }
+                        }
+                        if !n.note.is_empty() { v.text("note", fitted(mut v, n.note, ui.Font.sized(12.0, ui.FACE_REGULAR), w - 22.0), soft) }
+                    }
+                }
+            }
+            let at = head.route
+            v.on_input(|move ev| match ev.kind {
+                .Move => .Send(.PointRoute { at: .Some(at) })
+                .Leave => .Send(.PointRoute { at: .None })
+                _ => .Pass
+            })
+        }
+    }
+}
+
+priv fn disc(mut c: ui.canvas.Ctx, at: ui.canvas.Pt, wide: f32, ink: ui.Color) {
+    c.line(at, ui.canvas.Pt { x: at.x + 0.01, y: at.y }, ui.canvas.StrokeStyle { width: wide, ink, caps: ui.CAP_ROUND })
 }
 
 /// Chooses between what a file is and what depends on it.
