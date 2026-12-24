@@ -410,8 +410,9 @@ priv fn routed(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, sc: atlas.scen
         let all: Vec<Vec<Bow>> = []
         let used: u64 = 0
         let start = at
-        while at < sc.wires.len() && used < 180 {
+        while at < sc.wires.len() {
             let run = if lit(sc, sc.wires[at], focus) > 0.0 { bows(sc, at, g) } else { [] }
+            if used > 0 && used + run.len() * 2 + 4 > 256 { break }
             used += run.len() * 2 + 4
             all.push(move run)
             at += 1
@@ -784,6 +785,13 @@ priv fn tabs(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.Sta
     }
     // The button stays on the tabs' row, clear of the map under it, so the tabs give up room for it.
     let out = if name.is_empty() { 0.0f32 } else { v.measure_text(name, font) + 58.0 }
+    // When room is short the tabs close up before any is dropped.
+    let need = all + out
+    for wide in wides { need += wide }
+    let pad: f32 = if need > w - 48.0 { 8.0 } else { 12.0 }
+    let less = 2.0 * (12.0 - pad)
+    all -= less
+    for i in 0..wides.len() { wides[i] -= less }
     let shown = tab_fit(wides, at, w - 48.0 - all - out)
     if !name.is_empty() {
         let used = all + 58.0
@@ -793,7 +801,7 @@ priv fn tabs(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.Sta
     v.col("tabs-layer", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 32.0, top: 12.0, right: 0.0, bottom: 0.0 } }) { mut v =>
         v.row("tabs-row", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
             v.row("tabs", ui.Box { w: .Hug, h: .Hug, gap: 2.0, pad: ui.Insets.all(4.0), style: shell }) { mut v =>
-                v.row("all", ui.Box { w: .Hug, h: .Hug, gap: 7.0, align: .Center, pad: ui.Insets.xy(12.0, 7.0), style: if here.is_empty() { on_tab } else { off_tab } }) { mut v =>
+                v.row("all", ui.Box { w: .Hug, h: .Hug, gap: 7.0, align: .Center, pad: ui.Insets.xy(pad, 7.0), style: if here.is_empty() { on_tab } else { off_tab } }) { mut v =>
                     v.on_click(.World)
                     v.icon("i", "square.stack.3d.up", ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { pt_size: 13.0, weight: 1u8, tint: .Color { color: if here.is_empty() { l.deep } else { l.soft } } })
                     v.text("t", "Overview", if here.is_empty() { on_text } else { off_text })
@@ -802,7 +810,7 @@ priv fn tabs(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.Sta
                     if !shown[i] { continue }
                     let r = s.nav.repos[i]
                     let on = r.name == here
-                    v.row("tab-${r.name}", ui.Box { w: .Hug, h: .Hug, align: .Center, pad: ui.Insets.xy(12.0, 7.0), style: if on { on_tab } else { off_tab } }) { mut v =>
+                    v.row("tab-${r.name}", ui.Box { w: .Hug, h: .Hug, align: .Center, pad: ui.Insets.xy(pad, 7.0), style: if on { on_tab } else { off_tab } }) { mut v =>
                         v.on_click(.Open { repo: r.name.clone(), box_id: "" })
                         v.text("t", r.name, if on { on_text } else { off_text })
                     }
