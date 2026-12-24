@@ -739,3 +739,47 @@ test "the notes keep the ways out of the repository last pointed at, and Escape 
         assert s.pointed == "" && words(s).starts_with("Ways out")
     }
 }
+test "a repository with a way out opens cut open, then whole, and Escape goes back one step at a time" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = spread()
+        let (x, y) = middle(s, "shop")
+        tell(mut s, .Down { x, y })
+        tell(mut s, .Up { x, y, w: 1200.0, h: 700.0 })
+        settle(mut s)
+        assert s.nav.place() is .Out { repo } && repo == "shop"
+        assert s.notes_open && words(s).starts_with("shop | 1 way out")
+        tell(mut s, .Full)
+        settle(mut s)
+        assert s.nav.place() is .Repo { .. } && !s.notes_open
+        tell(mut s, .Back)
+        settle(mut s)
+        assert s.nav.place() is .Out { .. }
+        // A file of the opened box leads into the box.
+        let (fx, fy) = middle(s, "src/db/db.ts")
+        tell(mut s, .Down { x: fx, y: fy })
+        tell(mut s, .Up { x: fx, y: fy, w: 1200.0, h: 700.0 })
+        settle(mut s)
+        assert s.nav.place() is .Inside { box_id, .. } && box_id == "db"
+        tell(mut s, .Back)
+        settle(mut s)
+        tell(mut s, .Back)
+        settle(mut s)
+        assert s.nav.place() is .Out { .. }
+        tell(mut s, .Back)
+        settle(mut s)
+        assert s.nav.place() is .World
+    }
+}
+test "a repository with no way out opens its whole map" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = spread()
+        let (x, y) = middle(s, "docs")
+        tell(mut s, .Down { x, y })
+        tell(mut s, .Up { x, y, w: 1200.0, h: 700.0 })
+        settle(mut s)
+        assert s.nav.place() is .Repo { repo } && repo == "docs"
+        tell(mut s, .Back)
+        settle(mut s)
+        assert s.nav.place() is .World
+    }
+}

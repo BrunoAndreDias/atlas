@@ -54,7 +54,7 @@ priv fn header(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.S
     v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: HEAD }, gap: 12.0, align: .Center, pad: ui.Insets.xy(32.0, 0.0), style: bar }) { mut v =>
         v.icon("logo", "square.stack.3d.up.fill", ui.Size { w: 26.0, h: 26.0 }, ui.IconSpec { pt_size: 21.0, weight: 2u8, tint: .Color { color: l.ink } })
         v.text("brand", "Atlas", brand)
-        v.text("where", match s.nav.place() { .World => "How everything connects", .Repo { repo } => "How $repo works", .Inside { repo, .. } => "How $repo works" }, sub)
+        v.text("where", match s.nav.place() { .World => "How everything connects", .Out { repo } => "How $repo works", .Repo { repo } => "How $repo works", .Inside { repo, .. } => "How $repo works" }, sub)
         v.row("gap", ui.Box { w: .Fill }) { mut _v => }
         for b in [("magnifyingglass", "Search"), ("book", "Field notes"), ("arrow.clockwise", "Read code again"), (if s.light { "moon" } else { "sun.max" }, if s.light { "Dark" } else { "Light" })] {
             v.row(b.1, ui.Box { w: .Hug, h: .Hug, gap: 7.0, align: .Center, pad: ui.Insets.xy(11.0, 7.0), style: button }) { mut v =>
@@ -120,9 +120,13 @@ priv fn board(mut v: ui.View<atlas.app.Msg>, key: str, l: atlas.look.Look, s: at
     if show.wires > 0.0 {
         v.stack("$key-w", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { opacity: show.wires }) }) { mut v =>
             if at is .Repo { repo } { frame(mut v, l, sc, g, atlas.scene.tint_for(repo), focus.is_some()) }
+            else if at is .Out { repo } { if main { opened(mut v, l, s, sc, g, atlas.scene.tint_for(repo), repo) } }
             else if at is .Inside { box_id, prefix, .. } { frame(mut v, l, sc, g, atlas.scene.tint_for(if prefix.is_empty() { box_id } else { prefix }), false) }
-            wires(mut v, l, sc, g, w, h, live, focus)
-            labels(mut v, l, sc, g, focus)
+            if sc.cut is .Some(c) { cut_wires(mut v, l, c, sc, g, w, h, s.route) }
+            else {
+                wires(mut v, l, sc, g, w, h, live, focus)
+                labels(mut v, l, sc, g, focus)
+            }
         }
     }
     if nested && at is .World {
@@ -145,7 +149,7 @@ priv fn board(mut v: ui.View<atlas.app.Msg>, key: str, l: atlas.look.Look, s: at
         v.stack("$key-${part.0}", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { opacity: part.2 }) }) { mut v =>
             for i in 0..sc.tiles.len() {
                 if (sc.tiles[i].role == .Main) != part.1 { continue }
-                let quiet = if focus is .Some(f) { f != i && !joined(sc, f, i) } else { sc.traced && sc.tiles[i].glow == .Off }
+                let quiet = if sc.cut is .Some(c) { c.on[i] == 0 || if s.route is .Some(way) { c.on[i] & (1u64 << way) == 0 } else { false } } else if focus is .Some(f) { f != i && !joined(sc, f, i) } else { sc.traced && sc.tiles[i].glow == .Off }
                 let ringed = main && sc.tiles.len() > i && shown.came == .Some(i)
                 if ringed { ring(mut v, l, sc, g, i, if nested { 1.0 } else { atlas.motion.ramp(shown.camera.z, 1.05, 1.4) }) }
                 tile(mut v, l, sc, g, i, w, h, quiet, (main && !nested && s.hover == .Some(i)) || (main && s.picked == .Some(i)))
@@ -171,6 +175,26 @@ priv fn frame(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, sc: atlas.scene
     let small = ui.Font.sized(letters(size * 0.9), ui.FACE_REGULAR)
     let _ = v.paint_text("Used by almost everything", ui.PaintText { at: ui.Rect.new(bx + 16.0 * k, by + 12.0 * k, 400.0, size * 1.4), color: l.soft.with_alpha(b), font })
     let _ = v.paint_text("Point at it to see its links", ui.PaintText { at: ui.Rect.new(bx + 16.0 * k, by + 12.0 * k + size * 1.35, 400.0, size * 1.4), color: l.soft.with_alpha(b), font: small })
+}
+
+/// The frame of a repository cut open, with the box it opens inside, and what it leaves out.
+priv fn opened(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.State, sc: atlas.scene.Scene, g: atlas.motion.Sight, tint: u64, repo: str) {
+    let .Some(c) = sc.cut else { return }
+    let k = g.k
+    let (x, y) = g.to(0.0, 0.0)
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, c.edge * k, sc.h * k), fill: l.mixed(tint, 0.965, 1.0), radius: 22.0 * k, border_w: 1.3, border_color: l.mixed(tint, 0.45, 1.0) })
+    let size = letters(atlas.motion.clamp(17.0 * k, 11.0, 19.0))
+    let font = ui.Font.sized(size, ui.FACE_BOLD)
+    let small = ui.Font.sized(letters(size * 0.78), ui.FACE_REGULAR)
+    let _ = v.paint_text(repo, ui.PaintText { at: ui.Rect.new(x + 24.0 * k, y + 18.0 * k, c.edge * k - 30.0, size * 1.4), color: l.ink, font })
+    let left = if c.hidden == 0 { "Every box leads outside." } else if c.hidden == 1 { "Only what leads outside. The other box is hidden." } else { "Only what leads outside. The other ${c.hidden} boxes are hidden." }
+    let _ = v.paint_text(left, ui.PaintText { at: ui.Rect.new(x + 24.0 * k, y + 18.0 * k + size * 1.4, c.edge * k - 30.0, size * 1.4), color: l.soft, font: small })
+    for i in 0..c.groups.len() {
+        let box_of = c.groups[i]
+        let (bx, by) = g.to(box_of.x, box_of.y)
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(bx, by, box_of.w * k, box_of.h * k), fill: l.mixed(box_of.tint, 0.94, 1.0), radius: 16.0 * k, border_w: 1.0, border_color: l.mixed(box_of.tint, 0.6, 1.0) })
+        let _ = v.paint_text(box_of.name, ui.PaintText { at: ui.Rect.new(bx + 14.0 * k, by + 8.0 * k, box_of.w * k, size * 1.3), color: l.ink, font: ui.Font.sized(letters(size * 0.82), ui.FACE_BOLD) })
+    }
 }
 
 /// Marks the repository the reader came out of.
@@ -529,8 +553,8 @@ priv struct Spot { x: f32, y: f32, k: f32 }
 priv fn Spot.at(o: Spot, dx: f32, dy: f32) -> ui.canvas.Pt { ui.canvas.Pt { x: o.x + dx * o.k, y: o.y + dy * o.k } }
 
 priv fn tile(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, sc: atlas.scene.Scene, g: atlas.motion.Sight, i: u64, w: f32, h: f32, quiet: bool, raised: bool) {
-    let k = g.k
     let t = sc.tiles[i]
+    let k = if t.small { g.k * 0.5 } else { g.k }
     let (mx, my) = atlas.motion.spot(t)
     let (x, y) = g.to(mx, my)
     if x < -120.0 * k || x > w + 120.0 * k || y < -110.0 * k || y > h + 80.0 * k { return }
@@ -574,7 +598,7 @@ priv fn tile(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, sc: atlas.scene.
         c.line(o.at(-48.0, 0.0), o.at(0.0, -24.0), edge)
         c.line(o.at(0.0, -24.0), o.at(48.0, 0.0), edge)
     })
-    let (big, small) = sizes(g)
+    let (big, small) = if t.small { (letters(9.5 * g.grow), letters(9.0 * g.grow)) } else { sizes(g) }
     let named = a * called(g)
     v.stack_at("n", i, ui.Box { w: .Fill, h: .Fill }) { mut v =>
         let q = 46.0 * k
@@ -680,14 +704,21 @@ priv fn corner(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.S
     let mono = type_of(mut v, 11.5, ui.FACE_TABULAR_MONO, l.ink)
     let key = v.style(ui.Style { hover_bg: .Some(l.hover), radius: 8.0 })
     v.row("corner", ui.Box { w: .Fill, h: .Hug, align: .Center, pad: ui.Insets { left: 32.0, top: h - 54.0, right: 32.0, bottom: 0.0 } }) { mut v =>
-        v.text("hint", if s.chosen is .Some(c) && atlas.app.lit(s) {
+        if s.nav.place() is .Out { repo } {
+            let all = if atlas.scene.repo_at(s.nav.repos, repo) is .Some(r) { s.nav.repos[r].shown() } else { 0 }
+            let label = type_of(mut v, 14.0, ui.FACE_SEMIBOLD, l.ink)
+            v.row("see-all", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets.xy(17.0, 11.0), style: shell }) { mut v =>
+                v.on_click(.Full)
+                v.text("t", "See all ${atlas.scene.plural(all, "box").replace("boxs", "boxes")}", label)
+            }
+        } else { v.text("hint", if s.chosen is .Some(c) && atlas.app.lit(s) {
             let what = if c.reach.total == 0 { "Nothing found that depends on ${atlas.reach.short(c.path)}" } else { "Showing what depends on ${atlas.reach.short(c.path)}" }
             let key = if c.reach.total > 0 && s.nav.place() is .Inside { .. } { " · Solid line: directly · Dashed line: through other files" } else { "" }
             let font = ui.Font.sized(12.5, ui.FACE_REGULAR)
             let whole = "$what · Esc to clear$key"
             // The zoom buttons sit on the right when the notes are closed.
             if v.measure_text(whole, font) < w - 64.0 { whole } else { "$what · Esc to clear" }
-        } else { "Scroll to zoom · Click a tile to open it · Drag to pan" }, hint)
+        } else { "Scroll to zoom · Click a tile to open it · Drag to pan" }, hint) }
         v.row("gap", ui.Box { w: .Fill }) { mut _v => }
         v.row("zoom", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center, pad: ui.Insets.all(4.0), style: shell }) { mut v =>
             for b in [("minus", 0.74f32), ("plus", 1.35f32), ("viewfinder", 0.0f32)] {
@@ -817,13 +848,13 @@ priv fn way(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.Stat
                     }
                 }
             }
-            let at = head.route
-            v.on_input(|move ev| match ev.kind {
-                .Move => .Send(.PointRoute { at: .Some(at) })
-                .Leave => .Send(.PointRoute { at: .None })
-                _ => .Pass
-            })
         }
+        let at = head.route
+        v.on_input(|move ev| match ev.kind {
+            .Move => .Send(.PointRoute { at: .Some(at) })
+            .Leave => .Send(.PointRoute { at: .None })
+            _ => .Pass
+        })
     }
 }
 

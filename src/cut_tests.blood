@@ -1,0 +1,26 @@
+namespace atlas.cut
+
+priv fn src(path: str, text: str) -> atlas.scan.Source { atlas.scan.Source { path: path.clone(), bytes: std.bytes.of_str(text) } }
+
+test "the cutaway keeps the boxes on a way out, opens the one that reaches the service and counts the rest" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let shop = atlas.graph.build("shop", "/shop", atlas.scan.Tree { sources: [
+            src("src/ui/Cart.tsx", "import { pay } from '../pay/send'\nfunction Cart() {}"),
+            src("src/pay/send.ts", "export function pay() { fetch('/api/pay') }"),
+            src("server/api.ts", "import { save } from './db'\nif (path === '/api/pay') save()"),
+            src("server/db.ts", "import 'node:sqlite'\nexport function save() {}"),
+            src("src/about/about.ts", "export const a = 1"),
+        ] }, atlas.notes.Notes {})
+        let blog = atlas.graph.build("blog", "/blog", atlas.scan.Tree { sources: [src("main.ts", "import 'node:sqlite'")] }, atlas.notes.Notes {})
+        let s = build([move shop, move blog], 0)
+        let names: Vec<str> = []
+        for t in s.tiles { names.push(t.name.clone()) }
+        assert std.text.join(names, " ") == "Ui Pay api.ts db.ts SQLite blog"
+        let .Some(c) = s.cut else { assert false; return }
+        assert c.hidden == 1 && c.boxes == 4 && c.groups.len() == 1 && c.groups[0].name == "Server"
+        // Left to right, with the service outside the frame and the other repository faded beside it.
+        assert s.tiles[0].x < s.tiles[1].x && s.tiles[2].x < s.tiles[3].x && s.tiles[4].x > c.edge
+        assert s.tiles[5].small && c.ways[c.ways.len() - 1] == 0
+        assert c.runs[0].len() == 4 && c.words[c.runs[0][1]] == "/api/pay"
+    }
+}

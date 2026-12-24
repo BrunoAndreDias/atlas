@@ -40,6 +40,7 @@ pub fn build(s: atlas.app.State) -> Vec<Line> {
     }
     if atlas.scene.repo_at(s.nav.repos, repo) is .Some(at) {
         let r = s.nav.repos[at]
+        if s.nav.place() is .Out { .. } { ways(mut out, r); return out }
         if s.picked is .Some(i) {
             if i < s.nav.scene().tiles.len() {
                 service(mut out, s, i)

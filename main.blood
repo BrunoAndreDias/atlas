@@ -41,6 +41,9 @@ pub fn main() -> u8 {
                 }
                 let first: Vec<atlas.app.Msg> = []
                 // The overview with a repository pointed at.
+                if args.len() == 3 && args[2].starts_with("ways:") {
+                    return atlas.window.open(home, .Out { repo: args[2][5..args[2].len()].clone() }, args[1], move first)
+                }
                 if args.len() == 3 && args[2].starts_with("point:") {
                     first.push(.Point { repo: args[2][6..args[2].len()].clone() })
                     return atlas.window.open(home, .World, args[1], move first)

@@ -52,6 +52,8 @@ pub enum Msg {
     Notes
     /// The pointer is on way out `at` in the notes, or has left it.
     PointRoute { at: Option<u64> }
+    /// From the cutaway to the whole map of the repository.
+    Full
     /// Point at a repository on the overview.
     Point { repo: str }
     Theme
@@ -84,7 +86,7 @@ priv fn held(s: State) -> bool { if s.chosen is .Some(c) { c.lit } else { false 
 priv fn noted(s: State, on: atlas.nav.Screen) -> bool { on.inside || on.routed || (!on.repo.is_empty() && if s.chosen is .Some(c) { c.lit && c.repo == on.repo } else { false }) }
 
 pub fn repo_of(s: State) -> str {
-    match s.nav.place() { .World => "", .Repo { repo } => repo.clone(), .Inside { repo, .. } => repo.clone() }
+    match s.nav.place() { .World => "", .Out { repo } => repo.clone(), .Repo { repo } => repo.clone(), .Inside { repo, .. } => repo.clone() }
 }
 
 priv fn repo_at(s: State, name: str) -> Option<u64> { atlas.scene.repo_at(s.nav.repos, name) }
@@ -285,6 +287,7 @@ priv fn act(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, 
         .Fit => s.nav.fit()
         .PointRoute { at } => s.route = at
         .Point { repo } => point(mut s, move repo)
+        .Full => { if s.nav.place() is .Out { repo } { let name = repo.clone(); s.nav.show(.Repo { repo: move name }, .None) } }
         .Back => {
             if !s.searching && !s.pointed.is_empty() && s.picked.is_none() && s.nav.place() is .World && s.nav.wait_ms().is_none() {
                 s.pointed = ""
@@ -301,7 +304,7 @@ priv fn act(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, 
         .Open { repo, box_id } => {
             s.searching = false
             s.query = ""
-            if box_id.is_empty() { s.nav.show(.Repo { repo: move repo }, .None) } else { s.nav.show(.Inside { repo: move repo, box_id: move box_id, prefix: "" }, .None) }
+            if box_id.is_empty() { let front = atlas.scene.front(s.nav.repos, repo); s.nav.show(move front, .None) } else { s.nav.show(.Inside { repo: move repo, box_id: move box_id, prefix: "" }, .None) }
         }
         .World => s.nav.show(.World, .None)
         .Notes => s.notes_open = !s.notes_open

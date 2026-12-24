@@ -29,7 +29,7 @@ priv fn opened() -> Nav needs { std.tasks.Tasks } {
 
 priv fn seen(n: Nav) -> Frame { n.frame(n.now, 1200.0, 700.0) }
 
-priv fn repo_shown(n: Nav) -> str { match n.place() { .World => "", .Repo { repo } => repo.clone(), .Inside { repo, .. } => repo.clone() } }
+priv fn repo_shown(n: Nav) -> str { match n.place() { .World => "", .Out { repo } => repo.clone(), .Repo { repo } => repo.clone(), .Inside { repo, .. } => repo.clone() } }
 
 priv fn moving(n: Nav) -> bool { n.wait_ms().is_some() }
 

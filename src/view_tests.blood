@@ -144,3 +144,26 @@ test "one click on the button with the box's name goes out and keeps the file li
         assert d.p.s.nav.place() is .Repo { .. } && atlas.app.lit(d.p.s) && d.p.s.nav.scene().traced
     }
 }
+
+test "the pointer on a way out in the notes picks it, and off it lets go" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        // Opened cut open from the first frame, so the notes do not have to slide in.
+        let src = atlas.scan.Tree { sources: [atlas.scan.Source { path: "src/db/db.ts", bytes: std.bytes.of_str("import 'node:sqlite'") }] }
+        let s = atlas.app.State {}
+        s.nav.load([atlas.graph.build("shop", "/shop", move src, atlas.notes.Notes {})])
+        atlas.app.show(mut s, .Out { repo: "shop" }, .None)
+        s.nav.now = 3_000_000_000
+        atlas.app.land(mut s)
+        let d = Desk { w: ui.Scene.open<atlas.app.Msg>(1024, 1440.0, 900.0), p: Post { s: move s }, shell: ui.FakeShell {} }
+        d.frame()
+        // Down the notes until the pointer meets the way.
+        let found = false
+        for i in 0..30u64 {
+            d.send(.Move { x: 1200.0, y: HEAD + 40.0 + i.to_f32() * 6.0 })
+            if d.p.s.route == .Some(0) { found = true; break }
+        }
+        assert found
+        d.send(.Move { x: 300.0, y: 500.0 })
+        assert d.p.s.route.is_none()
+    }
+}

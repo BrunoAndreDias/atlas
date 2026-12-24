@@ -1,0 +1,67 @@
+/// The lines of a repository cut open, and the light that runs along the ways out.
+namespace atlas.view
+
+/// The curve from the right of one tile to the left of the next.
+priv fn link_of(sc: atlas.scene.Scene, e: atlas.scene.Wire, g: atlas.motion.Sight) -> Vec<Bow> {
+    let a = sc.tiles[e.from]
+    let b = sc.tiles[e.to]
+    if a.small {
+        // From another repository, straight down or up onto the service.
+        let down: f32 = if b.y > a.y { 1.0 } else { -1.0 }
+        let from = pt(g, a.x, a.y + down * 42.0)
+        let to = pt(g, b.x + (a.x - b.x) * 0.4, b.y - down * 66.0 + (if down < 0.0 { 24.0 } else { 0.0 }))
+        return [Bow { a: from, b: ui.canvas.Pt { x: (from.x + to.x) / 2.0, y: (from.y + to.y) / 2.0 }, c: to }]
+    }
+    let side: f32 = if b.x >= a.x { 56.0 } else { -56.0 }
+    let (ax, ay) = (a.x + side, a.y)
+    let (bx, by) = (b.x - side, b.y)
+    let mx = (ax + bx) / 2.0
+    let my = (ay + by) / 2.0
+    let d = (bx - ax) * 0.3
+    [Bow { a: pt(g, ax, ay), b: pt(g, ax + d, ay), c: pt(g, mx, my) }, Bow { a: pt(g, mx, my), b: pt(g, bx - d, by), c: pt(g, bx, by) }]
+}
+
+priv fn cut_wires(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, c: atlas.cut.Cut, sc: atlas.scene.Scene, g: atlas.motion.Sight, w: f32, h: f32, route: Option<u64>) {
+    let k = g.k
+    let pick: u64 = if route is .Some(r) { 1u64 << (r % 64) } else { 0 }
+    let runs: Vec<Vec<Bow>> = []
+    for e in sc.wires { runs.push(link_of(sc, e, g)) }
+    v.canvas("cut", ui.Size { w, h }, |mut ctx, _t| {
+        for i in 0..sc.wires.len() {
+            let on = c.ways[i]
+            let tint = if on == 0 { sc.tiles[sc.wires[i].from].tint } else { sc.tiles[sc.wires[i].to].tint }
+            // A link takes the colour of the way it is on, and of the pointed one when two share it.
+            for way in 0..c.tints.len() {
+                let bit = 1u64 << (way % 64)
+                if on & bit != 0 && (pick == bit || on & pick == 0) { tint = c.tints[way]; if pick == bit { break } }
+            }
+            let a: f32 = if on == 0 { 0.3 } else if pick == 0 || on & pick != 0 { 0.6 } else { 0.1 }
+            let line = ui.canvas.StrokeStyle { width: if on == 0 { 1.4 } else { 1.8 }, ink: l.tint(tint, a), caps: ui.CAP_ROUND }
+            let run = if on == 0 { ui.canvas.StrokeStyle { dash_period: 9.0, dash_duty: 0.6, caps: ui.CAP_DASH, ..line } } else { line }
+            for b in runs[i] { ctx.quad_bezier(b.a, b.b, b.c, run) }
+            head(mut ctx, runs[i][runs[i].len() - 1], false, 6.0 * (if k < 0.6 { 0.6 } else { k }), ui.canvas.StrokeStyle { ink: l.tint(tint, a + 0.3), ..line })
+            // A ring marks where a way leaves the repository.
+            if sc.tiles[sc.wires[i].to].role == .Outside && on != 0 {
+                let out = pt(g, c.edge, sc.tiles[sc.wires[i].to].y)
+                disc(mut ctx, out, 15.0 * k, l.tint(tint, a + 0.3))
+                disc(mut ctx, out, 10.0 * k, l.ground)
+            }
+        }
+    })
+    let size = letters(atlas.motion.clamp(k * 12.0, 10.0, 13.0))
+    let font = ui.Font.aligned(size, ui.FACE_MONO, .Center)
+    v.stack("cut-words", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        for i in 0..sc.wires.len() {
+            if c.words[i].is_empty() { continue }
+            if pick != 0 && c.ways[i] & pick == 0 { continue }
+            let e = sc.wires[i]
+            // A service's word sits just past the edge of the frame, a path in the middle of its line.
+            let at = if sc.tiles[e.to].role == .Outside { pt(g, c.edge + 22.0, sc.tiles[e.to].y) } else { runs[i][0].c }
+            let text = fitted(mut v, c.words[i], font, 190.0 * k)
+            let wide = v.measure_text(text, font) + 10.0
+            let box_of = ui.Rect.new(at.x - wide / 2.0, at.y - size * 0.75, wide, size * 1.5)
+            let _ = v.paint_rect(ui.PaintRect { at: box_of, fill: l.ground.with_alpha(0.94), radius: 5.0 })
+            let _ = v.paint_text(text, ui.PaintText { at: box_of, color: l.soft, font })
+        }
+    }
+}
