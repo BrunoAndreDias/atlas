@@ -8,12 +8,18 @@ pub struct Import { spec: str, names: Vec<str>, line: u64 }
 pub struct Symbol { name: str, kind: str, line: u64, exported: bool }
 /// A request made or served. `host` is empty for a same-origin path and `*` when it is only known at run time.
 pub struct Endpoint { host: str, path: str, line: u64 }
+/// A path of this site kept under a name, as in `const STORES_PATH = '/api/stores'`.
+pub struct Const { name: str, path: str }
+/// A name compared with something, which in a server is often how it picks a route.
+pub struct Compare { name: str, line: u64 }
 
 pub struct Facts {
     imports: Vec<Import> = []
     symbols: Vec<Symbol> = []
     routes: Vec<Endpoint> = []
     calls: Vec<Endpoint> = []
+    consts: Vec<Const> = []
+    compares: Vec<Compare> = []
     envs: Vec<str> = []
     lines: u64 = 0
 }
@@ -172,6 +178,7 @@ priv fn endpoint(d: [u8], t: [atlas.lex.Token], i: u64, mut f: Facts) {
             return
         }
     }
+    if ep.host.is_empty() && before == b"=" && i > 2 && word(d, t, i - 3) == b"const" { f.consts.push(Const { name: own(word(d, t, i - 2)), path: ep.path.clone() }) }
     let local = ep.host.is_empty() || ep.host == "*"
     // A plain address counts when it is kept in a constant or a setting, not when it is a link on a page.
     let kept = (before == b"=" || before == b":") && i > 1 && !one_of(word(d, t, i - 2), ["href", "src", "xmlns", "action", "to", "cite", "content", "homepage"])
@@ -207,6 +214,7 @@ priv fn script(d: [u8], t: [atlas.lex.Token], mut f: Facts) {
                     if module_line(d, t, i, mut f) is .Some(next) { i = next; continue }
                 }
                 if depth == 0 && !member { declaration(d, t, i, mut f) }
+                if compared(d, t, i) { f.compares.push(Compare { name: own(w), line: tok.line }) }
                 if w == b"env" && member {
                     if word(d, t, i + 1) == b"." { add_env(word(d, t, i + 2), mut f) }
                 }
@@ -214,6 +222,12 @@ priv fn script(d: [u8], t: [atlas.lex.Token], mut f: Facts) {
         }
         i += 1
     }
+}
+
+/// True when the name at `i` stands on one side of `===`, or after `case`.
+priv fn compared(d: [u8], t: [atlas.lex.Token], i: u64) -> bool {
+    (i > 1 && word(d, t, i - 1) == b"=" && word(d, t, i - 2) == b"=") || (i > 0 && word(d, t, i - 1) == b"case")
+        || (word(d, t, i + 1) == b"=" && word(d, t, i + 2) == b"=")
 }
 
 /// Reads `import ... from "x"` and `export ... from "x"` over any number of lines. Returns the token after it.
