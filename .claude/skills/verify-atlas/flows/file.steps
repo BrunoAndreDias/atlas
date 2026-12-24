@@ -1,0 +1,20 @@
+click shop-web #1
+tile Cart
+see nearby box
+tile price.ts
+see EXPORTS
+click If this changes
+see files depend on it
+see 2 directly, 1 through other files
+see you change this
+shot lit.png
+# The crumb goes out and the file stays lit.
+icon arrow.up.left
+see you change
+# Faded, and still there.
+see in shop-api
+shot lit-repository.png
+key escape
+gone files depend on it
+key escape
+see How everything connects
