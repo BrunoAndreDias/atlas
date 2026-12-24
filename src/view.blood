@@ -214,8 +214,11 @@ priv fn ring(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, sc: atlas.scene.
     let (x, y) = g.to(sc.tiles[i].x, sc.tiles[i].y + 10.0)
     let n = sc.tiles[i].tint
     let k = g.k
-    let name = v.measure_text(sc.tiles[i].name, ui.Font.aligned(sizes(g).0, ui.FACE_BOLD, .Center))
-    let (rx, ry) = halo(name / 2.0, k)
+    // As drawn, which for a long name is cut to its column.
+    let font = ui.Font.aligned(sizes(g).0, ui.FACE_BOLD, .Center)
+    let (_, _, room) = below(sc, sc.tiles[i], lettered(g))
+    let name = fitted(mut v, sc.tiles[i].name, font, room)
+    let (rx, ry) = halo(v.measure_text(name, font) / 2.0, k)
     v.canvas("ring", ui.Size { w: v.width(), h: v.height() }, |mut c, _t| {
         for part in 0..36u64 {
             let p = part.to_f32() * 0.17453293
@@ -773,18 +776,21 @@ priv fn tabs(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.Sta
         if s.nav.repos[i].name == here { at = .Some(i) }
     }
     let all = v.measure_text("Overview", font) + 57.0
-    let shown = tab_fit(wides, at, w - 48.0 - all)
-    let used = all
-    for i in 0..wides.len() { if shown[i] { used += wides[i] } }
     let name = ""
     if s.nav.place() is .Inside { box_id, prefix, .. } {
         name = atlas.graph.title(box_id)
         if atlas.scene.repo_at(s.nav.repos, here) is .Some(r) { for b in s.nav.repos[r].boxes { if b.id == box_id { name = b.name.clone() } } }
         if !prefix.is_empty() { name = "$name / ${atlas.work.name_of(prefix.clone())}" }
     }
-    // Beside the tabs when it fits, and else under them.
-    let below = !name.is_empty() && used + v.measure_text(name, font) + 58.0 > w - 48.0
-    v.col("tabs-layer", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets { left: 32.0, top: 12.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+    // The button stays on the tabs' row, clear of the map under it, so the tabs give up room for it.
+    let out = if name.is_empty() { 0.0f32 } else { v.measure_text(name, font) + 58.0 }
+    let shown = tab_fit(wides, at, w - 48.0 - all - out)
+    if !name.is_empty() {
+        let used = all + 58.0
+        if at is .Some(i) { used += wides[i] }
+        name = fitted(mut v, name, font, w - 48.0 - used)
+    }
+    v.col("tabs-layer", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 32.0, top: 12.0, right: 0.0, bottom: 0.0 } }) { mut v =>
         v.row("tabs-row", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
             v.row("tabs", ui.Box { w: .Hug, h: .Hug, gap: 2.0, pad: ui.Insets.all(4.0), style: shell }) { mut v =>
                 v.row("all", ui.Box { w: .Hug, h: .Hug, gap: 7.0, align: .Center, pad: ui.Insets.xy(12.0, 7.0), style: if here.is_empty() { on_tab } else { off_tab } }) { mut v =>
@@ -802,9 +808,8 @@ priv fn tabs(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.Sta
                     }
                 }
             }
-            if !name.is_empty() && !below { crumb(mut v, l, name) }
+            if !name.is_empty() { crumb(mut v, l, name) }
         }
-        if below { crumb(mut v, l, name) }
     }
 }
 

@@ -145,6 +145,26 @@ test "one click on the button with the box's name goes out and keeps the file li
     }
 }
 
+test "in a narrow window the button out of a box stays on the tabs' row" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let repos: Vec<atlas.graph.Repo> = []
+        for name in ["shop", "warehouse-service", "billing-service", "search-service", "mail-service"] {
+            let src = atlas.scan.Tree { sources: [atlas.scan.Source { path: "src/cart/cart.ts", bytes: std.bytes.of_str("export const a = 1") }] }
+            repos.push(atlas.graph.build(name, "/$name", move src, atlas.notes.Notes {}))
+        }
+        let s = atlas.app.State {}
+        s.nav.load(move repos)
+        atlas.app.show(mut s, .Inside { repo: "shop", box_id: "cart", prefix: "" }, .None)
+        s.nav.now = 3_000_000_000
+        atlas.app.land(mut s)
+        let d = Desk { w: ui.Scene.open<atlas.app.Msg>(1024, 620.0, 900.0), p: Post { s: move s }, shell: ui.FakeShell {} }
+        d.frame()
+        let x: f32 = 620.0
+        while d.p.s.nav.place() is .Inside { .. } && x > 0.0 { x -= 10.0; d.send(.Down { x, y: HEAD + 32.0 }); d.send(.Up { x, y: HEAD + 32.0 }) }
+        assert d.p.s.nav.place() is .Repo { .. }
+    }
+}
+
 test "the pointer on a way out in the notes picks it, and off it lets go" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         // Opened cut open from the first frame, so the notes do not have to slide in.
