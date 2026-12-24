@@ -9,7 +9,7 @@ Zoom, pan, the notes panel, the theme, the window size and reading the code agai
 - `view-notes` slides the panel out and in, and the map takes its room.
 - `view-theme` switches light and dark and is remembered.
 - `view-size` fits a smaller window.
-- `view-reread` reads the code again by key and button.
+- `view-reread` reads the code again by key and button. The highlight under a resting pointer stays.
 
 ## How to get to it (user POV)
 
@@ -25,7 +25,7 @@ Preconditions: none. Flow: `view`.
 - **Notes.** `click Field notes` twice.
 - **Theme.** `click Light` shows `Dark`. `RUN_DIR/<drive>/home/theme` says `light`.
 - **Size.** `size 900 600`.
-- **Read again.** `scripts/reread.sh "$RUN_DIR"` adds a file to `shop-web` before `key r` and another before `click Read code again`, and requires each on screen.
+- **Read again.** `scripts/reread.sh "$RUN_DIR"` adds a file to `shop-web` before `key r` and another before `click Read code again`, and requires each on screen. It then rests the pointer on `Cart`, presses `r` and requires the line about its links to still be there.
 
 ## Gotchas
 

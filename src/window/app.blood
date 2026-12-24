@@ -238,6 +238,10 @@ priv fn load(mut s: State) needs { std.sys.Fs, std.tasks.Tasks } { s.nav.load(at
 
 /// Reads the code again and keeps the reader where they are.
 priv fn refresh(mut s: State) needs { std.sys.Fs, std.tasks.Tasks } {
+    // The pointer may be resting on something, which is found again by name.
+    let was_on = s.nav.place().to_owned()
+    let hovered = if s.hover is .Some(i) && i < s.nav.scene().tiles.len() { s.nav.scene().tiles[i].id.clone() } else { "" }
+    let traced = traced_way(s)
     load(mut s)
     // Every index may mean something else now, so the file is found again by its path.
     let was = lit(s)
@@ -250,7 +254,15 @@ priv fn refresh(mut s: State) needs { std.sys.Fs, std.tasks.Tasks } {
     }
     s.nav.reread(glow(s), s.picked)
     follow(mut s)
+    if s.nav.place() == was_on { point_again(mut s, hovered, traced) }
     if was && !lit(s) { s.notes_open = noted(s, s.nav.screen()) }
+}
+
+/// Gives the highlight back to tile `id` and to the way out to `service`, wherever they are now.
+priv fn point_again(mut s: State, id: str, service: str) {
+    if !id.is_empty() { s.hover = atlas.map.index_of(s.nav.scene(), id) }
+    let .Some(r) = repo_at(s, s.pointed) else { return }
+    for i in 0..s.nav.repos[r].ways.len() { if s.nav.repos[r].ways[i].service == service { s.route = .Some(i) } }
 }
 
 priv fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, std.tasks.Tasks } {

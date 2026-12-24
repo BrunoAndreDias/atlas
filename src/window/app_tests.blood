@@ -913,15 +913,28 @@ test "a way of more than seven steps keeps both its ends and counts the middle" 
         assert said(s) == "long | 1 way out | To SQLite | M0 f0.ts | M1 f1.ts | 4 more steps | M6 f6.ts | M7 f7.ts | M8 f8.ts | M9 f9.ts:1 | SQLite"
     }
 }
-test "reading the code again lets go of the way out under the pointer" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
-        let s = spread()
+test "reading the code again keeps the highlight on the same tile and way out, and lets go when they are gone" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        for d in ["/r/shop/src/app", "/r/shop/src/db"] { std.sys.Fs.make_dir_all(d)? }
+        std.sys.write_text("/r/shop/src/db/db.ts", "import 'node:sqlite'\nexport const save = 1")?
+        std.sys.write_text("/r/shop/src/app/main.ts", "import { save } from '../db/db'")?
+        assert atlas.store.add("/h", "/r/shop")?.is_some()
+        let s = State { home: "/h" }
+        load(mut s)
         show(mut s, .Out { repo: "shop" }, .None)
         settle(mut s)
+        s.hover = atlas.map.index_of(s.nav.scene(), "@SQLite")
+        assert s.hover.is_some()
+        let before = s.hover
         tell(mut s, .PointRoute { at: .Some(0) })
-        s.nav.reread(.None, s.picked)
-        follow(mut s)
-        assert s.route.is_none()
+        // Another way out comes first now, and the tiles change places.
+        std.sys.write_text("/r/shop/src/app/a.ts", "import x from 'redis'\nimport { save } from '../db/db'")?
+        refresh(mut s)
+        assert s.hover is .Some(i) && s.hover != before && s.nav.scene().tiles[i].id == "@SQLite"
+        assert traced_way(s) == "@SQLite" && s.route == .Some(1)
+        std.sys.write_text("/r/shop/src/db/db.ts", "export const save = 1")?
+        refresh(mut s)
+        assert s.hover.is_none() && s.route.is_none()
     }
 }
 test "a clicked repository with nothing to show does not stop the pointer picking others" {
