@@ -167,3 +167,12 @@ test "the pointer on a way out in the notes picks it, and off it lets go" {
         assert d.p.s.route.is_none()
     }
 }
+
+test "a link that carries more names gets more light" {
+    let tracks = [track([Bow { a: ui.canvas.Pt { x: 0.0, y: 0.0 }, b: ui.canvas.Pt { x: 100.0, y: 0.0 }, c: ui.canvas.Pt { x: 200.0, y: 0.0 } }], false, 0.0)]
+    let few: Vec<Comet> = []
+    let many: Vec<Comet> = []
+    stream(mut few, tracks, 0, 1.0, 0, 1, 0)
+    stream(mut many, tracks, 0, 1.0, 0, 20, 0)
+    assert few.len() == 1 && many.len() == 3 && many[0].width > few[0].width
+}

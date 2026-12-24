@@ -33,6 +33,8 @@ pub struct State {
     age: u64 = 0
     /// Seconds since the reader did something.
     idle: u64 = 0
+    /// Counts the seconds of use, to keep the window drawing while light runs along the links.
+    beat: u64 = 0
 }
 
 pub enum Msg {
@@ -236,6 +238,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, st
             c.after(std.time.millis(1000), .Watch)
             s.idle += 1
             s.age += 1
+            if lively(s) { s.beat += 1 }
             let stamp = atlas.work.stamp(s.home)
             // Reading the code takes longer than a frame, so it waits for the camera.
             if s.nav.wait_ms().is_none() && (stamp != s.stamp || s.age >= 30) { s.stamp = move stamp; s.age = 0; refresh(mut s) }

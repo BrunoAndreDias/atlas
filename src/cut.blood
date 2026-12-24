@@ -17,8 +17,9 @@ pub struct Cut {
     /// Boxes that lead nowhere outside, and so are left out.
     hidden: u64 = 0
     boxes: u64 = 0
-    /// Width of the repository's frame. The services stand beyond it.
+    /// Width and height of the repository's frame. The services stand beyond its width.
     edge: f32 = 0.0
+    tall: f32 = 0.0
     groups: Vec<Group> = []
     /// In the order of the wires.
     ways: Vec<u64> = []
@@ -179,7 +180,9 @@ pub fn build(repos: [atlas.graph.Repo], at: u64) -> atlas.scene.Scene {
 
     others(repos, at, mut s, mut cut)
     s.w = cut.edge + 220.0
-    s.h = std.num.max(h + 130.0, 560.0)
+    cut.tall = std.num.max(h + 130.0, 340.0)
+    // Room below the frame for the button that shows the whole map.
+    s.h = cut.tall + 70.0
     s.step = STEP
     s.cut = .Some(move cut)
     s
