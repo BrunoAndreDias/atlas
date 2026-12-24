@@ -4,7 +4,8 @@ namespace atlas.layers
 const WIDE: f32 = 232.0
 /// Between columns when there are many of them.
 const TIGHT: f32 = 216.0
-const ROW: f32 = 168.0
+/// Room for a tile and its name, with a gap under it that a link can pass through.
+const ROW: f32 = 184.0
 /// Room for a link that passes a column without stopping.
 const LANE: f32 = 44.0
 /// Height of the strip below.
@@ -220,7 +221,7 @@ priv fn gap_at(s: atlas.scene.Scene, col: [u64], want: f32) -> f32 {
     let near: f32 = 1.0e9
     for i in col {
         if i >= s.tiles.len() { continue }
-        for y in [s.tiles[i].y - ABOVE - 2.0, s.tiles[i].y + UNDER + 2.0] {
+        for y in [s.tiles[i].y - ABOVE - 4.0, s.tiles[i].y + UNDER + 4.0] {
             if (y - want).abs() < near && !blocked(s, col, y) { near = (y - want).abs(); best = y }
         }
     }
