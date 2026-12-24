@@ -189,6 +189,8 @@ pub fn build(repos: [atlas.graph.Repo], at: u64) -> atlas.scene.Scene {
 
     others(repos, at, mut s, mut cut)
     s.w = cut.edge + gap + 110.0
+    // A repository beside a service in the middle stands further out than the services do.
+    for t in s.tiles { if t.x + 60.0 > s.w { s.w = t.x + 60.0 } }
     cut.tall = std.num.max(h + 130.0, 340.0)
     // Room below the frame for the button that shows the whole map.
     s.h = cut.tall + 70.0
@@ -210,18 +212,13 @@ priv fn others(repos: [atlas.graph.Repo], at: u64, mut s: atlas.scene.Scene, mut
         }
         let (x, y) = (s.tiles[to].x, s.tiles[to].y)
         for k in 0..peers.len() {
-            if atlas.scene.index_of(s, peers[k]) is .Some(from) {
-                s.wires.push(atlas.scene.Wire { from, to, link: 0, drawn: true })
-                cut.ways.push(0)
-                cut.words.push("")
-                continue
-            }
+            // One tile for each service it shares, so no line has to cross the other services to get there.
             let t = atlas.scene.tile(peers[k], peers[k], "", "", .Neighbour)
             t.small = true
             let spread = (k.to_f32() - (peers.len() - 1).to_f32() / 2.0) * 110.0
             // One in the middle would run into its neighbours above or below, so those go further out.
             if i == 0 { t.x = x + spread; t.y = y - 130.0 }
-            else if i + 1 == r.ways.len() { t.x = x + spread; t.y = y + 140.0 }
+            else if i + 1 == r.ways.len() { t.x = x + spread; t.y = y + 160.0 }
             else { t.x = x + 130.0; t.y = y + spread * 0.7 }
             s.tiles.push(move t)
             cut.on.push(0)

@@ -884,3 +884,17 @@ test "a box goes back to the screen it was opened from, also by the minus button
         assert s.nav.place() is .Repo { .. }
     }
 }
+test "a way of more than seven steps keeps both its ends and counts the middle" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let sources: Vec<atlas.scan.Source> = []
+        for i in 0..10u64 {
+            let text = if i < 9 { "import { f } from '../m${i + 1}/f${i + 1}'\nexport function f() {}" } else { "import 'node:sqlite'\nexport function f() {}" }
+            sources.push(atlas.scan.Source { path: "src/m$i/f$i.ts", bytes: std.bytes.of_str(text) })
+        }
+        let s = State {}
+        s.nav.load([atlas.graph.build("long", "/long", atlas.scan.Tree { sources: move sources }, atlas.notes.Notes {})])
+        show(mut s, .Out { repo: "long" }, .None)
+        settle(mut s)
+        assert words(s) == "long | 1 way out | To SQLite | M0 f0.ts | M1 f1.ts | 4 more steps | M6 f6.ts | M7 f7.ts | M8 f8.ts | M9 f9.ts:1 | SQLite"
+    }
+}

@@ -5,6 +5,12 @@ namespace atlas.view
 priv fn link_of(sc: atlas.scene.Scene, e: atlas.scene.Wire, g: atlas.motion.Sight) -> Vec<Bow> {
     let a = sc.tiles[e.from]
     let b = sc.tiles[e.to]
+    if a.small && (a.y - b.y).abs() < 100.0 {
+        // From another repository beside a service in the middle, across to its right side.
+        let from = pt(g, a.x - 30.0, a.y)
+        let to = pt(g, b.x + 58.0, b.y + (a.y - b.y) * 0.3)
+        return [Bow { a: from, b: ui.canvas.Pt { x: (from.x + to.x) / 2.0, y: (from.y + to.y) / 2.0 }, c: to }]
+    }
     if a.small {
         // From another repository, straight down or up onto the service.
         let down: f32 = if b.y > a.y { 1.0 } else { -1.0 }

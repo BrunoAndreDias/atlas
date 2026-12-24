@@ -52,3 +52,26 @@ test "the words of the cutaway fit and stay clear of tiles, rings and arrow head
         }
     }
 }
+test "with three services each has the other repository beside it, and nothing stands on anything else" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let libs = "import 'node:sqlite'\nimport '@octokit/rest'\nimport 'discord.js'"
+        let shop = atlas.graph.build("shop", "/shop", atlas.scan.Tree { sources: [src("main.ts", libs)] }, atlas.notes.Notes {})
+        let blog = atlas.graph.build("blog", "/blog", atlas.scan.Tree { sources: [src("main.ts", libs)] }, atlas.notes.Notes {})
+        let s = build([move shop, move blog], 0)
+        let .Some(c) = s.cut else { assert false; return }
+        assert c.runs.len() == 3
+        let peers: u64 = 0
+        for e in s.wires {
+            let a = s.tiles[e.from]
+            if !a.small { continue }
+            peers += 1
+            let b = s.tiles[e.to]
+            assert (a.x - b.x).abs() <= 140.0 && (a.y - b.y).abs() <= 170.0
+        }
+        assert peers == 3
+        for i in 0..s.tiles.len() {
+            assert s.tiles[i].x + 60.0 <= s.w
+            for j in 0..i { assert (s.tiles[i].x - s.tiles[j].x).abs() >= 80.0 || (s.tiles[i].y - s.tiles[j].y).abs() >= 70.0 }
+        }
+    }
+}
