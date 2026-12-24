@@ -178,7 +178,7 @@ priv fn frame(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, sc: atlas.scene
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(bx, by, (sc.w - 48.0) * k, atlas.layers.BAND * k), fill: l.paper.with_alpha(a), radius: 14.0 * k, border_w: 1.0, border_color: l.line })
     if k / g.grow < 0.4 || called(g) <= 0.0 { return }
     let b = a * called(g)
-    let size = letters(atlas.motion.clamp(15.0 * k, 11.0 * g.grow, 15.0 * g.grow))
+    let size = letters(atlas.motion.clamp(15.0 * lettered(g), 11.0 * follow(g), 15.0 * follow(g)))
     let font = ui.Font.sized(size, ui.FACE_SEMIBOLD)
     let small = ui.Font.sized(letters(size * 0.9), ui.FACE_REGULAR)
     let _ = v.paint_text("Used by almost everything", ui.PaintText { at: ui.Rect.new(bx + 16.0 * k, by + 12.0 * k, 400.0, size * 1.4), color: l.soft.with_alpha(b), font })
@@ -565,7 +565,7 @@ priv fn solids(mut v: ui.View<atlas.app.Msg>, sc: atlas.scene.Scene, g: atlas.mo
     let out: Vec<atlas.labels.Area> = []
     let (big, small) = sizes(g)
     for t in sc.tiles {
-        let (line, face, room) = below(sc, t, k)
+        let (line, face, room) = below(sc, t, lettered(g))
         let (x, y) = g.to(t.x, t.y)
         out.push(atlas.labels.Area { x: x - 24.0 * k, y: y - 56.0 * k, w: 48.0 * k, h: 48.0 * k })
         out.push(atlas.labels.Area { x: x - 48.0 * k, y: y - 12.0 * k, w: 96.0 * k, h: 40.0 * k })
@@ -581,7 +581,7 @@ priv fn solids(mut v: ui.View<atlas.app.Msg>, sc: atlas.scene.Scene, g: atlas.mo
 priv fn labels(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, sc: atlas.scene.Scene, g: atlas.motion.Sight, focus: Option<u64>) {
     let k = g.k
     if sc.traced || called(g) <= 0.0 || (k / g.grow < 0.45 && focus.is_none()) { return }
-    let exact = atlas.motion.clamp(k * 12.0, 10.0 * g.grow, 13.0 * g.grow)
+    let exact = atlas.motion.clamp(lettered(g) * 12.0, 10.0 * follow(g), 13.0 * follow(g))
     let size = letters(exact)
     let font = ui.Font.aligned(size, ui.FACE_MONO, .Center)
     let own = !sc.bends.is_empty()
@@ -628,10 +628,17 @@ priv fn below(sc: atlas.scene.Scene, t: atlas.scene.Tile, k: f32) -> (str, u8, f
     if t.glow != .Off { (t.say.clone(), ui.FACE_BOLD, room * 1.6) } else { (t.sub.clone(), ui.FACE_REGULAR, room) }
 }
 
+/// How far letters follow a screen that is zooming into or out of another, as part of their settled size.
+/// Following it all the way went through every letter size on the way and filled the window's store.
+priv fn follow(g: atlas.motion.Sight) -> f32 { atlas.motion.clamp(g.grow, 0.8, 1.25) }
+
+/// The zoom that letters are sized for, which is the map's own except while screens change.
+priv fn lettered(g: atlas.motion.Sight) -> f32 { g.k / g.grow * follow(g) }
+
 /// Letter sizes of a tile's name and of the line under it.
 priv fn sizes(g: atlas.motion.Sight) -> (f32, f32) {
-    let k = g.k
-    (letters(if k * 18.0 < 11.0 * g.grow { 11.0 * g.grow } else { k * 18.0 }), letters(if k * 13.5 < 9.5 * g.grow { 9.5 * g.grow } else { k * 13.5 }))
+    let (k, s) = (lettered(g), follow(g))
+    (letters(std.num.max(k * 18.0, 11.0 * s)), letters(std.num.max(k * 13.5, 9.5 * s)))
 }
 
 /// The nearest of a few letter and icon sizes, each about 6% larger than the last. The window stores every size of every letter once, and a zoom through all sizes would fill that store.
@@ -690,7 +697,7 @@ priv fn tile(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, sc: atlas.scene.
         c.line(o.at(-48.0, 0.0), o.at(0.0, -24.0), edge)
         c.line(o.at(0.0, -24.0), o.at(48.0, 0.0), edge)
     })
-    let (big, small) = if t.small { (letters(9.5 * g.grow), letters(9.0 * g.grow)) } else { sizes(g) }
+    let (big, small) = if t.small { (letters(9.5 * follow(g)), letters(9.0 * follow(g))) } else { sizes(g) }
     let named = a * called(g)
     v.stack_at("n", i, ui.Box { w: .Fill, h: .Fill }) { mut v =>
         let q = 46.0 * k
@@ -704,7 +711,7 @@ priv fn tile(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, sc: atlas.scene.
         if named > 0.0 {
             let font = ui.Font.aligned(big, ui.FACE_BOLD, .Center)
             let glows = t.glow != .Off
-            let (line, face, room) = below(sc, t, k)
+            let (line, face, room) = below(sc, t, lettered(g))
             let name = fitted(mut v, t.name, font, room)
             let under = ui.Font.aligned(small, face, .Center)
             let sub = fitted(mut v, line, under, room)
