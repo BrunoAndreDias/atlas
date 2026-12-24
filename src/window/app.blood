@@ -219,6 +219,7 @@ priv fn search(s: State) -> Vec<Hit> {
     if q.is_empty() { return out }
     for r in s.nav.repos {
         if std.text.ascii_lower_str(r.name).contains(q) { out.push(Hit { repo: r.name.clone(), box_id: "", name: r.name.clone(), sub: "repository" }) }
+        if out.len() >= 8 { return out }
         for b in r.boxes {
             if b.hidden { continue }
             let found = std.text.ascii_lower_str("${b.id} ${b.name} ${b.sub}").contains(q)
