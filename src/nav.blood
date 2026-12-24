@@ -62,7 +62,6 @@ pub struct Screen { repo: str, inside: bool, cut: bool, routed: bool, files: Vec
 
 /// What a reader's own marks on a screen have to follow.
 pub enum Change {
-    /// Another screen opened.
     Opened { screen: Screen }
     /// The change of screen turned around. `stale` when the light changed on the way.
     Turned { screen: Screen, stale: bool }
@@ -306,7 +305,6 @@ pub fn Nav.pan(mut n: Nav, dx: f32, dy: f32) {
     n.move_to(atlas.motion.Camera { x: base.x + dx, y: base.y + dy, z: base.z }, 260, .Quick)
 }
 
-/// Shows the whole screen.
 pub fn Nav.fit(mut n: Nav) {
     n.came = .None
     n.move_to(atlas.motion.rest(n.scene), 380, .Soft)
@@ -425,11 +423,9 @@ priv fn Nav.drive(mut n: Nav, goal: f32, pull: f32, at: u64) {
     n.moves += 1
 }
 
-/// A change of screen has ended.
 priv fn Nav.arrive(mut n: Nav) {
     n.trip = .None
     n.rolling = false
-    // Arriving in another repository lets go of the light.
     if n.light is .Some(l) && l.repo != n.repo() { n.light = .None }
     n.log.push(.Arrived { repo: n.repo() })
     if n.untidy { n.redraw() }

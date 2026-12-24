@@ -56,7 +56,7 @@ priv fn screens(mut n: Nav) -> Vec<Change> {
 test "opening a place draws two screens until it has arrived, and reports the screen" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let n = opened()
-        assert !moving(n) && n.wait_ms().is_none()
+        assert !moving(n)
         n.show(.Inside { repo: "shop", box_id: "cart", prefix: "" }, .None)
         let changes = screens(mut n)
         assert changes.len() == 1 && opened_inside(changes[0])

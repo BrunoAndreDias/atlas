@@ -87,7 +87,6 @@ pub struct Trip {
     /// The depth at which the wheel took over.
     origin: f32
 }
-/// Where this trip ends.
 pub fn Trip.goal(t: Trip) -> f32 { if t.inward || t.tile.is_none() { 1.0 } else { 0.0 } }
 
 /// Turns map points into window points. `grow` is how much a change of screen enlarges it.

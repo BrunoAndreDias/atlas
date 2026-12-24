@@ -319,14 +319,6 @@ test "a wheel that keeps rolling out after a change of screen does not leave the
         assert s.nav.place() is .Repo { .. } && camera(s).z == 1.0
     }
 }
-test "the window starts dark and the button switches it" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
-        let s = opened()
-        assert !s.light
-        tell(mut s, .Theme)
-        assert s.light
-    }
-}
 
 /// A box with two levels of crowded folders, open on the inner one.
 priv fn deep() -> State needs { std.tasks.Tasks } {

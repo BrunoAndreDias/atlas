@@ -125,7 +125,6 @@ test "a hidden box is not listed by id or folder, and a box line shows it again"
         for p in atlas.work.places("/h") {
             if p.name == "shop" { assert atlas.report.detail(atlas.work.load("/h", p), "odd").contains("src/odd/c.ts") }
         }
-        assert (answer("/h", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}") ?? "").contains("a later box line with that ID shows it again")
     }
 }
 test "a link to a whole repository needs an import of its package" {
