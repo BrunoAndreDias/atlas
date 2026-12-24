@@ -383,11 +383,37 @@ test "no run of a pointed box crosses the text of a tile it does not link" {
             for p in close(bows(sc, i, g)) {
                 for k in 0..sc.tiles.len() {
                     if k == e.from || k == e.to { continue }
-                    // The name and the line under it, twenty letters long, on a map at half size as in a laptop window.
-                    assert !((p.0 - sc.tiles[k].x).abs() < 86.0 && p.1 > sc.tiles[k].y + 46.0 && p.1 < sc.tiles[k].y + 100.0)
+                    // The name and the line under it, twenty letters long, on a map at half size as in a laptop window, and the halo of a moving light.
+                    assert !((p.0 - sc.tiles[k].x).abs() < 86.0 && p.1 > sc.tiles[k].y + 46.0 && p.1 < sc.tiles[k].y + 112.0)
                 }
             }
         }
         assert mine == 17
+    }
+}
+test "a line of a lit file keeps off the words under the tiles at its ends" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let g = atlas.motion.Sight { k: 1.0, x: 0.0, y: 0.0 }
+        for to in [(232.0f32, -400.0f32), (232.0, 400.0), (0.0, 400.0), (0.0, -400.0), (-464.0, -200.0), (900.0, 0.0)] {
+            let s = atlas.scene.Scene { traced: true }
+            for p in [("a", 0.0f32, 0.0f32), ("b", to.0, to.1)] {
+                let t = atlas.scene.tile(p.0, p.0, "", "", .Main)
+                t.x = p.1
+                t.y = p.2
+                s.tiles.push(move t)
+            }
+            s.wires.push(atlas.scene.Wire { from: 0, to: 1, link: 0, drawn: false, glow: .Far })
+            s.bends.push([])
+            let run = close(bows(s, 0, g))
+            assert !run.is_empty()
+            for p in run { for t in s.tiles { assert !((p.0 - t.x).abs() < 86.0 && p.1 > t.y + 46.0 && p.1 < t.y + 100.0) } }
+        }
+    }
+}
+test "names stop growing before the window has to keep each letter apart" {
+    // The window's store holds letters up to 124 dots, and a Retina screen has two dots to a point.
+    for k in [0.5f32, 1.0, 3.0, 9.0] {
+        let (big, small) = sizes(atlas.motion.Sight { k, x: 0.0, y: 0.0 })
+        assert big * 2.0 < 124.0 && small <= big
     }
 }
