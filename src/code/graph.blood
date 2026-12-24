@@ -263,6 +263,7 @@ priv fn imported(from: File, m: Import) -> Vec<Named> {
     for l in m.locals {
         if l.name != "*" {
             let found = renamed(from.facts.offers, l.name, l.here)
+            for x in mut found { x.at = l.at }
             // Python's `from pkg import urls` can take a whole module.
             let module = "/${from.path}".ends_with("/${l.name}.py") || "/${from.path}".ends_with("/${l.name}/__init__.py")
             if !found.is_empty() || !module { for x in move found { out.push(move x) }; continue }
@@ -270,7 +271,7 @@ priv fn imported(from: File, m: Import) -> Vec<Named> {
         for o in from.facts.offers {
             // `export *` does not pass on the default.
             if l.here == "*" && (o.name == "default" || o.name.starts_with("default.")) { continue }
-            out.push(Named { name: if l.here == "*" { o.name.clone() } else { "${l.here}.${o.name}" }, to: o.to.clone() })
+            out.push(Named { name: if l.here == "*" { o.name.clone() } else { "${l.here}.${o.name}" }, to: o.to.clone(), at: l.at })
         }
     }
     out

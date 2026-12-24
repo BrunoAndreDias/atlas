@@ -248,3 +248,23 @@ test "a client or an object that is replaced loses its address, and one set in a
     assert asked(ts("const api = axios.create({ baseURL: 'https://old.com' })\napi.defaults.baseURL = 'https://api.x.com'\napi.get('/user')")) == "api.x.com/user:3"
     assert asked(ts("const c = { base: 'https://api.x.com' }\nfunction set(u) { c.base = u; fetch(c.base) }\nfetch(c.base)")) == "api.x.com/:3"
 }
+
+test "real config files are read, also when they stop halfway or their brackets do not match" {
+    for source in [
+        "module.exports = { content: ['./src/**/*.{js,tsx}'], theme: { extend: { colors: { a: ['b', ['c']] } } }, plugins: [require('@tailwindcss/forms')] }",
+        "module.exports = { root: true, env: { node: true }, extends: ['eslint:recommended'], rules: { 'no-unused-vars': ['error', { args: 'none' }] } }",
+        "const path = require('path')\nmodule.exports = { entry: './src/index.js', output: { path: path.resolve(__dirname, 'dist') }, module: { rules: [{ test: /\\.js$/, use: ['babel-loader'] }] }, devServer: { proxy: { '/api': 'http://localhost:3000' } } }",
+        "module.exports = { testMatch: ['**/*.test.js'], transform: { '^.+\\.ts$': 'ts-jest' }, moduleNameMapper: {}, setup: () => ({ a: [1] }) }",
+        "module.exports = { a: () => x, b: (y) => [y], c(d) { return { d } }, async e() {}, get f() { return 1 }, ...g, ...require('./h'), [i]: j, k: `l/$${m}/n`, o: p || q(r), s }",
+        "module.exports = async () => ({ ...(await import('./a')) })\nexports.b = [() => 1, { c: (d) }]",
+        "const { a: { b: [c] = [] } = {}, ...rest } = require('./x')\nconst [d, e] = require('./y')",
+        "module.exports = { a: ), b: ], c: }, d }\n}}}]])) = require('x')",
+        "} = require('x')\n) = require('y').z\n= await import('z')",
+    ] {
+        let all = std.bytes.of_str(source)
+        for end in 0..all.len() + 1 { let _ = facts_of(.Script, all[0..end]) }
+    }
+    // What stands after an array and a function is still read.
+    let f = ts("const API = 'https://api.github.com'\nmodule.exports = { content: ['./x'], a: () => [x], GH: API }")
+    assert f.offers.any({ o => o.name == "GH" })
+}

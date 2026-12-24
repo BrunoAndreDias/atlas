@@ -112,3 +112,88 @@ test "the door is the call, also when its address comes from another file" {
         assert door([("config/urls.ts", urls.clone()), ("gh/client.ts", "import { API } from './other'\nfetch(API)")]) == "link.ts:1"
     }
 }
+test "an address that comes through require or await import is followed to the call" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let api = "const API = 'https://api.github.com'"
+        let named = "$api\nmodule.exports = { API }"
+        for c in [
+            (named.clone(), "const { API } = require('../config/urls')\nfetch(API)"),
+            (named.clone(), "const { API: base, other = 1 } = require('../config/urls')\nfetch(base)"),
+            (named.clone(), "const urls = require('../config/urls')\nfetch(urls.API)"),
+            (named.clone(), "const base = require('../config/urls').API\nfetch(base)"),
+            (named.clone(), "function go() {\n  const { API } = require('../config/urls')\n  return fetch(API)\n}"),
+            (named.clone(), "const { API } = await import('../config/urls')\nfetch(API)"),
+            (named.clone(), "const urls = await import('../config/urls')\nfetch(urls.API)"),
+            (named.clone(), "const base = (await import('../config/urls')).API\nfetch(base)"),
+            (named.clone(), "import urls from '../config/urls'\nfetch(urls.API)"),
+            (named.clone(), "import { API } from '../config/urls'\nfetch(API)"),
+            ("$api\nmodule.exports = { GH: API, }", "const { GH } = require('../config/urls')\nfetch(GH)"),
+            ("module.exports = { GH: 'https://api.github.com' }", "const { GH } = require('../config/urls')\nfetch(GH)"),
+            ("exports.GH = 'https://api.github.com'", "const { GH } = require('../config/urls')\nfetch(GH)"),
+            ("$api\nmodule.exports.GH = API", "const { GH } = require('../config/urls')\nfetch(GH)"),
+            ("$api\nmodule.exports = API", "const base = require('../config/urls')\nfetch(base)"),
+            ("module.exports = 'https://api.github.com'", "const base = require('../config/urls')\nfetch(base)"),
+            ("const config = { base: 'https://api.github.com' }\nmodule.exports = config", "const { base } = require('../config/urls')\nfetch(base)"),
+            ("module.exports = axios.create({ baseURL: 'https://api.github.com' })", "const api = require('../config/urls')\napi.get('/user')"),
+            ("const api = axios.create({ baseURL: 'https://api.github.com' })\nmodule.exports = api", "const api = require('../config/urls')\napi.get('/user')"),
+            ("const api = axios.create({ baseURL: 'https://api.github.com' })\nmodule.exports = { api }", "const { api } = require('../config/urls')\napi.get('/user')"),
+            ("export const API = 'https://api.github.com'", "const { API } = require('../config/urls')\nfetch(API)"),
+            ("export default 'https://api.github.com'", "const { default: base } = await import('../config/urls')\nfetch(base)"),
+        ] {
+            assert door([("config/urls.js", c.0.clone()), ("gh/client.js", c.1.clone())]) == "client.js:${if c.1.starts_with("function") { 3u64 } else { 2u64 }}"
+        }
+        // Passed on by a file in between.
+        for index in ["module.exports = require('./urls')", "const { API } = require('./urls')\nmodule.exports = { API }"] {
+            assert door([("config/urls.js", named.clone()), ("config/index.js", index.clone()), ("gh/client.js", "const { API } = require('../config')\nfetch(API)")]) == "client.js:2"
+        }
+        // A require in a comment or a string is none, and another declaration of the name still hides it.
+        for client in [
+            "// const { API } = require('../config/urls')\nfetch(API)",
+            "const help = \"const { API } = require('../config/urls')\"\nfetch(API)",
+            "const { API } = require('../config/urls')\nfunction go(API) { fetch(API) }",
+            "const { API } = require('./other')\nfetch(API)",
+        ] {
+            assert door([("config/urls.js", named.clone()), ("gh/client.js", client.clone())]) == "link.ts:1"
+        }
+    }
+}
+test "a require hands an address to the name that takes it, and to no other" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let urls = "module.exports = { API: 'https://api.github.com' }"
+        let others = "const API = process.env.API\nmodule.exports = { API }"
+        // A member keeps its whole name.
+        assert door([("config/urls.js", urls.clone()), ("gh/client.js", "class C {\n constructor() { this.urls = require('../config/urls') }\n go() { fetch(this.urls.API) } }")]) == "client.js:3"
+        assert door([("config/urls.js", urls.clone()), ("gh/client.js", "const a = {}\na.urls = require('../config/urls')\nfetch(urls.API)")]) == "link.ts:1"
+        // The same name from another module.
+        assert door([("config/urls.js", urls.clone()), ("gh/other.js", others.clone()), ("gh/client.js", "function a() {\n const { API } = require('../config/urls')\n}\nfunction b() {\n const { API } = require('./other')\n fetch(API) }")]) == "link.ts:1"
+        assert door([("config/urls.js", urls.clone()), ("gh/other.js", others.clone()), ("gh/client.js", "function a() {\n const { API } = require('./other')\n}\nfunction b() {\n const { API } = require('../config/urls')\n fetch(API) }")]) == "client.js:6"
+        // Declared first and required later, as far as a plain assignment holds.
+        assert door([("config/urls.js", urls.clone()), ("gh/client.js", "let u\nif (online) {\n u = require('../config/urls')\n}\nfetch(u.API)")]) == "client.js:5"
+        // A pattern inside a pattern takes a member of a member.
+        let nested = "module.exports = { API: 'https://api.github.com', local: { API: process.env.X } }"
+        assert door([("config/urls.js", nested), ("gh/client.js", "const { local: { API } } = require('../config/urls')\nfetch(API)")]) == "link.ts:1"
+        assert door([("config/urls.js", "module.exports = { local: { API: 'https://api.github.com' } }"), ("gh/client.js", "const { local: { API: base = 1 } = {} } = require('../config/urls')\nfetch(base)")]) == "client.js:2"
+        // What a key or a call gives is not the module.
+        for client in ["const u = require('../config/urls')['other']\nfetch(u.API)", "const u = require('../config/urls')?.other\nfetch(u.API)", "const u = require('../config/urls').other[0]\nfetch(u.API)"] {
+            assert door([("config/urls.js", urls.clone()), ("gh/client.js", client.clone())]) == "link.ts:1"
+        }
+        assert door([("config/urls.js", urls.clone()), ("gh/client.js", "const u = require('../config/urls')?.API\nfetch(u)")]) == "client.js:2"
+    }
+}
+test "module.exports hands on only what it takes of another module" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let urls = "module.exports = { GH: 'https://api.github.com', other: { base: 'https://api.github.com' } }"
+        let client = "const { GH } = require('../config')\nfetch(GH)"
+        for c in [
+            ("module.exports = require('./urls').other", client.clone(), "link.ts:1"),
+            ("module.exports = require('./urls')(options)", client.clone(), "link.ts:1"),
+            ("module.exports = require('./urls')['other']", client.clone(), "link.ts:1"),
+            ("module.exports = require('./urls').other", "const { base } = require('../config')\nfetch(base)", "client.js:2"),
+            ("module.exports = require('./urls').GH", "const gh = require('../config')\nfetch(gh)", "client.js:2"),
+            ("exports.GH = require('./urls').GH", client.clone(), "client.js:2"),
+            ("exports.all = require('./urls')", "const { all } = require('../config')\nfetch(all.GH)", "client.js:2"),
+        ] {
+            assert door([("config/urls.js", urls.clone()), ("config/index.js", c.0.clone()), ("gh/client.js", c.1.clone())]) == c.2
+        }
+    }
+}

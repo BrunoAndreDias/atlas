@@ -35,8 +35,17 @@ priv fn far(home: str, repo: str) -> Far needs { std.sys.Fs, std.tasks.Tasks } {
 
 /// Saves the lines that fit the code and says why it left out the others.
 pub fn write(home: str, repo: str, lines: str) -> Result<str, str> needs { std.sys.Fs, std.tasks.Tasks } {
-    let rest = ""
     let done = ""
+    match move apply_lines(home, repo, lines, mut done) {
+        .Ok(_) => .Ok(done)
+        // What was added before the failure stays on the map, so the answer says so.
+        .Err(e) => .Err("$done$e")
+    }
+}
+
+/// Does the work of `write`, adding to `done` what has happened so far.
+priv fn apply_lines(home: str, repo: str, lines: str, mut done: str) -> Result<bool, str> needs { std.sys.Fs, std.tasks.Tasks } {
+    let rest = ""
     for line in lines.lines() {
         if line.starts_with("repo ") {
             let folder = line[5..line.len()].trim().clone()
@@ -44,7 +53,7 @@ pub fn write(home: str, repo: str, lines: str) -> Result<str, str> needs { std.s
             if added is .Some(name) { done.push("added $name\n") } else { return .Err("Cannot add $folder: it needs to be an absolute path to a folder whose name is not on the map yet.") }
         } else { rest.push(line); rest.push("\n") }
     }
-    if rest.trim().is_empty() { return .Ok(done) }
+    if rest.trim().is_empty() { return .Ok(true) }
     let root = ""
     let names: Vec<str> = []
     for p in atlas.store.places(home) { if p.name == repo { root = p.root.clone() }; names.push(p.name.clone()) }
@@ -72,7 +81,7 @@ pub fn write(home: str, repo: str, lines: str) -> Result<str, str> needs { std.s
     for b in bad { done.push("not understood: $b\n") }
     for b in refused { done.push("not saved: $b\n") }
     if tried(home, repo, root, "") is .Some(after) { for l in lost(before, after, n) { done.push("no longer on the map: $l\n") } }
-    .Ok(done)
+    .Ok(true)
 }
 
 /// The repository as it would be with `lines` added to its saved notes. `.None` when its folder cannot be read.

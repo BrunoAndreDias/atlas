@@ -523,6 +523,39 @@ priv fn Names.offered(n: Names, d: [u8], t: [Token]) -> Vec<Named> {
         done.insert(h.name.clone())
         if held_as(n.held, h.name, n.last) is .Some(to) { out.push(Named { name: h.name.clone(), to }) }
     }
+    // `module.exports = api`, `module.exports = { GH: api }` and `exports.GH = api`
+    for i in 0..t.len() {
+        if word(d, t, i) != b"exports" || word(d, t, i + 1) == b"[" { continue }
+        let member = word(d, t, i + 1) == b"."
+        let module = i > 1 && word(d, t, i - 1) == b"." && word(d, t, i - 2) == b"module"
+        let to = if member { "module.exports.${own(word(d, t, i + 2))}" } else { "module.exports" }
+        let eq = if member { i + 3 } else { i + 1 }
+        // `config.exports.x` is some object's own.
+        if i > 0 && word(d, t, i - 1) == b"." && !module { continue }
+        if word(d, t, eq) != b"=" || !(member || module) { continue }
+        if is_kind(t, eq + 1, .Ident) && !one_of(word(d, t, eq + 2), [".", "("]) {
+            let more = renamed(out, own(word(d, t, eq + 1)), to)
+            for m in move more { out.push(move m) }
+        } else if word(d, t, eq + 1) == b"{" {
+            for e in entries(d, t, eq + 1) {
+                let (key, value) = e
+                if !is_kind(t, value, .Ident) || !one_of(word(d, t, value + 1), [",", "}"]) { continue }
+                let more = renamed(out, own(word(d, t, value)), "$to.${own(word(d, t, key))}")
+                for m in move more { out.push(move m) }
+            }
+        }
+    }
+    // What CommonJS exports is the default of the module, and each member of it can also be imported by its own name.
+    let exported: Vec<Named> = []
+    for o in out {
+        for head in ["module.exports", "exports"] {
+            if o.name != head && !o.name.starts_with("$head.") { continue }
+            let tail = o.name[head.len()..o.name.len()].clone()
+            exported.push(Named { name: "default$tail", to: o.to.clone() })
+            if !tail.is_empty() && tail != ".()" { exported.push(Named { name: tail[1..tail.len()].clone(), to: o.to.clone() }) }
+        }
+    }
+    for e in move exported { out.push(move e) }
     // `export { API as BASE }` and `export default api`
     let i: u64 = 0
     while i + 1 < t.len() {
@@ -572,12 +605,28 @@ priv fn Names.enter(mut n: Names, d: [u8], t: [Token], open: u64, close: u64, en
     }
 }
 
+/// Keeps what `require` gives under the name at token `i`.
+priv fn Names.take(mut n: Names, d: [u8], t: [Token], i: u64, given: [Named]) {
+    let .Some(from) = path_start(d, t, i) else { return }
+    let name = path_name(d, t, from, i)
+    n.hide(name, i, n.home(i).end)
+    for g in given {
+        if g.at != i + 1 || !(g.name == name || g.name.starts_with("$name.")) { continue }
+        n.latest = .None
+        n.keep(d, t, Place { at: i, tail: g.name[name.len()..g.name.len()].clone() }, g.to, false)
+    }
+}
+
 /// `given` are the addresses the file imports, under the names it uses.
 priv fn follow(d: [u8], t: [Token], python: bool, given: [Named], mut f: Facts) {
     let ends = closers(d, t)
     // Past the end of any scope, so that only the names of the file itself reach it.
     let n = Names { last: t.len() + 1 }
-    for g in given { n.held.push(Held { name: g.name.clone(), to: .Some(g.to.clone()), end: n.last }) }
+    // What `require` gives holds from the token that names it, as far as that name does.
+    let taking: Set<u64> = Set.new()
+    for g in given {
+        if g.at == 0 { n.held.push(Held { name: g.name.clone(), to: .Some(g.to.clone()), end: n.last }) } else { taking.insert(g.at - 1) }
+    }
     // The token that names the class whose body opens at a token.
     let titles: Map<u64, u64> = Map.new()
     for i in 0..t.len() {
@@ -621,6 +670,7 @@ priv fn follow(d: [u8], t: [Token], python: bool, given: [Named], mut f: Facts) 
             n.hide(own(w), i, end)
             continue
         }
+        if taking.contains(i) { n.take(d, t, i, given); continue }
         if n.held.is_empty() { continue }
         let .Some(at) = path_start(d, t, i) else { continue }
         let name = path_name(d, t, at, i)

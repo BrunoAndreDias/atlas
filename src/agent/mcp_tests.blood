@@ -56,3 +56,13 @@ test "saving keeps the lines Atlas does not read, and a note on a file can be ta
         assert write("/h", "shop", "file src/never.ts |") != .Ok("saved\n")
     }
 }
+test "a write that fails after adding a repo still says it added it" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        for d in ["/r/shop", "/r/till", "/r/cafe"] { std.sys.Fs.make_dir_all(d)? }
+        assert write("/h", "", "repo /r/shop\nbox a | A") == .Err("added shop\nSay which repo these lines are for.")
+        assert write("/h", "", "repo /r/till\nrepo relative/path") == .Err("added till\nCannot add relative/path: it needs to be an absolute path to a folder whose name is not on the map yet.")
+        // The repository the other lines are for can no longer be read.
+        std.sys.write_text("/h/repos", "/gone\n")?
+        assert write("/h", "gone", "repo /r/cafe\nbox a | A") == .Err("added cafe\nCannot read /gone")
+    }
+}
