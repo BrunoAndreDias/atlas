@@ -22,6 +22,8 @@ pub struct Nav {
     /// The map of each repository, drawn inside its tile on the way in and out.
     priv insides: Vec<atlas.scene.Scene> = []
     priv place: atlas.scene.Place = .World
+    /// The box last opened was reached from the cutaway, so going back from it returns there.
+    priv from_cut: bool = false
     priv scene: atlas.scene.Scene = atlas.scene.Scene {}
     /// The camera at rest. While `glide` runs, `camera` tells where it is.
     priv cam: atlas.motion.Camera = atlas.motion.Camera {}
@@ -201,6 +203,14 @@ pub fn Nav.show(mut n: Nav, move place: atlas.scene.Place, via: Option<u64>) {
     n.scene = move next
     let left = move n.place
     n.place = move place
+    // Moving on inside the repository keeps the way the reader came in.
+    if n.place is .Inside { repo, .. } {
+        n.from_cut = match left {
+            .Out { .. } => true
+            .Inside { repo: before, .. } => before == repo && n.from_cut
+            _ => false
+        }
+    }
     n.trace()
     let start: f32 = if out.is_some() { 1.0 } else { 0.0 }
     let near = false
@@ -442,7 +452,9 @@ pub fn Nav.up(mut n: Nav) {
         .Out { .. } => .World
         .Repo { repo } => if atlas.scene.leads_out(n.repos, repo) { .Out { repo: repo.clone() } } else { .World }
         .Inside { repo, box_id, prefix } => {
-            if prefix.is_empty() { .Repo { repo: repo.clone() } } else { .Inside { repo: repo.clone(), box_id: box_id.clone(), prefix: "" } }
+            if prefix.is_empty() {
+                if n.from_cut && atlas.scene.leads_out(n.repos, repo) { .Out { repo: repo.clone() } } else { .Repo { repo: repo.clone() } }
+            } else { .Inside { repo: repo.clone(), box_id: box_id.clone(), prefix: "" } }
         }
     }
     n.show(move place, .None)

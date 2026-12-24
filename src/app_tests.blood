@@ -760,8 +760,7 @@ test "a repository with a way out opens cut open, then whole, and Escape goes ba
         tell(mut s, .Up { x: fx, y: fy, w: 1200.0, h: 700.0 })
         settle(mut s)
         assert s.nav.place() is .Inside { box_id, .. } && box_id == "db"
-        tell(mut s, .Back)
-        settle(mut s)
+        // A box opened from the cutaway goes back to it.
         tell(mut s, .Back)
         settle(mut s)
         assert s.nav.place() is .Out { .. }
@@ -864,5 +863,24 @@ test "a lit file leaves the cutaway as it is and is still lit on the whole map" 
         tell(mut s, .Full)
         settle(mut s)
         assert lit(s) && s.nav.scene().traced
+    }
+}
+test "a box goes back to the screen it was opened from, also by the minus button and by scrolling out" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = spread()
+        press(mut s, "shop")
+        press(mut s, "src/db/db.ts")
+        tell(mut s, .Zoom { by: 0.74 })
+        settle(mut s)
+        assert s.nav.place() is .Out { .. }
+        press(mut s, "src/db/db.ts")
+        leave(mut s)
+        assert s.nav.place() is .Out { .. }
+        tell(mut s, .Full)
+        settle(mut s)
+        press(mut s, "db")
+        assert s.nav.place() is .Inside { .. }
+        back(mut s)
+        assert s.nav.place() is .Repo { .. }
     }
 }
