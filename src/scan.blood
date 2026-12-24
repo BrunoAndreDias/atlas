@@ -8,6 +8,8 @@ pub struct Tree {
     aliases: Vec<Alias> = []
     /// Workspace package name to folder, plus the names this repository publishes.
     packages: Vec<Alias> = []
+    /// Files that are here but not read, such as JSON, and folders that are skipped.
+    others: Set<str> = Set.new()
     tests: u64 = 0
 }
 
@@ -61,7 +63,9 @@ pub fn read(root: str) -> Tree needs { std.sys.Fs } fails { std.sys.IoError } {
             let rel = if dir.is_empty() { e.name.clone() } else { "$dir/${e.name}" }
             if e.kind == .Dir {
                 if !e.name.starts_with(".") && !has(SKIP_DIRS, e.name) && !ignored.contains(e.name) && !ignored.contains(rel) { pending.push(move rel) }
+                else if e.name != "node_modules" { tree.others.insert(move rel) }
             } else if e.kind == .File {
+                if lang_of(e.name).is_none() || is_test(e.name) || is_config(e.name) { tree.others.insert(rel.clone()) }
                 if e.name == "package.json" { package(root, dir, rel, mut tree) } else if e.name.starts_with("tsconfig") && e.name.ends_with(".json") {
                     aliases(root, dir, rel, mut tree)
                 } else if lang_of(e.name).is_some() {

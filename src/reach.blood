@@ -13,6 +13,13 @@ pub struct Reach {
 
 pub fn Reach.holds(x: Reach, f: u64) -> bool { x.steps[f] > 0 }
 
+/// How many of the files that use it directly are in hidden boxes, and so are listed nowhere.
+pub fn Reach.unseen(x: Reach, r: atlas.graph.Repo) -> u64 {
+    let n: u64 = 0
+    for f in 0..r.files.len() { if x.steps[f] == 1 && r.files[f].hidden { n += 1 } }
+    n
+}
+
 pub fn walk(r: atlas.graph.Repo, file: u64) -> Reach {
     let users: Vec<Vec<u64>> = []
     let x = Reach { file, steps: [], boxes: [] }

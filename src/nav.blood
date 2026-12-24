@@ -182,7 +182,9 @@ pub fn Nav.reread(mut n: Nav, move light: Option<Light>, keep: Option<u64>) {
     }
     let before = n.scene.tiles.len()
     let id = if keep is .Some(i) && i < before { n.scene.tiles[i].id.clone() } else { "" }
+    let came = if n.came is .Some(i) && i < before { n.scene.tiles[i].id.clone() } else { "" }
     n.scene = move scene
+    n.came = if came.is_empty() { .None } else { atlas.scene.index_of(n.scene, came) }
     let kept: Option<u64> = if id.is_empty() { .None } else { atlas.scene.index_of(n.scene, id) }
     n.trace()
     n.log.push(.Reread { screen: n.screen(), kept })
@@ -443,10 +445,15 @@ priv fn Nav.target(n: Nav, i: u64) -> Option<atlas.scene.Place> {
         return .Some(.Inside { repo: repo.clone(), box_id: n.repos[r].boxes[n.repos[r].files[f].box_ix].id.clone(), prefix: "" })
     }
     if t.id.starts_with("@") || t.file.is_some() { return .None }
-    if (n.place is .World || (t.role == .Neighbour && atlas.scene.is_other_repo(n.repos, n.repo(), t.id))) && atlas.scene.blank(n.repos, t.id) { return .None }
+    // Another repository, whole.
+    let other: Option<str> = if t.role != .Neighbour { .None } else if n.place is .Out { .. } { .Some(t.id.clone()) } else { atlas.graph.whole_of(t.id) }
+    if n.place is .World && atlas.scene.blank(n.repos, t.id) { return .None }
+    if other is .Some(name) {
+        if atlas.scene.repo_at(n.repos, name).is_none() || atlas.scene.blank(n.repos, name) { return .None }
+        return .Some(atlas.scene.front(n.repos, name))
+    }
     let cut = t.id.find(":") ?? t.id.len()
     if cut < t.id.len() { return .Some(.Inside { repo: t.id[0..cut].clone(), box_id: t.id[cut + 1..t.id.len()].clone(), prefix: "" }) }
-    if t.role == .Neighbour && atlas.scene.is_other_repo(n.repos, n.repo(), t.id) { return .Some(atlas.scene.front(n.repos, t.id)) }
     match n.place {
         .World => .Some(atlas.scene.front(n.repos, t.id))
         .Out { repo } => .Some(.Inside { repo: repo.clone(), box_id: t.id.clone(), prefix: "" })

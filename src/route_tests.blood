@@ -70,3 +70,16 @@ test "a plain website is no way out" {
         assert built([src("src/about.ts", "export const HOME = 'https://example.org/me'")]).ways.is_empty()
     }
 }
+test "the door is where the service is called, not where a link to it is kept" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let r = built([
+            src("server/serve.ts", "import { store } from './store'\nimport { github } from './github'"),
+            src("server/store.ts", "export const store = (n) => ({\n url: `https://github.com/$${n}` })"),
+            src("server/github.ts", "export function github(options) {\n const send = options.fetch ?? fetch\n const api = options.api ?? 'https://api.github.com'\n let next: string | undefined = `$${api}$${path}`\n return safeFetch(next, {})\n}"),
+        ])
+        assert read(r, "@GitHub") == "serve.ts:0 github.ts:5" && r.ways[0].others == 0
+        // With nothing better known, the link is what there is to show.
+        let only = built([src("server/store.ts", "export const store = (n) => ({\n url: `https://github.com/$${n}` })")])
+        assert read(only, "@GitHub") == "store.ts:2"
+    }
+}

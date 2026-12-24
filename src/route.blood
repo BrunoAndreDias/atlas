@@ -64,6 +64,10 @@ priv fn label(repo: atlas.graph.Repo, from: u64, to: str) -> str {
 priv fn way(repo: atlas.graph.Repo, g: Graph, service: str) -> Way {
     let doors: Vec<u64> = []
     for f in 0..repo.files.len() { if !repo.files[f].hidden && repo.files[f].services.contains(service) { doors.push(f) } }
+    // An address that is only kept or sent as a link says nothing about who calls the service, unless nothing better is known.
+    let asking: Vec<u64> = []
+    for d in doors { if !repo.files[d].kept.contains(service) { asking.push(d) } }
+    if !asking.is_empty() { doors = move asking }
     let best: Vec<Step> = []
     let score: u64 = 0
     let door: Option<u64> = .None

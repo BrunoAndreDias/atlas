@@ -70,7 +70,7 @@ pub fn build(s: atlas.app.State) -> Vec<Line> {
     for r in s.nav.repos { rows.push((r.name.clone(), "${r.lines} lines")) }
     list(mut out, "On the map", rows, .Row, 30)
     let links: Vec<(str, str)> = []
-    for l in s.nav.cross { links.push(("${l.from} → ${l.to}", l.label.clone())) }
+    for l in s.nav.cross { links.push(("${l.from} → ${atlas.graph.whole_of(l.to) ?? l.to.clone()}", l.label.clone())) }
     list(mut out, "Links between them", links, .Row, 20)
     out
 }
@@ -136,7 +136,7 @@ priv fn service(mut out: Vec<Line>, s: atlas.app.State, i: u64) {
 /// The name a reader sees for the end of a link.
 priv fn name_of(r: atlas.graph.Repo, id: str) -> str {
     for b in r.boxes { if b.id == id { return b.name.clone() } }
-    if id.starts_with("@") { id[1..id.len()].clone() } else { id.clone() }
+    if id.starts_with("@") { id[1..id.len()].clone() } else { atlas.graph.whole_of(id) ?? id.clone() }
 }
 
 priv fn box_notes(mut out: Vec<Line>, r: atlas.graph.Repo, b: atlas.graph.Component, prefix: str) {
@@ -229,7 +229,8 @@ priv fn changes(mut out: Vec<Line>, r: atlas.graph.Repo, x: atlas.reach.Reach) {
         let n = r.boxes[i].files.len()
         out.push(Line { kind: .Bar, text: r.boxes[i].name.clone(), side: "${x.boxes[i]} of $n", tint: atlas.scene.tint_for(r.boxes[i].id), part: x.boxes[i].to_f32() / n.to_f32() })
     }
-    if hidden > 0 { put(mut out, .Row, "In hidden boxes", "$hidden") }
+    let near = x.unseen(r)
+    if hidden > 0 { put(mut out, .Row, "In hidden boxes", if near > 0 { "$hidden, $near directly" } else { "$hidden" }) }
     if none.is_empty() { return }
     put(mut out, .Head, "No link found", "")
     let some = if none.len() == 1 { none[0].clone() } else if none.len() == 2 { "${none[0]} and ${none[1]}" } else { "${none[0]}, ${none[1]} and ${none[2]}" }

@@ -102,6 +102,11 @@ priv fn outside(mut s: Scene, id: str) -> u64 {
     if id.starts_with("@") {
         let name = id[1..id.len()].clone()
         s.tiles.push(tile(id, name, if name.contains(".") { "Website" } else { "Outside service" }, "", .Outside))
+    } else if atlas.graph.whole_of(id) is .Some(repo) {
+        // Its colour and icon are those it has on the overview.
+        let t = tile(repo, repo, "in $repo", "", .Neighbour)
+        t.id = id.clone()
+        s.tiles.push(move t)
     } else {
         let cut = id.find(":") ?? id.len()
         let repo = id[0..cut].clone()
@@ -122,12 +127,6 @@ priv fn wire(mut s: Scene, mut seen: Map<str, u64>, from: u64, to: u64, l: atlas
 pub fn repo_at(repos: [atlas.graph.Repo], name: str) -> Option<u64> {
     for i in 0..repos.len() { if repos[i].name == name { return .Some(i) } }
     .None
-}
-
-/// True when a tile called `id` in repository `home` stands for a whole other repository. A box of `home` comes first.
-pub fn is_other_repo(repos: [atlas.graph.Repo], home: str, id: str) -> bool {
-    if repo_at(repos, home) is .Some(r) { for b in repos[r].boxes { if b.id == id && !b.hidden { return false } } }
-    id != home && repo_at(repos, id).is_some()
 }
 
 /// Whether the overview has any way out to tell about.
@@ -172,11 +171,17 @@ pub fn way_out(repos: [atlas.graph.Repo], at: Place) -> Option<Place> {
         if blank(repos, repo) || repo_at(repos, repo).is_none() { return .Some(.World) }
         if !leads_out(repos, repo) { return .Some(.Repo { repo: repo.clone() }) }
     }
-    if at is .Inside { repo, box_id, .. } {
-        if blank(repos, repo) { return .Some(.World) }
-        if repo_at(repos, repo) is .Some(r) {
-            for b in repos[r].boxes { if b.id == box_id && b.hidden { return .Some(.Repo { repo: repo.clone() }) } }
+    if at is .Inside { repo, box_id, prefix } {
+        let .Some(r) = repo_at(repos, repo) else { return .Some(.World) }
+        if repos[r].shown() == 0 { return .Some(.World) }
+        for b in repos[r].boxes {
+            if b.id != box_id || b.hidden { continue }
+            if prefix.is_empty() { return .None }
+            for f in b.files { if repos[r].files[f].path.starts_with("$prefix/") { return .None } }
+            // Its files went to another box, and this one still has others.
+            return .Some(.Inside { repo: repo.clone(), box_id: box_id.clone(), prefix: "" })
         }
+        return .Some(.Repo { repo: repo.clone() })
     }
     .None
 }

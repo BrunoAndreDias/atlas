@@ -5,7 +5,7 @@ const WIDE: f32 = 232.0
 /// Between columns when there are many of them.
 const TIGHT: f32 = 216.0
 /// Room for a tile and its name, with a gap under it that a link can pass through.
-const ROW: f32 = 184.0
+const ROW: f32 = 200.0
 /// Room for a link that passes a column without stopping.
 const LANE: f32 = 44.0
 /// Height of the strip below.
@@ -205,9 +205,11 @@ priv fn Grid.settle(mut g: Grid, c: u64) {
 }
 
 /// How far above and below its middle a tile with its name reaches. In a laptop window a map is about half size,
-/// where letters stop shrinking, so the words under a tile reach furthest there.
+/// where letters stop shrinking, so the words under a tile reach furthest there. It leaves room for the halo of a moving light.
 const ABOVE: f32 = 70.0
-const UNDER: f32 = 104.0
+const UNDER: f32 = 116.0
+/// A tile stands this much above the middle of its row, because the words under it reach further than its icon does.
+const LIFT: f32 = 8.0
 
 priv fn blocked(s: atlas.scene.Scene, col: [u64], y: f32) -> bool {
     for i in col { if i < s.tiles.len() && y > s.tiles[i].y - ABOVE && y < s.tiles[i].y + UNDER { return true } }
@@ -296,7 +298,7 @@ priv fn lay(mut s: atlas.scene.Scene, order: [u64], rank: [u64], shared: [bool])
     s.step = step
     s.w = if width < 4.0 * WIDE { 4.0 * WIDE } else { width }
     let side = (s.w - width) / 2.0
-    for a in order { s.tiles[a].x = side + (rank[a].to_f32() + 0.5) * step; s.tiles[a].y = g.y[a] + tall / 2.0 }
+    for a in order { s.tiles[a].x = side + (rank[a].to_f32() + 0.5) * step; s.tiles[a].y = g.y[a] + tall / 2.0 - LIFT }
     s.h = tall
     if some {
         let count: f32 = 0.0

@@ -1,8 +1,10 @@
 /// Finds the lines an agent wrote about boxes that are not there, so nothing is saved that the map cannot show.
 namespace atlas.check
 
+/// Another repository and the packages it publishes.
+pub struct Other { name: str, packages: Vec<str> = [] }
 /// Ends outside this repository. `boxes` is every `repo:box` there is, and `repos` the other repositories.
-pub struct Far { boxes: Vec<str> = [], repos: Vec<str> = [] }
+pub struct Far { boxes: Vec<str> = [], repos: Vec<Other> = [] }
 /// Each stage judges its own lines against a map built without the lines refused before it.
 @derive(Copy, Eq)
 pub enum Stage { Paths, Boxes, Links }
@@ -65,6 +67,19 @@ priv fn box_problem(r: atlas.graph.Repo, id: str) -> Option<str> {
     .Some(missing("box", id, seen(r)))
 }
 
+/// Why box `from` has no link to the whole repository `name`: a link there stands for an import of a package it publishes.
+priv fn whole_problem(r: atlas.graph.Repo, far: Far, from: str, name: str) -> Option<str> {
+    for o in far.repos {
+        if o.name != name { continue }
+        for b in r.boxes {
+            if b.id != from { continue }
+            for f in b.files { for n in r.files[f].outward { if atlas.graph.is_of(o.packages, r.files[f].facts.imports[n].spec) { return .None } } }
+        }
+        return .Some("$from imports no package of $name. For a call the code does not show, link to one of its boxes: $name:BOX")
+    }
+    .Some(missing("repo", name, far.repos.map() { o => o.name.clone() }))
+}
+
 priv fn link_problem(r: atlas.graph.Repo, far: Far, linked: [str], a: atlas.notes.Arrow) -> Option<str> {
     let from = box_problem(r, a.from)
     if from.is_some() { return from }
@@ -73,10 +88,12 @@ priv fn link_problem(r: atlas.graph.Repo, far: Far, linked: [str], a: atlas.note
         let same = twin(a.to, r.services)
         return if same.is_some() || atlas.scan.has(linked, a.to) { same } else { twin(a.to, linked) }
     }
+    if atlas.graph.whole_of(a.to) is .Some(name) { return whole_problem(r, far, a.from, name) }
     if a.to.contains(":") { return if far.boxes.contains(a.to) { .None } else { .Some(missing("box", a.to, far.boxes)) } }
     // A repository's name is where a package link ends. A box of this one with that name comes first.
     for b in r.boxes { if b.id == a.to { return box_problem(r, a.to) } }
-    if far.repos.contains(a.to) { .None } else { box_problem(r, a.to) }
+    for o in far.repos { if o.name == a.to { return whole_problem(r, far, a.from, a.to) } }
+    box_problem(r, a.to)
 }
 
 priv fn path_problem(r: atlas.graph.Repo, rest: str) -> Option<str> {

@@ -24,9 +24,16 @@ priv fn key_names(r: atlas.graph.Repo, id: str) -> Vec<str> {
     names
 }
 
-priv fn link_line(l: atlas.graph.Link, most: u64) -> str {
+/// The end of a link between repositories as an agent would write it: a whole repository keeps its colon only where a box has its name.
+priv fn end_of(all: [atlas.graph.Repo], l: atlas.graph.Link) -> str {
+    let .Some(name) = atlas.graph.whole_of(l.to) else { return l.to.clone() }
+    for r in all { if l.from.starts_with("${r.name}:") { for b in r.boxes { if b.id == name { return l.to.clone() } } } }
+    name
+}
+
+priv fn link_line(l: atlas.graph.Link, to: str, most: u64) -> str {
     let kind = match l.kind { .Import => "", .Request => " http", .Service => "", .Package => " package", .Manual => " note" }
-    let out = "${l.from} > ${l.to}$kind"
+    let out = "${l.from} > $to$kind"
     if !l.label.is_empty() { out.push(" \"${l.label}\"") }
     if !l.uses.is_empty() && most > 0 { out.push(": ${some(l.uses, most)}") }
     out.push("\n")
@@ -43,7 +50,7 @@ pub fn repos(all: [atlas.graph.Repo]) -> str {
     }
     let links = atlas.graph.across(all)
     if !links.is_empty() { out.push("between repos\n") }
-    for l in links { out.push(link_line(l, 4)) }
+    for l in links { out.push(link_line(l, end_of(all, l), 4)) }
     out
 }
 
@@ -64,7 +71,7 @@ pub fn repo(r: atlas.graph.Repo) -> str {
         for l in r.links { if l.from == b.id && l.label.is_empty() && (l.kind == .Import || l.uses.is_empty()) { to.push(" ${l.to}") } }
         if !to.is_empty() { out.push("${b.id} >$to\n") }
     }
-    for l in r.links { if !l.label.is_empty() || !(l.kind == .Import || l.uses.is_empty()) { out.push(link_line(l, if l.kind == .Import { 0 } else { 3 })) } }
+    for l in r.links { if !l.label.is_empty() || !(l.kind == .Import || l.uses.is_empty()) { out.push(link_line(l, l.to, if l.kind == .Import { 0 } else { 3 })) } }
     // These are the files a note is shown for, so an agent learns here that it can write one.
     let steps: Vec<u64> = []
     for w in r.ways { for s in w.steps { if s.file is .Some(f) { if !steps.contains(f) { steps.push(f) } } } }
@@ -76,6 +83,7 @@ pub fn repo(r: atlas.graph.Repo) -> str {
     }
     if !r.orphans.is_empty() { out.push("notes on files that are gone (remove with: file PATH |)\n") }
     for p in r.orphans { out.push("$p\n") }
+    if !r.hid.is_empty() { out.push("hidden: ${std.text.join(r.hid, ", ")}\n") }
     out
 }
 
@@ -163,13 +171,14 @@ priv fn listing(r: atlas.graph.Repo, files: [u64], base: str, most: u64) -> str 
 /// One box, or one folder when `id` is a path.
 pub fn detail(r: atlas.graph.Repo, id: str) -> str {
     for b in r.boxes {
-        if b.id != id || b.hidden { continue }
+        if b.id != id { continue }
+        if b.files.is_empty() || b.hidden { return hidden_box(r, b) }
         let big = b.files.len() > BIG
         let out = "${b.id} ${b.name} ${b.path}\n"
         if !b.note.is_empty() { out.push("${b.note}\n") }
         if big { out.push("big box: pass a folder path as box to list its files\n") }
         out.push(listing(r, b.files, atlas.scene.common_dir(b.files.map() { f => r.files[f].path.clone() }), if big { 4 } else { 12 }))
-        for l in r.links { if l.from == id || l.to == id { out.push(link_line(l, if big { 4 } else { 12 })) } }
+        for l in r.links { if l.from == id || l.to == id { out.push(link_line(l, l.to, if big { 4 } else { 12 })) } }
         return out
     }
     if r.file_at(id) is .Some(f) { return changes(r, f) }
@@ -178,6 +187,17 @@ pub fn detail(r: atlas.graph.Repo, id: str) -> str {
     for f in 0..r.files.len() { if !r.files[f].hidden && r.files[f].path.starts_with("$dir/") { files.push(f) } }
     if !files.is_empty() { return "$dir ${files.len()} files\n${listing(r, files, dir, 12)}" }
     "No box $id in ${r.name}.\n"
+}
+
+/// Why box `id` has no page. `.None` when it has one.
+pub fn no_page(r: atlas.graph.Repo, id: str) -> Option<str> {
+    for b in r.boxes { if b.id == id { return if b.files.is_empty() || b.hidden { .Some(hidden_box(r, b)) } else { .None } } }
+    .Some("No box $id in ${r.name}.\n")
+}
+
+priv fn hidden_box(r: atlas.graph.Repo, b: atlas.graph.Component) -> str {
+    if b.files.is_empty() { return "Box ${b.id} owns no files in ${r.name}.\n" }
+    "Box ${b.id} is hidden in ${r.name}. The line `box ${b.id}` shows it again.\n"
 }
 
 /// What depends on one file: the direct ones by path, the rest as a count for each box.
@@ -190,7 +210,8 @@ priv fn changes(r: atlas.graph.Repo, f: u64) -> str {
     for i in 0..r.boxes.len() {
         if r.boxes[i].hidden { hidden += x.boxes[i] } else if x.boxes[i] > 0 { out.push("${r.boxes[i].id} ${x.boxes[i]} of ${r.boxes[i].files.len()}\n") }
     }
-    if hidden > 0 { out.push("$hidden in hidden boxes\n") }
+    let near = x.unseen(r)
+    if hidden > 0 { out.push("$hidden in hidden boxes${if near > 0 { ", $near direct" } else { "" }}\n") }
     out
 }
 

@@ -114,7 +114,10 @@ test "a hidden box is not listed by id or folder, and a box line shows it again"
         for p in atlas.work.places("/h") {
             if p.name != "shop" { continue }
             let r = atlas.work.load("/h", p)
-            for id in ["odd", "src/odd"] { assert atlas.report.detail(r, id) == "No box $id in shop.\n" }
+            assert atlas.report.detail(r, "odd") == "Box odd is hidden in shop. The line `box odd` shows it again.\n"
+            assert atlas.report.no_page(r, "odd") is .Some(_) && atlas.report.no_page(r, "cart").is_none()
+            assert atlas.report.detail(r, "src/odd") == "No box src/odd in shop.\n"
+            assert atlas.report.repo(r).ends_with("hidden: odd\n")
             let all = atlas.report.detail(r, "src")
             assert all.starts_with("src 2 files\n") && !all.contains("odd")
         }
@@ -123,5 +126,56 @@ test "a hidden box is not listed by id or folder, and a box line shows it again"
             if p.name == "shop" { assert atlas.report.detail(atlas.work.load("/h", p), "odd").contains("src/odd/c.ts") }
         }
         assert (answer("/h", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}") ?? "").contains("a later box line with that ID shows it again")
+    }
+}
+test "a link to a whole repository needs an import of its package" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        shop()?
+        assert said("link cart > feed | x").contains("cart imports no package of feed")
+        assert said("link cart > feed: | x").contains("cart imports no package of feed")
+        std.sys.write_text("/r/feed/package.json", "{\"name\": \"@acme/feed\"}")?
+        std.sys.write_text("/r/shop/src/cart/d.ts", "import x from '@acme/feed/list'")?
+        // Another box of the same repository does not count.
+        assert said("link db > feed | x").contains("db imports no package of feed")
+        assert said("link cart > feed | buttons") == "saved\n"
+        assert said("link cart > fed: | x").contains("no repo fed, did you mean feed?")
+    }
+}
+test "a repository with the name of a box here is told apart from it" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        shop()?
+        std.sys.Fs.make_dir_all("/r/db/src/x")?
+        std.sys.write_text("/r/db/package.json", "{\"name\": \"@acme/db\"}")?
+        std.sys.write_text("/r/db/src/x/x.ts", "")?
+        std.sys.write_text("/r/shop/src/cart/d.ts", "import x from '@acme/db'")?
+        std.sys.write_text("/r/shop/src/db/e.ts", "import x from '@acme/db'")?
+        assert write("/h", "", "repo /r/db") is .Ok(_)
+        assert said("link cart > db: | rows\nlink cart > db | saves") == "saved\n"
+        let all = atlas.work.load_all("/h")
+        let cross = atlas.graph.across(all)
+        let s = atlas.scene.build(all, cross, .Repo { repo: "shop" })
+        let lines: Vec<str> = []
+        for w in s.wires { lines.push("${s.tiles[w.from].id}>${s.tiles[w.to].id} ${s.links[w.link].label}") }
+        lines.sort()
+        assert std.text.join(lines, "|") == "cart>db saves|cart>db: rows|db>@Postgres |db>db: "
+        assert atlas.report.repos(all).contains("shop:cart > db: package \"rows\"")
+    }
+}
+test "a box without files is not called hidden" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        shop()?
+        std.sys.write_text("/h/shop.map", "box extra | Extra | | | src/gone.ts")?
+        let r = atlas.work.load_all("/h")[0]
+        assert atlas.report.detail(r, "extra") == "Box extra owns no files in shop.\n"
+        assert atlas.report.no_page(r, "extra") == .Some("Box extra owns no files in shop.\n")
+    }
+}
+test "both ways to write a link to a whole repository are one link" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        shop()?
+        std.sys.write_text("/h/shop.map", "link cart > feed | reads\nlink cart > feed: | buttons")?
+        let labels: Vec<str> = []
+        for r in atlas.work.load_all("/h") { for l in r.links { if l.kind == .Manual { labels.push("${l.to} ${l.label}") } } }
+        assert std.text.join(labels, "|") == "feed buttons"
     }
 }
