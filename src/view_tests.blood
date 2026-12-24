@@ -205,3 +205,77 @@ test "a crowded cutaway draws every link, over as many canvases as it takes" {
         assert dropped == 0
     }
 }
+
+test "a lone slash prints no label on a line" {
+    let l = atlas.graph.Link { from: "a", to: "b", kind: .Request, label: "", uses: ["/"], count: 1 }
+    assert say(l, false) == ""
+    let two = atlas.graph.Link { from: "a", to: "b", kind: .Request, label: "", uses: ["/", "/api/x"], count: 2 }
+    assert say(two, false) == "2 requests"
+}
+
+test "two lines that leave one tile start apart, the one that goes further on top" {
+    let s = atlas.scene.Scene {}
+    for at in [(0u64, 0u64), (0, 1), (1, 1)] {
+        let t = atlas.scene.tile("t", "t", "", "", .Main)
+        t.col = at.0
+        t.row = at.1
+        t.x = at.0.to_f32() * 236.0
+        t.y = at.1.to_f32() * 178.0
+        s.tiles.push(move t)
+    }
+    s.wires = [atlas.scene.Wire { from: 0, to: 1, link: 0, drawn: true }, atlas.scene.Wire { from: 0, to: 2, link: 0, drawn: true }]
+    let g = atlas.motion.Sight { k: 1.0, x: 0.0, y: 0.0 }
+    let down = path_of(s, s.wires[0], g)
+    let across = path_of(s, s.wires[1], g)
+    assert down.a.y - across.a.y >= 16.0
+    // The upper one also turns further out, so the two do not cross.
+    assert across.b.x - down.b.x >= 10.0
+}
+
+test "the ring round a tile goes round its name" {
+    for half in [20.0f32, 90.0, 140.0] {
+        let (rx, ry) = halo(half, 1.0)
+        // The ring is centred 10 under the tile, and the name runs from 46 to 70 under it.
+        let (x, y) = (half / rx, (70.0f32 - 10.0) / ry)
+        assert x * x + y * y < 1.0
+    }
+}
+
+test "the open repository keeps its tab, and the others give way from the end" {
+    assert std.text.join(tab_fit([100.0, 100.0, 100.0], .Some(2), 250.0).map() { b => if b { "1" } else { "0" } }, "") == "101"
+    assert std.text.join(tab_fit([100.0, 100.0, 100.0], .None, 400.0).map() { b => if b { "1" } else { "0" } }, "") == "111"
+    assert std.text.join(tab_fit([100.0, 100.0], .Some(1), 50.0).map() { b => if b { "1" } else { "0" } }, "") == "01"
+}
+
+/// Twelve boxes in a chain, each also using the last, so most of those links are only shown on pointing.
+priv fn chain() -> atlas.graph.Repo needs { std.tasks.Tasks } {
+    let sources: Vec<atlas.scan.Source> = []
+    for i in 0..12u64 {
+        let text = ""
+        if i < 11 { text.push("import { b } from '../m${i + 1}/a'\n") }
+        if i < 9 { text.push("import { c } from '../m${i + 3}/a'\n") }
+        sources.push(atlas.scan.Source { path: "src/m$i/a.ts", bytes: std.bytes.of_str(text) })
+    }
+    atlas.graph.build("chain", "/chain", atlas.scan.Tree { sources: move sources }, atlas.notes.Notes {})
+}
+
+test "a link shown only on pointing passes between the tiles, not through them" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let sc = atlas.scene.build([chain()], [], .Repo { repo: "chain" })
+        let g = atlas.motion.Sight { k: 1.0, x: 0.0, y: 0.0 }
+        let hidden: u64 = 0
+        for i in 0..sc.wires.len() {
+            let e = sc.wires[i]
+            if e.drawn { continue }
+            hidden += 1
+            for p in points(bows(sc, i, g)) {
+                for k in 0..sc.tiles.len() {
+                    if k == e.from || k == e.to { continue }
+                    // The tile's face and the two lines under it.
+                    assert !((p.0 - sc.tiles[k].x).abs() < 40.0 && p.1 > sc.tiles[k].y - 50.0 && p.1 < sc.tiles[k].y + 80.0)
+                }
+            }
+        }
+        assert hidden > 0
+    }
+}

@@ -4,6 +4,8 @@ namespace atlas.view
 const HEAD: f32 = 60.0
 const FOOT: f32 = 66.0
 const SIDE: f32 = 320.0
+/// Room the window's close, minimise and zoom buttons take from the top left.
+const BUTTONS: f32 = 84.0
 /// Redraws every frame for as long as the longest movement takes.
 const PUMP: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 2.2, bounce: 0.0 }, exit: ui.motion.Spring { duration: 2.2, bounce: 0.0 } }
 
@@ -53,7 +55,8 @@ priv fn header(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.S
     let sub = type_of(mut v, 14.0, ui.FACE_SEMIBOLD, l.soft)
     let bar = v.style(ui.Style { bg: .Some(l.paper), border: .Some(l.line), border_w: 0.0 })
     let button = v.style(ui.Style { hover_bg: .Some(l.hover), radius: 8.0 })
-    v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: HEAD }, gap: 12.0, align: .Center, pad: ui.Insets.xy(32.0, 0.0), style: bar }) { mut v =>
+    let left: f32 = if s.buttons { BUTTONS } else { 32.0 }
+    v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: HEAD }, gap: 12.0, align: .Center, pad: ui.Insets { left, top: 0.0, right: 32.0, bottom: 0.0 }, style: bar }) { mut v =>
         v.icon("logo", "square.stack.3d.up.fill", ui.Size { w: 26.0, h: 26.0 }, ui.IconSpec { pt_size: 21.0, weight: 2u8, tint: .Color { color: l.ink } })
         v.text("brand", "Atlas", brand)
         v.text("where", match s.nav.place() { .World => "How everything connects", .Out { repo } => "How $repo works", .Repo { repo } => "How $repo works", .Inside { repo, .. } => "How $repo works" }, sub)
@@ -202,17 +205,22 @@ priv fn opened(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.S
     }
 }
 
+/// Half the width and height of the ring around a tile, which goes round its name and the line under it. `half` is half the name.
+priv fn halo(half: f32, k: f32) -> (f32, f32) { (std.num.max(118.0 * k, (half + 6.0 * k) * 1.3), 92.0 * k) }
+
 /// Marks the repository the reader came out of.
 priv fn ring(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, sc: atlas.scene.Scene, g: atlas.motion.Sight, i: u64, a: f32) {
     if a <= 0.0 { return }
     let (x, y) = g.to(sc.tiles[i].x, sc.tiles[i].y + 10.0)
     let n = sc.tiles[i].tint
     let k = g.k
+    let name = v.measure_text(sc.tiles[i].name, ui.Font.aligned(sizes(g).0, ui.FACE_BOLD, .Center))
+    let (rx, ry) = halo(name / 2.0, k)
     v.canvas("ring", ui.Size { w: v.width(), h: v.height() }, |mut c, _t| {
         for part in 0..36u64 {
             let p = part.to_f32() * 0.17453293
             let q = (part.to_f32() + 1.0) * 0.17453293
-            c.line(ui.canvas.Pt { x: x + std.f32.cos(p) * 86.0 * k, y: y + std.f32.sin(p) * 46.0 * k }, ui.canvas.Pt { x: x + std.f32.cos(q) * 86.0 * k, y: y + std.f32.sin(q) * 46.0 * k }, ui.canvas.StrokeStyle { width: 2.0, ink: l.tint(n, a), caps: ui.CAP_ROUND })
+            c.line(ui.canvas.Pt { x: x + std.f32.cos(p) * rx, y: y + std.f32.sin(p) * ry }, ui.canvas.Pt { x: x + std.f32.cos(q) * rx, y: y + std.f32.sin(q) * ry }, ui.canvas.StrokeStyle { width: 2.0, ink: l.tint(n, a), caps: ui.CAP_ROUND })
         }
     })
 }
@@ -227,7 +235,8 @@ priv fn bows(sc: atlas.scene.Scene, i: u64, g: atlas.motion.Sight) -> Vec<Bow> {
     let out: Vec<Bow> = []
     let e = sc.wires[i]
     let p = sc.bends[i]
-    if p.is_empty() {
+    // What depends on a file goes over the tiles, unless the link has a line of its own already.
+    if p.is_empty() || (sc.traced && !e.drawn) {
         // Without a place of its own it goes straight there, bowed a little to stay apart from the others.
         let a = sc.tiles[e.from]
         let b = sc.tiles[e.to]
@@ -245,7 +254,7 @@ priv fn bows(sc: atlas.scene.Scene, i: u64, g: atlas.motion.Sight) -> Vec<Bow> {
         out.push(Bow { a: pt(g, a.x + ux, a.y + uy), b: pt(g, (a.x + b.x) / 2.0 - dy * 0.12, (a.y + b.y) / 2.0 + dx * 0.12), c: pt(g, b.x - ux, b.y - uy) })
         return out
     }
-    if e.back && p.len() == 2 {
+    if e.back && e.drawn && p.len() == 2 {
         let top = (if p[0].1 < p[1].1 { p[0].1 } else { p[1].1 }) - 46.0
         let mx = (p[0].0 + p[1].0) / 2.0
         out.push(Bow { a: pt(g, p[0].0, p[0].1), b: pt(g, p[0].0, top), c: pt(g, mx, top) })
@@ -322,30 +331,58 @@ priv fn path_of(sc: atlas.scene.Scene, e: atlas.scene.Wire, g: atlas.motion.Sigh
     for o in sc.wires { if o.from == e.to && o.to == e.from && (if sc.traced { o.glow != .Off } else { o.drawn }) { twin = true } }
     let shift: f32 = if twin { if e.from < e.to { -7.0 * k } else { 7.0 * k } } else { 0.0 }
     let across = if p.col > q.col { p.col - q.col } else { q.col - p.col }
+    // Lines that leave one side of a tile start apart, and the one on top turns further out, so they do not cross.
+    let (nth, of) = fan(sc, e)
+    let off: f32 = if of > 1 { (nth.to_f32() - (of - 1).to_f32() / 2.0) * std.num.min(18.0, 44.0 / (of - 1).to_f32()) * k } else { 0.0 }
+    let outer = if q.row > p.row { of - 1 - nth } else { nth }
+    let wider = std.num.min(outer.to_f32() * 12.0, 36.0) * k
     if p.row == q.row && across == 1 {
-        let a = ui.canvas.Pt.new(ax + side * right, ay + shift)
+        let a = ui.canvas.Pt.new(ax + side * right, ay + shift + off)
         let z = ui.canvas.Pt.new(bx - side * right, by + shift)
-        let m = ui.canvas.Pt.new((a.x + z.x) / 2.0, a.y)
+        let m = ui.canvas.Pt.new((a.x + z.x) / 2.0, (a.y + z.y) / 2.0)
         return Path { a, b: m, c: m, d: m, e: z, straight: true }
     }
     if p.row == q.row {
         let top = ay - 78.0 * k + shift
-        let a = ui.canvas.Pt.new(ax + 30.0 * k * right, ay - 14.0 * k)
+        let a = ui.canvas.Pt.new(ax + 30.0 * k * right, ay - 14.0 * k + off)
         let z = ui.canvas.Pt.new(bx - 30.0 * k * right, by - 14.0 * k)
         let m = ui.canvas.Pt.new((ax + bx) / 2.0, top)
         return Path { a, b: ui.canvas.Pt.new(a.x + 40.0 * k * right, top), c: m, d: ui.canvas.Pt.new(z.x - 40.0 * k * right, top), e: z, straight: false }
     }
     if across == 0 {
-        let out = ax + 112.0 * k + shift
-        let a = ui.canvas.Pt.new(ax + side, ay)
+        let out = ax + 112.0 * k + shift + wider
+        let a = ui.canvas.Pt.new(ax + side, ay + off)
         let z = ui.canvas.Pt.new(bx + side, by)
-        return Path { a, b: ui.canvas.Pt.new(out, ay), c: ui.canvas.Pt.new(out, (ay + by) / 2.0), d: ui.canvas.Pt.new(out, by), e: z, straight: false }
+        return Path { a, b: ui.canvas.Pt.new(out, a.y), c: ui.canvas.Pt.new(out, (a.y + by) / 2.0), d: ui.canvas.Pt.new(out, by), e: z, straight: false }
     }
-    let a = ui.canvas.Pt.new(ax + side * right, ay + shift)
+    let a = ui.canvas.Pt.new(ax + side * right, ay + shift + off)
     let z = ui.canvas.Pt.new(bx - side * right, by + shift)
     // Turns beside the first tile rather than on top of one in between.
-    let x = ax + 118.0 * k * right + shift
+    let x = ax + (118.0 * k + wider) * right + shift
     Path { a, b: ui.canvas.Pt.new(x, a.y), c: ui.canvas.Pt.new(x, (a.y + z.y) / 2.0), d: ui.canvas.Pt.new(x, z.y), e: z, straight: false }
+}
+
+/// The place of link `e` among the lines that leave its tile on the same side, from the top down, and how many there are.
+priv fn fan(sc: atlas.scene.Scene, e: atlas.scene.Wire) -> (u64, u64) {
+    let p = sc.tiles[e.from]
+    let mine = order_of(p, sc.tiles[e.to])
+    let nth: u64 = 0
+    let of: u64 = 1
+    for o in sc.wires {
+        if o.from != e.from || o.to == e.to || !(if sc.traced { o.glow != .Off } else { o.drawn }) { continue }
+        let q = sc.tiles[o.to]
+        if (q.col >= p.col) != (sc.tiles[e.to].col >= p.col) { continue }
+        of += 1
+        let theirs = order_of(p, q)
+        if theirs < mine || (theirs == mine && o.to < e.to) { nth += 1 }
+    }
+    (nth, of)
+}
+
+/// Sorts targets as their lines fan out: those above first, then level, then below, where the furthest column starts on top.
+priv fn order_of(p: atlas.scene.Tile, q: atlas.scene.Tile) -> u64 {
+    let across = std.num.min(if p.col > q.col { p.col - q.col } else { q.col - p.col }, 999)
+    if q.row < p.row { across } else if q.row == p.row { 1_000 } else { 3_000 - across }
 }
 
 /// The one service whose way out is pointed at in the notes, as `@name`.
@@ -498,7 +535,8 @@ priv fn wires(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, sc: atlas.scene
 
 priv fn say(e: atlas.graph.Link, full: bool) -> str {
     if !e.label.is_empty() { return e.label.clone() }
-    if e.kind == .Request { return if e.uses.len() == 1 { shorten(e.uses[0], 26) } else { "${e.uses.len()} requests" } }
+    // A lone `/` says nothing on a line.
+    if e.kind == .Request { return if e.uses.len() != 1 { "${e.uses.len()} requests" } else if e.uses[0] == "/" { "" } else { shorten(e.uses[0], 26) } }
     if e.kind == .Package { return "package" }
     if !full || e.uses.is_empty() { return "" }
     let first = shorten(e.uses[0], 22)
@@ -720,36 +758,70 @@ priv fn tabs(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.Sta
     let off_text = type_of(mut v, 13.0, ui.FACE_SEMIBOLD, l.soft)
     let font = ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
     let here = atlas.app.repo_of(s)
-    v.row("tabs-layer", ui.Box { w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets { left: 32.0, top: 12.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-        v.row("tabs", ui.Box { w: .Hug, h: .Hug, gap: 2.0, pad: ui.Insets.all(4.0), style: shell }) { mut v =>
-            let used: f32 = 150.0
-            v.row("all", ui.Box { w: .Hug, h: .Hug, gap: 7.0, align: .Center, pad: ui.Insets.xy(12.0, 7.0), style: if here.is_empty() { on_tab } else { off_tab } }) { mut v =>
-                v.on_click(.World)
-                v.icon("i", "square.stack.3d.up", ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { pt_size: 13.0, weight: 1u8, tint: .Color { color: if here.is_empty() { l.deep } else { l.soft } } })
-                v.text("t", "Overview", if here.is_empty() { on_text } else { off_text })
-            }
-            for r in s.nav.repos {
-                used += v.measure_text(r.name, font) + 26.0
-                if used > w - (if s.nav.place() is .Inside { .. } { 250.0 } else { 60.0 }) && r.name != here { continue }
-                let on = r.name == here
-                v.row("tab-${r.name}", ui.Box { w: .Hug, h: .Hug, align: .Center, pad: ui.Insets.xy(12.0, 7.0), style: if on { on_tab } else { off_tab } }) { mut v =>
-                    v.on_click(.Open { repo: r.name.clone(), box_id: "" })
-                    v.text("t", r.name, if on { on_text } else { off_text })
+    // The open repository's tab comes first in the room there is, so it never drops out.
+    let wides: Vec<f32> = []
+    let at: Option<u64> = .None
+    for i in 0..s.nav.repos.len() {
+        wides.push(v.measure_text(s.nav.repos[i].name, font) + 26.0)
+        if s.nav.repos[i].name == here { at = .Some(i) }
+    }
+    let all = v.measure_text("Overview", font) + 57.0
+    let shown = tab_fit(wides, at, w - 48.0 - all)
+    let used = all
+    for i in 0..wides.len() { if shown[i] { used += wides[i] } }
+    let name = ""
+    if s.nav.place() is .Inside { box_id, prefix, .. } {
+        name = atlas.graph.title(box_id)
+        if atlas.scene.repo_at(s.nav.repos, here) is .Some(r) { for b in s.nav.repos[r].boxes { if b.id == box_id { name = b.name.clone() } } }
+        if !prefix.is_empty() { name = "$name / ${atlas.work.name_of(prefix.clone())}" }
+    }
+    // Beside the tabs when it fits, and else under them.
+    let below = !name.is_empty() && used + v.measure_text(name, font) + 58.0 > w - 48.0
+    v.col("tabs-layer", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets { left: 32.0, top: 12.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.row("tabs-row", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+            v.row("tabs", ui.Box { w: .Hug, h: .Hug, gap: 2.0, pad: ui.Insets.all(4.0), style: shell }) { mut v =>
+                v.row("all", ui.Box { w: .Hug, h: .Hug, gap: 7.0, align: .Center, pad: ui.Insets.xy(12.0, 7.0), style: if here.is_empty() { on_tab } else { off_tab } }) { mut v =>
+                    v.on_click(.World)
+                    v.icon("i", "square.stack.3d.up", ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { pt_size: 13.0, weight: 1u8, tint: .Color { color: if here.is_empty() { l.deep } else { l.soft } } })
+                    v.text("t", "Overview", if here.is_empty() { on_text } else { off_text })
+                }
+                for i in 0..s.nav.repos.len() {
+                    if !shown[i] { continue }
+                    let r = s.nav.repos[i]
+                    let on = r.name == here
+                    v.row("tab-${r.name}", ui.Box { w: .Hug, h: .Hug, align: .Center, pad: ui.Insets.xy(12.0, 7.0), style: if on { on_tab } else { off_tab } }) { mut v =>
+                        v.on_click(.Open { repo: r.name.clone(), box_id: "" })
+                        v.text("t", r.name, if on { on_text } else { off_text })
+                    }
                 }
             }
+            if !name.is_empty() && !below { crumb(mut v, l, name) }
         }
-        let place = s.nav.place().clone()
-        if place is .Inside { box_id, prefix, .. } {
-            let dark = type_of(mut v, 13.0, ui.FACE_SEMIBOLD, l.ink)
-            v.row("crumb", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets.xy(13.0, 11.0), style: shell }) { mut v =>
-                v.on_click(.Out)
-                v.icon("i", "arrow.up.left", ui.Size { w: 14.0, h: 14.0 }, ui.IconSpec { pt_size: 11.0, weight: 2u8, tint: .Color { color: l.deep } })
-                let name = atlas.graph.title(box_id)
-                if atlas.scene.repo_at(s.nav.repos, here) is .Some(r) { for b in s.nav.repos[r].boxes { if b.id == box_id { name = b.name.clone() } } }
-                v.text("t", if prefix.is_empty() { name } else { "$name / ${atlas.work.name_of(prefix.clone())}" }, dark)
-            }
-        }
+        if below { crumb(mut v, l, name) }
     }
+}
+
+/// The button that names the open box and goes back out of it.
+priv fn crumb(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, name: str) {
+    let shell = pill(mut v, l)
+    let dark = type_of(mut v, 13.0, ui.FACE_SEMIBOLD, l.ink)
+    v.row("crumb", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets.xy(13.0, 11.0), style: shell }) { mut v =>
+        v.on_click(.Out)
+        v.icon("i", "arrow.up.left", ui.Size { w: 14.0, h: 14.0 }, ui.IconSpec { pt_size: 11.0, weight: 2u8, tint: .Color { color: l.deep } })
+        v.text("t", name, dark)
+    }
+}
+
+/// Which tabs fit in `room`, given the width of each: the open one `here`, then the others in their order.
+priv fn tab_fit(wides: [f32], here: Option<u64>, room: f32) -> Vec<bool> {
+    let used: f32 = if here is .Some(h) { wides[h] } else { 0.0 }
+    let out: Vec<bool> = []
+    for i in 0..wides.len() {
+        if here == .Some(i) { out.push(true); continue }
+        used += wides[i]
+        out.push(used <= room)
+    }
+    out
 }
 
 priv fn corner(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.State, zoom: f32, w: f32, h: f32) {

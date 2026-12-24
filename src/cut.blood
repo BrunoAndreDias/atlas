@@ -93,7 +93,7 @@ pub fn build(repos: [atlas.graph.Repo], at: u64) -> atlas.scene.Scene {
                 }
                 cut.ways[j] = cut.ways[j] | bit(i)
                 let word = if k == w.steps.len() { w.verb.clone() } else { said.clone() }
-                if word.starts_with("/") || k == w.steps.len() { cut.words[j] = move word }
+                if (word.starts_with("/") && word != "/") || k == w.steps.len() { cut.words[j] = move word }
                 run.push(j)
             }
             last = .Some(to)
