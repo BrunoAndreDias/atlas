@@ -33,6 +33,7 @@ It fails when the code is newer than the build, when nothing is drawn, or when t
 .claude/skills/verify-atlas/scripts/flows.sh "$RUN_DIR"             # every flow, side by side
 .claude/skills/verify-atlas/scripts/flows.sh "$RUN_DIR" file view   # only these
 .claude/skills/verify-atlas/scripts/agent-edit.sh "$RUN_DIR"        # an agent edits an open map
+.claude/skills/verify-atlas/scripts/reread.sh "$RUN_DIR"            # the code changes under an open map
 .claude/skills/verify-atlas/scripts/drive.sh "$RUN_DIR" my-check <<'STEPS'
 tile shop-api
 see Only what leads outside
