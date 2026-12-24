@@ -69,6 +69,8 @@ A link between two repositories needs a route or package name written in the cod
 blood test
 ```
 
+`./atlas drive < STEPS` clicks, types and scrolls in a window that is never shown, and saves pictures of it. The steps and ready flows are in [.claude/skills/verify-atlas](.claude/skills/verify-atlas/SKILL.md).
+
 ## Contributing
 
 This is a personal project. Only the owner can open issues and pull requests. You are free to fork it.

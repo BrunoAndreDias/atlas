@@ -1,0 +1,261 @@
+/// Drives the real window without showing it, for `.claude/skills/verify-atlas`. Clicks, keys and the wheel go through the queue the Mac fills, and what is on screen is read from the drawn frame.
+namespace atlas.drive
+
+const HELP: str = "one step per line:\n  tile NAME | click LABEL | icon SYMBOL | at X Y    click it, NAME #2 for the second of that name\n  point NAME                move the pointer to a tile\n  key NAME                  escape enter up down left right, shift+left, or one character\n  type TEXT                 type into the focused field\n  wheel DY [TIMES]          scroll at the pointer, negative zooms in\n  drag DX DY                press at the pointer and pull\n  see TEXT | gone TEXT      fail unless TEXT is, or is not, on screen\n  shot FILE                 save a PNG\n  text                      print what is on screen\n  size W H | wait MS\n"
+
+const MS: u64 = 1_000_000
+/// Fainter than what the map fades, which can still be read and clicked.
+const FAINT: f32 = 0.1
+const LONGEST: u64 = 10_000
+
+/// A piece of text on screen. `drawn` when it is painted on the map, as the names under tiles are.
+struct Word { text: str, x: f32, y: f32, drawn: bool }
+
+struct Sign { icon: str, x: f32, y: f32 }
+
+struct Screen { words: Vec<Word> = [], signs: Vec<Sign> = [] }
+
+/// The verb of a step and what follows it.
+fn split(line: str) -> (str, str) {
+    let t = line.trim()
+    for i in 0..t.len() { if t.byte(i) == 32u8 { return (t[0..i].clone(), t[i..t.len()].trim().clone()) } }
+    (t.clone(), "")
+}
+
+/// The Mac's code for a key and its modifier bits.
+fn key_of(name: str) -> Option<(i32, u32)> {
+    if name.starts_with("shift+") && name.len() > 6 {
+        let .Some((code, _)) = key_of(name[6..name.len()].clone()) else { return .None }
+        return .Some((code, 2u32))
+    }
+    match name {
+        "escape" => .Some((27, 0u32))
+        "enter" => .Some((13, 0u32))
+        "backspace" => .Some((127, 0u32))
+        "up" => .Some((63232, 0u32))
+        "down" => .Some((63233, 0u32))
+        "left" => .Some((63234, 0u32))
+        "right" => .Some((63235, 0u32))
+        _ => if name.len() != 1 { .None } else { .Some((name.byte(0).to_i32(), if name == "+" { 2u32 } else { 0u32 })) }
+    }
+}
+
+/// A name cut short on screen ends in an ellipsis and still stands for the whole.
+fn same(shown: str, want: str) -> bool {
+    if shown == want { return true }
+    shown.ends_with("…") && shown.len() > 5 && want.starts_with(shown[0..shown.len() - 3])
+}
+
+fn numbers(text: str) -> Option<(f32, f32)> {
+    let parts = text.split(" ")
+    if parts.len() != 2 { return .None }
+    try { .Some((std.num.parse_f64(parts[0])?.to_f32(), std.num.parse_f64(parts[1])?.to_f32())) } catch { std.Malformed { .. } => .None }
+}
+
+struct Driver {
+    s: atlas.app.State
+    r: ui.app.Runner<ui.app.Main, atlas.app.Msg>
+    x: f32 = 0.0
+    y: f32 = 0.0
+    ticked: u64 = 0
+}
+
+fn Driver.turn(mut d: Driver) -> bool needs { ui.WindowHost, std.sys.Fs, std.tasks.Tasks } {
+    d.ticked = atlas.window.refresh(mut d.r, d.ticked)
+    d.r.next(mut d.s,
+        |s, mut sh| sh.window_with(ui.app.MAIN, "Atlas", atlas.window.spec(s.light)),
+        |_id, s, mut v| atlas.view.draw(s, mut v),
+        |mut s, move m, mut c| { s.nav.now = std.perf.now_ns(); atlas.app.on(mut s, move m, mut c) })
+}
+
+fn Driver.tell(mut d: Driver, move m: atlas.app.Msg) needs { ui.WindowHost, std.sys.Fs, std.tasks.Tasks } {
+    let _ = d.r.send(mut d.s, ui.app.MAIN, move m, |mut s, move m, mut c| { s.nav.now = std.perf.now_ns(); atlas.app.on(mut s, move m, mut c) })
+}
+
+/// Lets the window run until the map has stood still, or for `least` milliseconds if that is longer.
+fn Driver.settle(mut d: Driver, least: u64) -> Result<(), str> needs { ui.WindowHost, std.sys.Fs, std.tasks.Tasks } {
+    let start = std.perf.now_ns()
+    let quiet = start
+    loop {
+        if !d.turn() { return .Err("the window closed") }
+        let now = std.perf.now_ns()
+        if d.s.nav.wait_ms().is_some() { quiet = now }
+        if now - quiet >= atlas.window.STILL && now - start >= least * MS { return .Ok(()) }
+        if now - start >= (least + LONGEST) * MS { return .Err("the map was still moving after 10 seconds") }
+    }
+}
+
+fn Driver.post(mut d: Driver, kind: u32, mods: u32, a: i32, b: i32) -> Result<(), str> needs { ui.WindowHost, std.sys.Fs, std.tasks.Tasks } {
+    let ok = false
+    let _ = d.r.with_window(ui.app.MAIN) { mut sh => ok = sh.post_event(kind, mods, a, b) }
+    if !ok { return .Err("the window did not take the event") }
+    if d.turn() { .Ok(()) } else { .Err("the window closed") }
+}
+
+fn Driver.move_to(mut d: Driver, x: f32, y: f32) -> Result<(), str> needs { ui.WindowHost, std.sys.Fs, std.tasks.Tasks } {
+    d.x = x
+    d.y = y
+    d.post(ui.engine.EV_MOVE, 0u32, (x * 16.0).to_i32(), (y * 16.0).to_i32())
+}
+
+fn Driver.click(mut d: Driver, x: f32, y: f32) -> Result<(), str> needs { ui.WindowHost, std.sys.Fs, std.tasks.Tasks } {
+    d.move_to(x, y)?
+    d.post(ui.engine.EV_DOWN, 0u32, (x * 16.0).to_i32(), (y * 16.0).to_i32())?
+    d.post(ui.engine.EV_UP, 0u32, (x * 16.0).to_i32(), (y * 16.0).to_i32())?
+    d.settle(0)
+}
+
+/// What the last frame drew inside the window.
+fn Driver.screen(mut d: Driver) -> Screen {
+    let out = Screen {}
+    let .Some(at) = d.r.find_slot(ui.app.MAIN) else { return out }
+    let taken = d.r.take_slot(at)
+    if move taken is .Some(slot) {
+        read(slot.session.scene.slab.v, slot.session.scene.slab.shown, mut out)
+        d.r.restore_slot(at, move slot)
+    }
+    out
+}
+
+/// Whether point `x`, `y` of node `i` is inside the window and not cut off.
+priv fn seen(v: ui.View<atlas.app.Msg>, shown: ui.engine.Shown, x: f32, y: f32, i: u64) -> bool {
+    let c = shown.clip[i]
+    shown.alpha[i] > FAINT && x > 0.0 && y > 0.0 && x < v.vw && y < v.vh && (c.w <= 0.0 || (x >= c.x && x <= c.x + c.w && y >= c.y && y <= c.y + c.h))
+}
+
+priv fn read(v: ui.View<atlas.app.Msg>, shown: ui.engine.Shown, mut out: Screen) {
+    let n = std.num.min(v.decl.len(), shown.presented.len())
+    for i in 0..n {
+        let b = shown.presented[i]
+        let x = b.x + b.w / 2.0
+        let y = b.y + b.h / 2.0
+        if v.decl.text_len[i] == 0u32 || !seen(v, shown, x, y, i) { continue }
+        let text = words(v.decl.bytes, v.decl.text_at[i], v.decl.text_len[i])
+        if v.decl.kind[i] is .Icon { out.signs.push(Sign { icon: move text, x, y }) } else { out.words.push(Word { text: move text, x, y, drawn: false }) }
+    }
+    for p in v.decl.paint_texts {
+        let i = p.node.to_u64()
+        if i >= n || p.color_a <= FAINT { continue }
+        let x = shown.presented[i].x + p.x + p.w / 2.0
+        let y = shown.presented[i].y + p.y + p.h / 2.0
+        if seen(v, shown, x, y, i) { out.words.push(Word { text: words(v.decl.bytes, p.byte_off, p.byte_len), x, y, drawn: true }) }
+    }
+}
+
+priv fn words(bytes: Vec<u8>, at: u32, len: u32) -> str {
+    try { std.text.from_utf8(bytes.slice(at.to_u64(), at.to_u64() + len.to_u64()))? } catch { std.Malformed { .. } => "" }
+}
+
+/// Splits the `#2` off a name that is on screen more than once.
+fn pick(name: str) -> (str, u64) {
+    let parts = name.split(" #")
+    if parts.len() != 2 { return (name.clone(), 0) }
+    (parts[0].clone(), try { std.num.parse_u64(parts[1])? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 })
+}
+
+/// The match at place `nth`, from 1, or the only one when `nth` is 0.
+fn only(spots: Vec<(f32, f32)>, name: str, nth: u64) -> Result<(f32, f32), str> {
+    if spots.is_empty() { return .Err("nothing on screen is called \"$name\"") }
+    if nth > spots.len() { return .Err("only ${spots.len()} on screen are called \"$name\"") }
+    if nth == 0 && spots.len() > 1 {
+        let at = ""
+        for i in 0..spots.len() { at.push("\n    #${i + 1} at ${spots[i].0.to_i32()} ${spots[i].1.to_i32()}") }
+        return .Err("${spots.len()} on screen are called \"$name\", add its number$at")
+    }
+    .Ok(spots[if nth == 0 { 0 } else { nth - 1 }])
+}
+
+fn Driver.word(mut d: Driver, given: str, drawn: bool) -> Result<(f32, f32), str> {
+    let (name, nth) = pick(given)
+    let spots: Vec<(f32, f32)> = []
+    for w in d.screen().words { if w.drawn == drawn && same(w.text, name) { spots.push((w.x, w.y)) } }
+    only(spots, name, nth)
+}
+
+fn Driver.step(mut d: Driver, line: str) -> Result<str, str> needs { ui.WindowHost, std.sys.Fs, std.tasks.Tasks } {
+    let (verb, rest) = split(line)
+    match verb {
+        "tile" => { let (x, y) = d.word(rest, true)?; d.click(x, y)? }
+        "click" => { let (x, y) = d.word(rest, false)?; d.click(x, y)? }
+        "icon" => {
+            let spots: Vec<(f32, f32)> = []
+            let (name, nth) = pick(rest)
+            for s in d.screen().signs { if s.icon == name { spots.push((s.x, s.y)) } }
+            let (x, y) = only(spots, name, nth)?
+            d.click(x, y)?
+        }
+        "at" => { let .Some((x, y)) = numbers(rest) else { return .Err("at needs X Y") }; d.click(x, y)? }
+        "point" => { let (x, y) = d.word(rest, true)?; d.move_to(x, y)?; d.settle(0)? }
+        "key" => {
+            let .Some((code, mods)) = key_of(rest) else { return .Err("no key \"$rest\"") }
+            d.post(ui.engine.EV_KEY, mods, code, 0)?
+            d.settle(0)?
+        }
+        "type" => {
+            for ch in rest.chars() { d.post(ui.engine.EV_TEXT, 0u32, 0, ch.to_i32())? }
+            d.settle(0)?
+        }
+        "wheel" => {
+            let .Some((dy, times)) = numbers(if rest.contains(" ") { rest.clone() } else { "$rest 1" }) else { return .Err("wheel needs DY [TIMES]") }
+            // The host counts the wheel the other way round.
+            for _ in 0..times.to_u64() { d.post(ui.engine.EV_SCROLL, 0u32, 0, (0.0 - dy * 16.0).to_i32())? }
+            d.settle(0)?
+        }
+        "drag" => {
+            let .Some((dx, dy)) = numbers(rest) else { return .Err("drag needs DX DY") }
+            let (x, y) = (d.x, d.y)
+            d.post(ui.engine.EV_DOWN, 0u32, (x * 16.0).to_i32(), (y * 16.0).to_i32())?
+            for i in 1..9 { let k = i.to_f32() / 8.0; d.move_to(x + dx * k, y + dy * k)? }
+            d.post(ui.engine.EV_UP, 0u32, (d.x * 16.0).to_i32(), (d.y * 16.0).to_i32())?
+            d.settle(0)?
+        }
+        "see" | "gone" => {
+            let found = false
+            for w in d.screen().words { if w.text.contains(rest) || same(w.text, rest) { found = true } }
+            if found != (verb == "see") { return .Err(if found { "it is on screen" } else { "it is not on screen" }) }
+        }
+        "text" => {
+            let out = ""
+            for w in d.screen().words { out.push("    ${w.x.to_i32()} ${w.y.to_i32()} ${if w.drawn { "map  " } else { "label" }} ${w.text}\n") }
+            for s in d.screen().signs { out.push("    ${s.x.to_i32()} ${s.y.to_i32()} icon  ${s.icon}\n") }
+            return .Ok(out)
+        }
+        "shot" => {
+            if rest.is_empty() { return .Err("shot needs a file") }
+            let ok = false
+            let _ = d.r.with_window(ui.app.MAIN) { mut sh => ok = sh.screenshot(rest) }
+            if !ok { return .Err("the picture was not saved") }
+        }
+        "size" => { let .Some((w, h)) = numbers(rest) else { return .Err("size needs W H") }; d.post(ui.engine.EV_RESIZE, 0u32, (w * 16.0).to_i32(), (h * 16.0).to_i32())?; d.settle(0)? }
+        "wait" => { let ms = try { std.num.parse_u64(rest)? } catch { std.Malformed { .. } => { return .Err("wait needs milliseconds") }, std.Overflow { .. } => { return .Err("wait needs milliseconds") } }; d.settle(ms)? }
+        _ => return .Err("no step \"$verb\"\n$HELP")
+    }
+    .Ok("")
+}
+
+/// Reads steps from standard input and stops at the first that fails.
+pub fn run(home: str) -> u8 needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    // This writes to the map folder as the window does, so it never starts on the reader's own.
+    if std.sys.Env.var("ATLAS_HOME") is .None || home == "${std.sys.Env.var("HOME") ?? ""}/.atlas" { std.sys.Stdio.eprintln("Set ATLAS_HOME to a folder made for this run."); return 2 }
+    let input = std.bytes.Bytes.new()
+    let steps = try { while std.sys.Stdio.read_in(mut input)? > 0 {}; input.to_str()? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
+    let d = Driver { s: atlas.window.begin(home), r: ui.app.Runner.open_headless<ui.app.Main, atlas.app.Msg>() }
+    defer d.r.close()
+    d.r.set_idle_wait_ms(4)
+    let _ = d.turn()
+    d.s.nav.now = std.perf.now_ns()
+    atlas.app.show(mut d.s, .World, .None)
+    d.tell(.Watch)
+    d.tell(.Tick)
+    if d.settle(0) is .Err(e) { std.sys.Stdio.eprintln(e); return 1 }
+    try {
+        for line in steps.lines() {
+            if line.trim().is_empty() || line.trim().starts_with("#") { continue }
+            match d.step(line) {
+                .Ok(said) => std.sys.Stdio.write_out("ok    ${line.trim()}\n$said")?
+                .Err(e) => { std.sys.Stdio.write_out("FAIL  ${line.trim()}: $e\n")?; return 1 }
+            }
+        }
+    } catch { std.sys.IoError { .. } => { return 1 } }
+    0
+}
