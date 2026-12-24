@@ -25,25 +25,26 @@ pub fn build(s: atlas.app.State) -> Vec<Line> {
     let out: Vec<Line> = []
     let repo = atlas.app.repo_of(s)
     if s.chosen is .Some(c) && atlas.app.chose(s) {
-        if atlas.scene.repo_at(s.repos, c.repo) is .Some(at) {
+        if atlas.scene.repo_at(s.nav.repos, c.repo) is .Some(at) {
             put(mut out, .Title, atlas.reach.short(c.path), "")
             put(mut out, .Sub, c.path, "")
             put(mut out, .Switch, "", "")
-            if c.lit { changes(mut out, s.repos[at], c.reach) } else { file(mut out, s.repos[at], c.reach.file) }
+            if c.lit { changes(mut out, s.nav.repos[at], c.reach) } else { file(mut out, s.nav.repos[at], c.reach.file) }
             return out
         }
     }
-    if atlas.scene.repo_at(s.repos, repo) is .Some(at) {
-        let r = s.repos[at]
+    if atlas.scene.repo_at(s.nav.repos, repo) is .Some(at) {
+        let r = s.nav.repos[at]
         if s.picked is .Some(i) {
-            if i < s.scene.tiles.len() {
+            if i < s.nav.scene().tiles.len() {
                 service(mut out, s, i)
                 return out
             }
         }
-        match s.place {
+        let place = s.nav.place().clone()
+        match place {
             .Inside { box_id, prefix, .. } => {
-                for b in r.boxes { if b.id == box_id { box_notes(mut out, r, b, prefix) } }
+                for b in r.boxes { if b.id == box_id { box_notes(mut out, r, b, prefix.clone()) } }
             }
             _ => {
                 put(mut out, .Title, r.name, "")
@@ -57,23 +58,23 @@ pub fn build(s: atlas.app.State) -> Vec<Line> {
         }
         return out
     }
-    if s.picked is .Some(i) { if i < s.scene.tiles.len() { service(mut out, s, i); return out } }
+    if s.picked is .Some(i) { if i < s.nav.scene().tiles.len() { service(mut out, s, i); return out } }
     put(mut out, .Title, "All repositories", "")
     let rows: Vec<(str, str)> = []
-    for r in s.repos { rows.push((r.name.clone(), "${r.lines} lines")) }
+    for r in s.nav.repos { rows.push((r.name.clone(), "${r.lines} lines")) }
     list(mut out, "On the map", rows, .Row, 30)
     let links: Vec<(str, str)> = []
-    for l in s.cross { links.push(("${l.from} → ${l.to}", l.label.clone())) }
+    for l in s.nav.cross { links.push(("${l.from} → ${l.to}", l.label.clone())) }
     list(mut out, "Links between them", links, .Row, 20)
     out
 }
 
 /// An outside service: who uses it and for what.
 priv fn service(mut out: Vec<Line>, s: atlas.app.State, i: u64) {
-    put(mut out, .Title, s.scene.tiles[i].name, "")
-    put(mut out, .Sub, s.scene.tiles[i].sub, "")
+    put(mut out, .Title, s.nav.scene().tiles[i].name, "")
+    put(mut out, .Sub, s.nav.scene().tiles[i].sub, "")
     let rows: Vec<(str, str)> = []
-    for w in s.scene.wires { if w.to == i { rows.push((s.scene.tiles[w.from].name.clone(), std.text.join(s.scene.links[w.link].uses, " "))) } }
+    for w in s.nav.scene().wires { if w.to == i { rows.push((s.nav.scene().tiles[w.from].name.clone(), std.text.join(s.nav.scene().links[w.link].uses, " "))) } }
     list(mut out, "Used by", rows, .Row, 20)
 }
 
