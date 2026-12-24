@@ -106,6 +106,9 @@ test "the door is the call, also when its address comes from another file" {
         assert door([("config/api.ts", "export default axios.create({ baseURL: 'https://api.github.com' })"), ("gh/client.ts", "import api from '../config/api'\napi.get('/user')")]) == "client.ts:2"
         assert door([("urls.py", "API = 'https://api.github.com'\ndef f(API):\n    pass"), ("client.py", "from urls import API\nrequests.get(API)")]) == "client.py:2"
         assert door([("conf/urls.py", "API = 'https://api.github.com'"), ("gh/client.py", "from conf import urls\nrequests.get(f'{urls.API}/x')")]) == "client.py:2"
+        assert door([("config/api.ts", "const api = axios.create({ baseURL: 'https://api.github.com' })\nexport default api"), ("gh/client.ts", "import api from '../config/api'\napi.get('/user')")]) == "client.ts:2"
+        assert door([("config/gh.ts", "export default class Gh { static BASE = 'https://api.github.com' }"), ("gh/client.ts", "import Gh from '../config/gh'\nfetch(Gh.BASE)")]) == "client.ts:2"
+        assert door([("api_client.py", "client = httpx.Client(base_url='https://api.github.com')"), ("app.py", "from api_client import client\nclient.get('/user')")]) == "app.py:2"
         // The name means something else where it is asked, or is never asked.
         assert door([("config/urls.ts", urls.clone()), ("gh/client.ts", "import { API } from '../config/urls'\nfunction go(API) { fetch(API) }")]) == "link.ts:1"
         assert door([("config/urls.ts", urls.clone()), ("gh/client.ts", "import { API } from './other'\nfetch(API)")]) == "link.ts:1"

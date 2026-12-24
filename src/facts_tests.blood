@@ -235,3 +235,16 @@ test "a client asks the address it was made for" {
     assert asked(ts("const api = ky.extend({ prefixUrl: 'https://api.x.com' })\napi('user')")) == "api.x.com/user:2"
     assert asked(py("http = httpx.Client(timeout=1, base_url='https://api.x.com')\nhttp.get('/user')")) == "api.x.com/user:2"
 }
+test "an address is followed through shorthand, brackets, a choice in the call and a with" {
+    assert asked(ts("const API = 'https://api.x.com'\nconst config = { port: 1, API }\nfetch(config.API)")) == "api.x.com/:3"
+    for call in ["dev ? API : 'http://localhost'", "API ?? other", "API || other"] { assert asked(ts("const API = 'https://api.x.com'\nfetch($call)")).contains("api.x.com/:2") }
+    assert asked(py("API = 'https://api.x.com'\nrequests.get(API or other)")) == "api.x.com/:2"
+    assert asked(py("API = (\n    'https://api.x.com'\n    if PROD\n    else 'http://localhost'\n)\nrequests.get(API)")) == "api.x.com/:6"
+    assert asked(py("async def go():\n    async with httpx.AsyncClient(base_url='https://api.x.com') as client:\n        await client.get('/user')")) == "api.x.com/user:3"
+}
+test "a client or an object that is replaced loses its address, and one set in a function does not" {
+    assert asked(ts("let api = axios.create({ baseURL: 'https://api.x.com' })\napi = mock()\napi.get('/user')")) == ""
+    assert asked(ts("let c = { base: 'https://api.x.com' }\nc = load()\nfetch(c.base)")) == ""
+    assert asked(ts("const api = axios.create({ baseURL: 'https://old.com' })\napi.defaults.baseURL = 'https://api.x.com'\napi.get('/user')")) == "api.x.com/user:3"
+    assert asked(ts("const c = { base: 'https://api.x.com' }\nfunction set(u) { c.base = u; fetch(c.base) }\nfetch(c.base)")) == "api.x.com/:3"
+}

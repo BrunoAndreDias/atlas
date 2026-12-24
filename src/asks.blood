@@ -26,8 +26,8 @@ priv fn held_as(held: [Held], name: str, i: u64) -> Option<Endpoint> {
 
 /// True for a function that sends a request to the address it is given.
 priv fn sends(name: [u8], owner: [u8]) -> bool {
-    one_of(name, ["fetch", "doFetch", "fetchJson", "request", "WebSocket", "EventSource", "sendBeacon", "URL", "ky", "axios", "urlopen", "Request"])
-        || one_of(owner, ["axios", "http", "https", "ky", "client", "requests", "httpx", "session", "api"])
+    one_of(name, ["fetch", "doFetch", "fetchJson", "request", "WebSocket", "EventSource", "sendBeacon", "URL", "ky", "got", "axios", "urlopen", "Request"])
+        || one_of(owner, ["axios", "http", "https", "ky", "got", "client", "requests", "httpx", "session", "api"])
 }
 
 /// True when the function named at token `k` is `URL` in `redirect(new URL("..."))`, which sends the reader there and asks nothing.
@@ -75,7 +75,8 @@ priv fn choice_start(d: [u8], t: [atlas.lex.Token], i: u64, python: bool) -> u64
         if w == b":" { waiting.push(k + 1) }
         // Not the one in `a?.b` or `a ?? b`.
         if w == b"?" && !one_of(after, [".", "?"]) && before != b"?" { waiting.truncate(if waiting.is_empty() { 0 } else { waiting.len() - 1 }) }
-        if starts_line(d, t, k) { return waiting.get(0) ?? k }
+        // Python goes on over lines inside brackets.
+        if starts_line(d, t, k) && !(python && call_around(d, t, k).is_some()) { return waiting.get(0) ?? k }
     }
     waiting.get(0) ?? 0
 }
@@ -147,6 +148,10 @@ priv fn client(d: [u8], t: [atlas.lex.Token], open: u64, python: bool) -> Option
     let .Some(k) = callee_at(d, t, if python { open + 1 } else { open }) else { return .None }
     if !one_of(word(d, t, k), if python { ["Client", "AsyncClient"] } else { ["create", "extend"] }) { return .None }
     let .Some(start) = path_start(d, t, k) else { return .None }
+    if python && start > 0 && word(d, t, start - 1) == b"with" {
+        let j = past(d, t, open, "(", ")")
+        return if word(d, t, j) == b"as" && is_kind(t, j + 1, .Ident) { .Some(Place { at: j + 1, tail: ".()" }) } else { .None }
+    }
     let .Some(p) = place(d, t, start, python) else { return .None }
     .Some(Place { at: p.at, tail: "${p.tail}.()" })
 }
@@ -154,6 +159,8 @@ priv fn client(d: [u8], t: [atlas.lex.Token], open: u64, python: bool) -> Option
 /// The name that the address at token `i` is kept under: `X = "..."`, `X = setting ?? "..."` or `X = { base: "..." }`.
 priv fn place(d: [u8], t: [atlas.lex.Token], i: u64, python: bool) -> Option<Place> {
     let start = whole_value(d, t, i, python)
+    // Brackets that only group.
+    while start > 1 && word(d, t, start - 1) == b"(" && callee_at(d, t, start).is_none() { start = whole_value(d, t, start - 1, python) }
     if start < 2 { return .None }
     let before = word(d, t, start - 1)
     if before == b"default" && word(d, t, start - 2) == b"export" { return .Some(Place { at: start - 1, tail: "" }) }
@@ -167,6 +174,12 @@ priv fn place(d: [u8], t: [atlas.lex.Token], i: u64, python: bool) -> Option<Pla
         }
         let .Some(k) = named(d, t, start - 1) else { return .None }
         return .Some(Place { at: k, tail: "" })
+    }
+    // `{ API }` is short for `{ API: API }`.
+    if !python && start == i && is_kind(t, i, .Ident) && one_of(before, ["{", ","]) && one_of(word(d, t, i + 1), [",", "}"]) {
+        let .Some(open) = object_around(d, t, i) else { return .None }
+        let .Some(p) = place(d, t, open, false) else { return .None }
+        return .Some(Place { at: p.at, tail: "${p.tail}.${own(word(d, t, i))}" })
     }
     if python || before != b":" || start < 4 || !one_of(word(d, t, start - 3), ["{", ","]) { return .None }
     let key = if is_kind(t, start - 2, .Ident) { own(word(d, t, start - 2)) } else if is_kind(t, start - 2, .Str) { literal(d, t[start - 2]) } else { return .None }
@@ -439,6 +452,12 @@ priv fn Names.keep(mut n: Names, d: [u8], t: [atlas.lex.Token], p: Place, to: En
         let end = if name.starts_with("this.") { object } else { n.within(k, .Function) }
         if !name.starts_with("this.") { for h in n.held { if h.end >= k && h.name == name { end = h.end } } }
         n.put(name, .Some(to.clone()), k, end)
+        // A client that is sent to another address.
+        for set in [".defaults.baseURL", ".base_url"] {
+            if !name.ends_with(set) { continue }
+            let made = "${name[0..name.len() - set.len()]}.()"
+            if held_as(n.held, made, k).is_some() { n.put(made, .Some(to.clone()), k, end) }
+        }
         return
     }
     let function: Option<u64> = .None
@@ -504,9 +523,13 @@ priv fn Names.offered(n: Names, d: [u8], t: [atlas.lex.Token]) -> Vec<Named> {
         done.insert(h.name.clone())
         if held_as(n.held, h.name, n.last) is .Some(to) { out.push(Named { name: h.name.clone(), to }) }
     }
-    // `export { API as BASE }`
+    // `export { API as BASE }` and `export default api`
     let i: u64 = 0
     while i + 1 < t.len() {
+        if word(d, t, i) == b"export" && word(d, t, i + 1) == b"default" {
+            let k = if word(d, t, i + 2) == b"class" { i + 3 } else { i + 2 }
+            if !one_of(word(d, t, k + 1), [".", "("]) { let more = renamed(out, own(word(d, t, k)), "default"); for m in move more { out.push(move m) } }
+        }
         if word(d, t, i) != b"export" || word(d, t, i + 1) != b"{" { i += 1; continue }
         i += 2
         while i < t.len() && word(d, t, i) != b"}" {
@@ -615,7 +638,9 @@ priv fn follow(d: [u8], t: [atlas.lex.Token], python: bool, given: [Named], mut 
         let set = next == b"=" && word(d, t, i + 2) != b"=" && !(python && !param && call_around(d, t, i).is_some())
         if declared || set {
             let end = i
-            for h in n.held { if h.end >= i && h.name == name { end = h.end } }
+            for h in n.held { if h.end >= i && (h.name == name || h.name.starts_with("$name.")) { end = std.num.max(end, h.end) } }
+            // What a function sets holds for sure only inside it.
+            if !name.starts_with("this.") { end = std.num.min(end, n.within(i, .Function)) }
             let home = n.home(i)
             if declared || (python && plain) { end = home.end }
             n.hide(name, i, end)
@@ -624,9 +649,10 @@ priv fn follow(d: [u8], t: [atlas.lex.Token], python: bool, given: [Named], mut 
         }
         let read = next == b"." && one_of(word(d, t, i + 2), ["href", "toString"])
         let .Some(to) = held_as(n.held, name, i) else { continue }
-        if (next == b"," || next == b")" || next == b"+" || read) && sent(d, t, at, python) { ask(mut f, to, tok.line); continue }
+        let or = one_of(next, ["?", "|"]) && word(d, t, i + 2) == next
+        if (one_of(next, [",", ")", "+", ":"]) || (python && one_of(next, ["if", "or"])) || or || read) && sent(d, t, at, python) { ask(mut f, to, tok.line); continue }
         // `this.base = base` hands the address on, and so does `{ base: API }`. One in a string is found when that comes.
-        let ended = i + 1 >= t.len() || t[i + 1].line != tok.line || read || one_of(next, [";", ",", ")", "}", ":", "if", "else", "as"]) || (next == b"?" && word(d, t, i + 2) == b"?") || (next == b"|" && word(d, t, i + 2) == b"|")
+        let ended = i + 1 >= t.len() || t[i + 1].line != tok.line || read || one_of(next, [";", ",", ")", "}", ":", "if", "or", "else", "as"]) || or
         if ended { if place(d, t, at, python) is .Some(p) { n.keep(d, t, p, to, python) } }
     }
     f.offers = n.offered(d, t)

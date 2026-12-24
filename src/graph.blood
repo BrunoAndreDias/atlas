@@ -259,7 +259,7 @@ priv fn imported(from: File, m: atlas.facts.Import) -> Vec<atlas.facts.Named> {
         if l.name != "*" {
             let found = atlas.facts.renamed(from.facts.offers, l.name, l.here)
             // Python's `from pkg import urls` can take a whole module.
-            let module = from.path.ends_with("${l.name}.py") || from.path.ends_with("${l.name}/__init__.py")
+            let module = "/${from.path}".ends_with("/${l.name}.py") || "/${from.path}".ends_with("/${l.name}/__init__.py")
             if !found.is_empty() || !module { for x in move found { out.push(move x) }; continue }
         }
         for o in from.facts.offers {
