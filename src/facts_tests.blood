@@ -204,3 +204,47 @@ test "a URL object is an address, and asks only when it is sent" {
     assert asked(ts("const API = 'https://api.x.com/v1'\nconst url = new URL(API)\nfetch(url.href)")) == "api.x.com/v1:3"
     assert asked(ts("fetch(new URL('https://api.x.com/v1'))")) == "api.x.com/v1:1"
 }
+test "an address is followed through a class, an object and a choice" {
+    assert asked(ts("class Gh {\n private static readonly BASE = 'https://api.x.com'\n get() { return fetch(`$${Gh.BASE}/a`) }\n}\nfetch(Gh.BASE)")) == "api.x.com/a:3 api.x.com/:5"
+    assert asked(ts("class Gh {\n BASE = 'https://api.x.com'\n}\nfetch(Gh.BASE)")) == ""
+    assert asked(ts("class Gh {\n #base = 'https://api.x.com'\n get() { return fetch(`$${this.#base}/a`) }\n all() { return fetch(this.#base) }\n}")) == "api.x.com/a:3 api.x.com/:4"
+    assert asked(py("class Gh:\n    BASE = 'https://api.x.com'\nrequests.get(f'{Gh.BASE}/a')\ndef go(): return requests.get(Gh.BASE)")) == "api.x.com/a:3 api.x.com/:4"
+    assert asked(ts("export const config: Config = { port: 1, api: { base: 'https://api.x.com' } } as const\nfunction go() { fetch(`$${config.api.base}/a`) }\nfetch(config.api.base)")) == "api.x.com/a:2 api.x.com/:3"
+    assert asked(ts("const API = 'https://api.x.com'\nconst config = { base: API }\nconst b = config.base\nfetch(b)")) == "api.x.com/:4"
+    assert asked(ts("class C {\n config = { base: 'https://api.x.com' }\n get() { return fetch(this.config.base) }\n}")) == "api.x.com/:3"
+    for choice in ["dev ? 'http://localhost:3000' : 'https://api.x.com'", "dev ? 'https://api.x.com' : 'http://localhost:3000'", "env.MODE === 'dev' ? 'http://localhost:3000' : (a || b) ? 'https://api.x.com' : 'https://eu.x.com'"] {
+        assert asked(ts("const API = $choice\nfetch(`$${API}/a`)")) == "api.x.com/a:2"
+        assert asked(ts("const c = { port: 1, base: $choice }\nfetch(`$${c.base}/a`)")) == "api.x.com/a:2"
+    }
+    assert asked(ts("fetch(dev ? 'http://localhost:3000' : 'https://api.x.com')")) == "localhost:3000/:1 api.x.com/:1"
+    assert asked(py("API = 'http://localhost:3000' if dev else 'https://api.x.com'\nrequests.get(API)")) == "api.x.com/:2"
+}
+test "an object or a class that means something else hides its members" {
+    let c = "const c = { base: 'https://api.x.com' }\n"
+    assert asked(ts("${c}function go(c) { fetch(c.base) }")) == ""
+    assert asked(ts("${c}function go() { const c = next(); fetch(c.base) }")) == ""
+    assert asked(ts("${c}other().c.base; fetch(other.c.base)")) == ""
+    assert asked(ts("let c = { base: 'https://api.x.com' }\nc.base = next()\nfetch(c.base)")) == ""
+    assert asked(py("BASE = 'https://api.x.com'\nmake(url=BASE)\nrequests.get(url)")) == ""
+}
+test "a client asks the address it was made for" {
+    let f = ts("const api = axios.create({ timeout: 1, baseURL: 'https://api.x.com/v1' })\napi.get<User>('/user')\napi.post(`/user/$${id}`, {})\napi.get(path)\napi.get('https://other.com/x')\napp.get('/user', h)")
+    assert asked(f) == "api.x.com/v1:4 other.com/x:5 api.x.com/v1/user:2 api.x.com/v1/user/*:3"
+    assert f.routes.len() == 1 && f.routes[0].line == 6
+    assert asked(ts("const API = 'https://api.x.com'\nclass C {\n http = axios.create({ baseURL: API })\n get() { return this.http.get('/user') }\n}")) == "api.x.com/user:4"
+    assert asked(ts("const api = ky.extend({ prefixUrl: 'https://api.x.com' })\napi('user')")) == "api.x.com/user:2"
+    assert asked(py("http = httpx.Client(timeout=1, base_url='https://api.x.com')\nhttp.get('/user')")) == "api.x.com/user:2"
+}
+test "an address is followed through shorthand, brackets, a choice in the call and a with" {
+    assert asked(ts("const API = 'https://api.x.com'\nconst config = { port: 1, API }\nfetch(config.API)")) == "api.x.com/:3"
+    for call in ["dev ? API : 'http://localhost'", "API ?? other", "API || other"] { assert asked(ts("const API = 'https://api.x.com'\nfetch($call)")).contains("api.x.com/:2") }
+    assert asked(py("API = 'https://api.x.com'\nrequests.get(API or other)")) == "api.x.com/:2"
+    assert asked(py("API = (\n    'https://api.x.com'\n    if PROD\n    else 'http://localhost'\n)\nrequests.get(API)")) == "api.x.com/:6"
+    assert asked(py("async def go():\n    async with httpx.AsyncClient(base_url='https://api.x.com') as client:\n        await client.get('/user')")) == "api.x.com/user:3"
+}
+test "a client or an object that is replaced loses its address, and one set in a function does not" {
+    assert asked(ts("let api = axios.create({ baseURL: 'https://api.x.com' })\napi = mock()\napi.get('/user')")) == ""
+    assert asked(ts("let c = { base: 'https://api.x.com' }\nc = load()\nfetch(c.base)")) == ""
+    assert asked(ts("const api = axios.create({ baseURL: 'https://old.com' })\napi.defaults.baseURL = 'https://api.x.com'\napi.get('/user')")) == "api.x.com/user:3"
+    assert asked(ts("const c = { base: 'https://api.x.com' }\nfunction set(u) { c.base = u; fetch(c.base) }\nfetch(c.base)")) == "api.x.com/:3"
+}
