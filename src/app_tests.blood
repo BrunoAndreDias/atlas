@@ -431,7 +431,7 @@ test "the tile of another repository opens that repository" {
         s.nav.load(move repos)
         show(mut s, .Repo { repo: "shop" }, .None)
         let seen: u64 = 0
-        let feeds = [i for i in 0..s.nav.scene().tiles.len() if s.nav.scene().tiles[i].id == "feed"]
+        let feeds = [i for i in 0..s.nav.scene().tiles.len() if s.nav.scene().tiles[i].id == "feed:"]
         for i in feeds { seen += 1; assert s.nav.enter(i) && s.nav.place() is .Repo { repo } && repo == "feed" }
         assert seen == 1
     }
@@ -635,7 +635,7 @@ test "a box that is gone after reading the code again cannot be turned back to" 
         let s = chained()?
         std.sys.write_text("/h/shop.map", "box all | All | | | app cart ui")?
         tell(mut s, .Rescan)
-        assert s.nav.place() is .World && depth(s).is_none() && chosen(s) == ""
+        assert s.nav.place() is .Repo { .. } && depth(s).is_none()
     }
 }
 test "hiding the box of the lit file, from inside it, leaves for the repository with no way back" {
@@ -684,7 +684,7 @@ test "opening another repository's tile while a file is lit lets go of it" {
         tell(mut s, .Rescan)
         tell(mut s, .Changes { repo: "shop", path: "cart/low.ts" })
         leave(mut s)
-        click(mut s, "till")
+        click(mut s, "till:")
         settle(mut s)
         assert s.nav.place() is .Repo { repo } && repo == "till" && chosen(s) == "" && !s.nav.scene().traced
     }
@@ -921,5 +921,47 @@ test "a clicked repository with nothing to show does not stop the pointer pickin
         press(mut s, "none")
         hover(mut s, "shop")
         assert s.picked.is_none() && s.pointed == "shop" && words(s).starts_with("shop | 1 way out")
+    }
+}
+test "regrouping the files of the open folder keeps the reader in its box" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/r/shop/cart/sub")?
+        std.sys.write_text("/r/shop/cart/a.ts", "export const a = 1")?
+        std.sys.write_text("/r/shop/cart/sub/b.ts", "export const b = 1")?
+        assert atlas.mcp.write("/h", "", "repo /r/shop") is .Ok(_)
+        let s = State { home: "/h" }
+        load(mut s)
+        show(mut s, .Inside { repo: "shop", box_id: "cart", prefix: "cart/sub" }, .None)
+        assert atlas.mcp.write("/h", "shop", "box part | Part | | | cart/sub") is .Ok(_)
+        refresh(mut s)
+        assert s.nav.place() is .Inside { box_id, prefix, .. } && box_id == "cart" && prefix == ""
+        // The box itself goes, and its repository is still there.
+        assert atlas.mcp.write("/h", "shop", "box core | Core | | | cart/a.ts") is .Ok(_)
+        refresh(mut s)
+        assert s.nav.place() is .Repo { repo } && repo == "shop"
+    }
+}
+test "the ring and the open notes stay with their tile when the tiles change places" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        for d in ["/r/one/a", "/r/two/a"] { std.sys.Fs.make_dir_all(d)? }
+        std.sys.write_text("/r/one/a/a.ts", "import x from 'redis'")?
+        std.sys.write_text("/r/two/a/a.ts", "import x from 'pg'")?
+        assert atlas.mcp.write("/h", "", "repo /r/one\nrepo /r/two") is .Ok(_)
+        let s = State { home: "/h" }
+        load(mut s)
+        show(mut s, .Repo { repo: "two" }, .None)
+        settle(mut s)
+        show(mut s, .World, .None)
+        settle(mut s)
+        assert came(s) is .Some(i) && s.nav.scene().tiles[i].id == "two"
+        s.picked = atlas.scene.index_of(s.nav.scene(), "@Postgres")
+        assert s.picked.is_some()
+        std.sys.write_text("/h/repos", "/r/two\n")?
+        refresh(mut s)
+        assert came(s) is .Some(i) && s.nav.scene().tiles[i].id == "two"
+        assert s.picked is .Some(i) && s.nav.scene().tiles[i].id == "@Postgres"
+        std.sys.write_text("/h/repos", "/r/one\n")?
+        refresh(mut s)
+        assert came(s).is_none() && s.picked.is_none()
     }
 }

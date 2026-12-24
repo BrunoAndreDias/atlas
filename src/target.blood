@@ -10,6 +10,8 @@ pub struct Layout {
     index: Map<str, u64>
     aliases: Vec<atlas.scan.Alias> = []
     packages: Vec<atlas.scan.Alias> = []
+    /// What is in the repository but not in `index`, as in `atlas.scan.Tree`.
+    others: Set<str> = Set.new()
 }
 
 /// What the import `m` in the file `from` points at, each target with the names it provides.
@@ -60,28 +62,44 @@ pub fn abroad(repos: [atlas.graph.Repo], home: u64, c: atlas.facts.Endpoint) -> 
 priv fn file_of(l: Layout, from: str, spec: str) -> Option<u64> {
     let dir = atlas.graph.parent(from)
     if from.ends_with(".py") { return resolve_python(dir, spec, l.index) }
-    if spec.starts_with(".") { return probe(atlas.scan.under(dir, spec), l.index) }
+    for base in bases(l, dir, spec) {
+        let hit = probe(base, l.index)
+        if hit.is_some() { return hit }
+    }
+    .None
+}
+
+/// Where in the repository a script's import may lead: beside the file, through an alias, or into a workspace package.
+priv fn bases(l: Layout, dir: str, spec: str) -> Vec<str> {
+    if spec.starts_with(".") { return [atlas.scan.under(dir, spec)] }
+    let out: Vec<str> = []
     for a in l.aliases {
         if a.from.ends_with("*") {
             let head = a.from[0..a.from.len() - 1].clone()
-            if spec.starts_with(head) {
-                let tail = spec[head.len()..spec.len()].clone()
-                let hit = probe(a.to.replace("*", tail), l.index)
-                if hit.is_some() { return hit }
-            }
-        } else if a.from == spec { return probe(a.to, l.index) }
+            if spec.starts_with(head) { out.push(a.to.replace("*", spec[head.len()..spec.len()].clone())) }
+        } else if a.from == spec { out.push(a.to.clone()) }
     }
     for p in l.packages {
         if p.to.is_empty() { continue }
         if spec == p.from || spec.starts_with("${p.from}/") {
             let rest = if spec.len() > p.from.len() { spec[p.from.len() + 1..spec.len()].clone() } else { "" }
-            for base in [atlas.scan.under(p.to, rest), atlas.scan.under("${p.to}/src", rest)] {
-                let hit = probe(base, l.index)
-                if hit.is_some() { return hit }
-            }
+            out.push(atlas.scan.under(p.to, rest))
+            out.push(atlas.scan.under("${p.to}/src", rest))
         }
     }
-    .None
+    out
+}
+
+/// True when an import leads to something of this repository that Atlas does not read, such as a JSON file or a generated folder.
+pub fn Layout.keeps(l: Layout, from: str, spec: str) -> bool {
+    if spec.starts_with(".") { return true }
+    if from.ends_with(".py") { return false }
+    for base in bases(l, atlas.graph.parent(from), spec) {
+        for end in ["", ".json", ".d.ts", "/index.d.ts"] { if l.others.contains("$base$end") { return true } }
+        let up = atlas.graph.parent(base)
+        while !up.is_empty() { if l.others.contains(up) { return true }; up = atlas.graph.parent(up) }
+    }
+    false
 }
 
 /// `name` inside `dir`, where an empty `dir` is the repository root.
@@ -243,7 +261,7 @@ priv fn answer(files: [atlas.graph.File], call: str, hidden: bool) -> Option<u64
 }
 
 /// The line where a file reaches the outside service `id`: the first use of what it imported from the library,
-/// or its import when nothing here uses it, or else its first call there.
+/// or its import when nothing here uses it, or else its first call there, before an address that is only kept.
 pub fn line_of(from: str, facts: atlas.facts.Facts, id: str) -> u64 {
     let used: u64 = 0
     let imported: u64 = 0
@@ -255,9 +273,12 @@ pub fn line_of(from: str, facts: atlas.facts.Facts, id: str) -> u64 {
     }
     if used > 0 { return used }
     if imported > 0 { return imported }
+    let kept: u64 = 0
     for c in facts.calls {
         let host = bare_host(c.host)
-        if !is_private(host) && "@${host_name(host)}" == id { return c.line }
+        if is_private(host) || "@${host_name(host)}" != id { continue }
+        if !c.kept { return c.line }
+        if kept == 0 { kept = c.line }
     }
-    0
+    kept
 }

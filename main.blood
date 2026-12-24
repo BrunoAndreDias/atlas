@@ -29,6 +29,14 @@ pub fn main() -> u8 {
                 std.sys.Stdio.eprintln("No repo ${args[1]} on the map.")
                 return 1
             }
+            // A box that is hidden or gone has no page, for a picture as for the text.
+            let from: u64 = if verb == "picture" { 2 } else { 1 }
+            if (verb == "picture" || verb == "open") && args.len() > from + 1 && !args[from + 1].starts_with("changes:") {
+                for p in atlas.work.places(home) {
+                    if p.name != args[from] { continue }
+                    if atlas.report.no_page(atlas.work.load(home, p), args[from + 1]) is .Some(why) { std.sys.Stdio.eprintln(why.trim()); return 1 }
+                }
+            }
             if verb == "" || verb == "open" { return atlas.window.open(home, place_of(args, 1), "", []) }
             if verb == "drive" { return atlas.drive.run(home) }
             if verb == "picture" && args.len() > 1 {

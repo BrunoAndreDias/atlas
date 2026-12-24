@@ -114,7 +114,7 @@ test "a dependent in a hidden box is counted, and neither listed nor lit" {
     provide { std.tasks.PoolTasks } {
         let all = [shop("hide app")]
         assert atlas.report.detail(all[0], "cart/low.ts") == "cart/low.ts: 3 dependents, 1 direct\ncart/cart.ts\nui 1 of 2\ncart 1 of 3\n1 in hidden boxes\n"
-        assert atlas.report.detail(all[0], "log/log.ts") == "log/log.ts: 3 dependents, 3 direct\nui/page.ts\ncart/free.ts\nui 1 of 2\ncart 1 of 3\n1 in hidden boxes\n"
+        assert atlas.report.detail(all[0], "log/log.ts") == "log/log.ts: 3 dependents, 3 direct\nui/page.ts\ncart/free.ts\nui 1 of 2\ncart 1 of 3\n1 in hidden boxes, 1 direct\n"
         assert atlas.report.detail(all[0], "app/main.ts") == "No box app/main.ts in shop.\n"
         for w in all[0].wires { assert !all[0].files[w.from].hidden && !all[0].files[w.to].hidden }
     }

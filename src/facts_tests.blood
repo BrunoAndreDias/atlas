@@ -126,3 +126,23 @@ test "what only looks like a new meaning of a name does not hide its use" {
         assert used_lines(.Python, c) == line
     }
 }
+/// The outside addresses a file asks, and in brackets those it only keeps, each with its line.
+priv fn asked(f: Facts) -> str {
+    std.text.join(f.calls.map() { c => if c.kept { "(${c.host}${c.path}:${c.line})" } else { "${c.host}${c.path}:${c.line}" } }, " ")
+}
+test "an address is followed through its names to the request" {
+    assert asked(ts("function make({\n base = 'https://i.ytimg.com/vi',\n}: Options) {\n  fetch(`$${base}/$${id}/a.jpg`)\n}")) == "(i.ytimg.com/vi:2) i.ytimg.com/vi/*/a.jpg:4"
+    assert asked(ts("const URL_A = 'https://api.x.com/v1/list'\n\nawait doFetch(URL_A)")) == "api.x.com/v1/list:3"
+    assert asked(ts("class C {\n base = 'https://api.x.com'\n get() { return fetch(this.base + '/a') }\n}")) == "api.x.com/:3"
+    assert asked(ts("const b = 'https://api.x.com'\nfetch(`$${b}/api/list`)")) == "api.x.com/api/list:2"
+    assert asked(py("API = 'https://api.x.com'\ndef go():\n    return requests.get(f'{API}/users')")) == "api.x.com/users:3"
+}
+test "an address that is a link or a redirect is not asked" {
+    assert asked(ts("const web = options.web ?? 'https://github.com'\nconst page = `$${web}/$${name}`")) == ""
+    assert asked(ts("res.writeHead(302, { Location: `https://i.ytimg.com/vi/$${id}.jpg` })\nres.writeHead(302, { 'Location': 'https://i.ytimg.com/vi/x' })")) == ""
+    assert asked(ts("const x = { url: 'https://github.com/me' }")) == "(github.com/me:1)"
+    // The same name in two functions is two addresses.
+    assert asked(ts("function a() { const url = 'https://github.com/me' }\nfunction b(url) { fetch(url) }")) == "(github.com/me:1)"
+    assert asked(py("def a():\n    url = 'https://github.com/me'\ndef b(url):\n    requests.get(url)")) == "(github.com/me:2)"
+    assert asked(ts("let url = 'https://github.com/me'\nurl = next()\nfetch(url)")) == "(github.com/me:1)"
+}

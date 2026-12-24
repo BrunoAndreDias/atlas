@@ -63,7 +63,7 @@ An open window shows the changes within a second. Notes are saved in `~/.atlas`,
 - Requests, matched to the route that answers them in the same repository or another one.
 - Known services such as SQLite, GitHub or Discord, from packages and web addresses.
 
-A link between two repositories needs a route or package name written in the code. An address built at run time or read from a setting is missed. Add those with `link web > api:orders | calls`.
+A link between two repositories needs a route or package name written in the code. An address built at run time or read from a setting is missed. Add those with `link web > api:orders | calls`. A link to a whole repository, such as `link web > ui | buttons`, is saved only when the box imports a package of it.
 
 ## Test
 

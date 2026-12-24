@@ -111,7 +111,7 @@ test "a subpath of another repository's package links the two" {
         let web = build("web", "/w", atlas.scan.Tree { sources: [src("src/page/a.ts", "import { Button } from '@acme/ui/button'\nimport x from '@acme/ui-kit'")] }, none)
         let ui = build("ui", "/u", atlas.scan.Tree { packages: [atlas.scan.Alias { from: "@acme/ui", to: "" }] }, none)
         let links = across([web, ui])
-        assert show(links) == "web:page>ui Button" && links[0].count == 1
+        assert show(links) == "web:page>ui: Button" && links[0].count == 1
     }
 }
 test "python submodules named by a from-import get their own wires" {
@@ -176,5 +176,36 @@ test "a server that compares a request with an imported path answers it, not the
         let answers = ""
         for w in r.wires { if w.kind == .Request { answers = r.files[w.to].path.clone() } }
         assert answers == "server/storeApi.ts"
+    }
+}
+test "an import of a file Atlas does not read is still the repository's own" {
+    provide { std.tasks.PoolTasks } {
+        let none = atlas.notes.Notes {}
+        let others: Set<str> = Set.new()
+        others.insert("src/shared/config.json")
+        others.insert("src/shared/generated")
+        let web = build("web", "/w", atlas.scan.Tree {
+            sources: [src("src/page/a.ts", "import c from 'shared/config.json'\nimport g from 'shared/generated/api'")]
+            aliases: [atlas.scan.Alias { from: "shared/*", to: "src/shared/*" }]
+            others: move others
+        }, none)
+        // An alias that leads to nothing here falls through to the installed package.
+        let app = build("app", "/a", atlas.scan.Tree {
+            sources: [src("src/page/a.ts", "import x from 'shared/button'")]
+            aliases: [atlas.scan.Alias { from: "shared/*", to: "src/shared/*" }]
+        }, none)
+        let other = build("shared", "/s", atlas.scan.Tree { packages: [atlas.scan.Alias { from: "shared", to: "" }] }, none)
+        assert show(across([web, app, other])) == "app:page>shared: x"
+    }
+}
+test "a service counts as asked when its address is fetched, not when it is a link" {
+    provide { std.tasks.PoolTasks } {
+        let r = build("a", "/a", atlas.scan.Tree { sources: [
+            src("store/s.ts", "const x = { url: 'https://github.com/me/it' }"),
+            src("api/a.ts", "const API = 'https://api.github.com'\nfetch(API)"),
+        ] }, atlas.notes.Notes {})
+        let kept: Vec<str> = []
+        for f in r.files { kept.push("${f.path} ${f.services.len()} ${f.kept.len()}") }
+        assert std.text.join(kept, "|") == "store/s.ts 1 1|api/a.ts 1 0"
     }
 }

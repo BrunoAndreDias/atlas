@@ -8,7 +8,8 @@ pub enum Lang { Script, Python }
 pub struct Import { spec: str, names: Vec<str>, line: u64, used: u64 = 0 }
 pub struct Symbol { name: str, kind: str, line: u64, exported: bool }
 /// A request made or served. `host` is empty for a same-origin path and `*` when it is only known at run time.
-pub struct Endpoint { host: str, path: str, line: u64 }
+/// `kept` when the address is only stored here, as a link is, and no request to it was seen.
+pub struct Endpoint { host: str, path: str, line: u64, kept: bool = false }
 /// A path of this site kept under a name, as in `const STORES_PATH = '/api/stores'`.
 pub struct Const { name: str, path: str }
 /// A name compared with something, which in a server is often how it picks a route.
@@ -28,8 +29,8 @@ pub struct Facts {
 pub fn read(lang: Lang, src: [u8]) -> Facts {
     let f = Facts {}
     match lang {
-        .Script => { let toks = atlas.lex.js(src); script(src, toks, mut f) }
-        .Python => { let toks = atlas.lex.python(src); python(src, toks, mut f) }
+        .Script => { let toks = atlas.lex.js(src); script(src, toks, mut f); follow(src, toks, false, mut f) }
+        .Python => { let toks = atlas.lex.python(src); python(src, toks, mut f); follow(src, toks, true, mut f) }
     }
     for b in src { if b == '\n' { f.lines += 1 } }
     f
@@ -173,17 +174,16 @@ priv fn endpoint(d: [u8], t: [atlas.lex.Token], i: u64, mut f: Facts) {
             f.routes.push(move ep)
             return
         }
-        if one_of(name, ["fetch", "doFetch", "fetchJson", "request", "WebSocket", "EventSource", "sendBeacon", "URL", "ky", "axios", "urlopen", "Request"])
-            || one_of(owner, ["axios", "http", "https", "ky", "client", "requests", "httpx", "session", "api"]) {
+        if sends(name, owner) {
             f.calls.push(move ep)
             return
         }
     }
     if ep.host.is_empty() && before == b"=" && i > 2 && word(d, t, i - 3) == b"const" { f.consts.push(Const { name: own(word(d, t, i - 2)), path: ep.path.clone() }) }
     let local = ep.host.is_empty() || ep.host == "*"
-    // A plain address counts when it is kept in a constant or a setting, not when it is a link on a page.
-    let kept = (before == b"=" || before == b":") && i > 1 && !one_of(word(d, t, i - 2), ["href", "src", "xmlns", "action", "to", "cite", "content", "homepage"])
-    if (local && ep.path.starts_with("/api/")) || (!local && kept && ep.path.len() > 1) { f.calls.push(move ep) }
+    // A plain address counts when it is kept in a constant or a setting, not when it is a link on a page or a redirect.
+    let kept = (before == b"=" || before == b":") && i > 1 && !one_of(word(d, t, i - 2), ["href", "src", "xmlns", "action", "to", "cite", "content", "homepage", "Location", "location", "'Location'", "\"Location\"", "'location'", "\"location\""])
+    if (local && ep.path.starts_with("/api/")) || (!local && kept && ep.path.len() > 1) { ep.kept = !local; f.calls.push(move ep) }
 }
 
 priv fn add_env(name: [u8], mut f: Facts) {
