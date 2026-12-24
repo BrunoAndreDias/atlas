@@ -8,7 +8,7 @@ A file with a flow names it: run it with `scripts/flows.sh "$RUN_DIR" <name>`. W
 - [Repository](repository.md): cut open to its ways out, or all its boxes
 - [File](file.md): what a file is, and what depends on it
 - [Search](search.md): finding a box, a file or a repository
-- [View](view.md): zoom, pan, notes, theme, window size
+- [View](view.md): zoom, pan, notes, theme, window size, reading the code again
 - [Agent edits](agent-edits.md): the MCP server, and an open window that follows
 - [Command line](command-line.md): `add`, `map`, `picture`
 

@@ -256,6 +256,22 @@ test "search finds a box by name and by the files in it, and Enter opens it" {
     }
 }
 
+test "search stops at 8 when a repository's own name is the 8th" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let one: Vec<atlas.code.Source> = []
+        for b in ["a", "b", "c", "d", "e", "f"] { one.push(src("src/zed$b/x.ts", "export const x = 1")) }
+        let s = State {}
+        s.nav.load([
+            atlas.code.build("zed-one", "/zed-one", atlas.code.Tree { sources: move one }, atlas.notes.Notes {}),
+            atlas.code.build("zed-two", "/zed-two", atlas.code.Tree { sources: [src("src/zedg/x.ts", "export const x = 1")] }, atlas.notes.Notes {}),
+        ])
+        tell(mut s, .Query { text: "zed" })
+        let hits = search(s)
+        assert hits.len() == 8
+        assert hits[7].name == "zed-two"
+    }
+}
+
 priv fn near(a: f32, b: f32) -> bool { (a - b).abs() < 0.6 }
 
 test "opening a tile starts where the map was, keeps the inner map on its tile and ends at rest" {
