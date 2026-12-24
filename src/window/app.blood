@@ -272,6 +272,9 @@ priv fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, s
     if s.nav.moves() != moves { c.after(std.time.millis(s.nav.wait_ms() ?? 1), .Tick) }
 }
 
+/// Closes the search and forgets its text.
+priv fn close_search(mut s: State) { s.searching = false; s.query = "" }
+
 priv fn act(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, std.tasks.Tasks } {
     match move m {
         .Down { x, y } => { s.down = true; s.dragged = false; s.px = x; s.py = y }
@@ -315,7 +318,7 @@ priv fn act(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, 
         .Fit => s.nav.fit()
         .PointRoute { at } => s.route = at
         .Point { repo } => point(mut s, move repo)
-        .Full => { if s.nav.place() is .Out { repo } { let name = repo.clone(); s.nav.show(.Repo { repo: move name }, .None) } }
+        .Full => { close_search(mut s); if s.nav.place() is .Out { repo } { let name = repo.clone(); s.nav.show(.Repo { repo: move name }, .None) } }
         .Back => {
             // The repository the overview holds lit is let go of before the map moves.
             if !s.searching && s.picked.is_none() && held_tile(s).is_some() && s.nav.wait_ms().is_none() {
@@ -332,11 +335,10 @@ priv fn act(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, 
         }
         .Out => { if lit(s) { s.searching = false; s.nav.up() } else { act(mut s, .Back, mut c) } }
         .Open { repo, box_id } => {
-            s.searching = false
-            s.query = ""
+            close_search(mut s)
             if box_id.is_empty() { let front = atlas.map.front(s.nav.repos, repo); s.nav.show(move front, .None) } else { s.nav.show(.Inside { repo: move repo, box_id: move box_id, prefix: "" }, .None) }
         }
-        .World => s.nav.show(.World, .None)
+        .World => { close_search(mut s); s.nav.show(.World, .None) }
         .Notes => s.notes_open = !s.notes_open
         .Theme => { s.light = !s.light; atlas.store.keep_theme(s.home, s.light) }
         // While the map moves this waits, as `Watch` does.

@@ -18,3 +18,20 @@ click Search
 type orders
 click Orders
 see How shop-api works
+click Overview
+tile shop-api
+see See all 3 boxes
+key /
+type price
+click See all 3 boxes
+gone shop-web · price.ts
+see 100%
+key +
+gone 100%
+key /
+type price
+click Overview
+see How everything connects
+gone shop-web · price.ts
+key +
+gone 100%
