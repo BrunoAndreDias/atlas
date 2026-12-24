@@ -981,3 +981,15 @@ test "the ring and the open notes stay with their tile when the tiles change pla
         assert came(s).is_none() && s.picked.is_none()
     }
 }
+
+test "search closes and forgets its text on every way to another screen" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = opened_shop()
+        for to in [Msg.World, Msg.Full, Msg.Open { repo: "shop", box_id: "" }] {
+            tell(mut s, .Find)
+            tell(mut s, .Query { text: "bask" })
+            tell(mut s, to.clone())
+            assert !s.searching && s.query == ""
+        }
+    }
+}
