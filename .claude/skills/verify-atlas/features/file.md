@@ -22,4 +22,4 @@ Preconditions: none. Flow: `file`.
 
 ## Gotchas
 
-- The light is colour: open `lit.png` and check that the rest is faded.
+- The light is colour: open `lit-repository.png` and check that `Orders` is faded. In `lit.png` every tile depends on the file, so nothing fades.

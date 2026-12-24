@@ -12,7 +12,11 @@ see cart.ts
 key /
 type zzz
 key enter
-gone How everything connects
+# Still in the same box.
+see cart.ts
+key escape
+key /
+gone zzz
 key escape
 click Search
 type orders

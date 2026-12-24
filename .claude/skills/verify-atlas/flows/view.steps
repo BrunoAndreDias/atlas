@@ -8,6 +8,14 @@ see 135%
 icon viewfinder
 see 100%
 point shop-api
+drag 0 -500
+gone 3 files · 3 boxes
+key 0
+see 3 files · 3 boxes
+key =
+see 135%
+key 0
+point shop-api
 wheel -60 5
 gone 100%
 see How everything connects
@@ -27,3 +35,7 @@ shot light.png
 size 900 600
 see Overview
 shot small.png
+click shop-web #1
+see How shop-web works
+key -
+see How everything connects
