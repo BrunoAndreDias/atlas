@@ -177,6 +177,8 @@ priv fn follow(mut s: State) {
             .Redrawn { screen } => { s.hover = .None; mark(mut s, screen) }
             .Reread { screen, kept } => {
                 s.hover = .None
+                // Ways out are numbered, and the numbers may mean others now.
+                s.route = .None
                 s.picked = kept.clone()
                 mark(mut s, screen)
             }
@@ -281,7 +283,8 @@ priv fn act(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, 
             } else {
                 s.hover = under(s, x, y, w, h)
                 // A clicked service keeps the notes until a click elsewhere or Escape.
-                if s.hover is .Some(i) && s.nav.place() is .World && s.picked.is_none() {
+                let kept = if s.picked is .Some(p) { p < s.nav.scene().tiles.len() && s.nav.scene().tiles[p].role == .Outside } else { false }
+                if s.hover is .Some(i) && s.nav.place() is .World && !kept {
                     let t = s.nav.scene().tiles[i]
                     if t.role == .Main { point(mut s, t.id.clone()) }
                 }

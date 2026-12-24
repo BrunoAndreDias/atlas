@@ -231,3 +231,34 @@ test "a light that changes on the way draws the screen again on arrival, and tur
         assert after.len() == 1 && after[0] is .Redrawn { .. }
     }
 }
+priv fn saving(name: str) -> atlas.graph.Repo needs { std.tasks.Tasks } {
+    repo(name, [("src/app/main.ts", "import { save } from '../db/db'"), ("src/db/db.ts", "import 'node:sqlite'\nexport const save = 1")])
+}
+
+test "a box of another repository, opened from a cutaway, goes back to its own whole map" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let n = Nav.new()
+        n.load([saving("shop"), saving("blog")])
+        n.show(.Out { repo: "shop" }, .None)
+        settle(mut n)
+        n.show(.Inside { repo: "blog", box_id: "db", prefix: "" }, .None)
+        settle(mut n)
+        n.up()
+        settle(mut n)
+        assert n.place() is .Repo { repo } && repo == "blog"
+    }
+}
+test "a box opened through a file of the cutaway closes back into that file" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let n = Nav.new()
+        n.load([saving("shop")])
+        n.show(.Out { repo: "shop" }, .None)
+        settle(mut n)
+        assert n.enter(tile_of(n, "src/db/db.ts"))
+        settle(mut n)
+        n.up()
+        assert n.place() is .Out { .. }
+        let .Some(t) = n.trip else { assert false; return }
+        assert t.tile == .Some(tile_of(n, "src/db/db.ts"))
+    }
+}

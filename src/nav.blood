@@ -24,6 +24,9 @@ pub struct Nav {
     priv place: atlas.scene.Place = .World
     /// The box last opened was reached from the cutaway, so going back from it returns there.
     priv from_cut: bool = false
+    /// The box last entered through a file of the cutaway, and that file's tile, to close back into it.
+    priv door_box: str = ""
+    priv door_file: str = ""
     priv scene: atlas.scene.Scene = atlas.scene.Scene {}
     /// The camera at rest. While `glide` runs, `camera` tells where it is.
     priv cam: atlas.motion.Camera = atlas.motion.Camera {}
@@ -204,11 +207,21 @@ pub fn Nav.show(mut n: Nav, move place: atlas.scene.Place, via: Option<u64>) {
     let left = move n.place
     n.place = move place
     // Moving on inside the repository keeps the way the reader came in.
-    if n.place is .Inside { repo, .. } {
+    if n.place is .Inside { repo, box_id, .. } {
+        if left is .Out { .. } {
+            n.door_box = ""
+            if via is .Some(i) { if old.tiles[i].file.is_some() { n.door_box = box_id.clone(); n.door_file = old.tiles[i].id.clone() } }
+        }
         n.from_cut = match left {
-            .Out { .. } => true
+            .Out { repo: before } => before == repo
             .Inside { repo: before, .. } => before == repo && n.from_cut
             _ => false
+        }
+    }
+    // A cutaway has a tile for a file and none for its box.
+    if into.is_none() && out.is_none() && n.from_cut && n.place is .Out { .. } {
+        if left is .Inside { box_id, prefix, .. } {
+            if prefix.is_empty() && n.door_box == box_id { for i in 0..n.scene.tiles.len() { if n.scene.tiles[i].id == n.door_file { out = .Some(i) } } }
         }
     }
     n.trace()

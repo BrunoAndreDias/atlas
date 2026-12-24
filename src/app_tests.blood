@@ -898,3 +898,28 @@ test "a way of more than seven steps keeps both its ends and counts the middle" 
         assert words(s) == "long | 1 way out | To SQLite | M0 f0.ts | M1 f1.ts | 4 more steps | M6 f6.ts | M7 f7.ts | M8 f8.ts | M9 f9.ts:1 | SQLite"
     }
 }
+test "reading the code again lets go of the way out under the pointer" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = spread()
+        show(mut s, .Out { repo: "shop" }, .None)
+        settle(mut s)
+        tell(mut s, .PointRoute { at: .Some(0) })
+        s.nav.reread(.None, s.picked)
+        follow(mut s)
+        assert s.route.is_none()
+    }
+}
+test "a clicked repository with nothing to show does not stop the pointer picking others" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let shop = atlas.graph.build("shop", "/shop", atlas.scan.Tree { sources: [src("src/db/db.ts", "import 'node:sqlite'")] }, atlas.notes.Notes {})
+        let none = atlas.graph.build("none", "/none", atlas.scan.Tree { sources: [src("src/a.ts", "export const a = 1")] }, atlas.notes.Notes { hidden: ["src"] })
+        let s = State {}
+        s.nav.load([move shop, move none])
+        show(mut s, .World, .None)
+        settle(mut s)
+        assert atlas.scene.blank(s.nav.repos, "none")
+        press(mut s, "none")
+        hover(mut s, "shop")
+        assert s.picked.is_none() && s.pointed == "shop" && words(s).starts_with("shop | 1 way out")
+    }
+}
