@@ -537,23 +537,11 @@ priv fn Names.offered(n: Names, d: [u8], t: [Token]) -> Vec<Named> {
             let more = renamed(out, own(word(d, t, eq + 1)), to)
             for m in move more { out.push(move m) }
         } else if word(d, t, eq + 1) == b"{" {
-            let k = eq + 2
-            while k < t.len() && word(d, t, k) != b"}" {
-                let value = if word(d, t, k + 1) == b":" { k + 2 } else { k }
-                if is_kind(t, value, .Ident) && one_of(word(d, t, value + 1), [",", "}"]) {
-                    let more = renamed(out, own(word(d, t, value)), "$to.${own(word(d, t, k))}")
-                    for m in move more { out.push(move m) }
-                }
-                k = value + 1
-                // On past the value, over any brackets in it.
-                let depth: u64 = 0
-                while k < t.len() {
-                    let w = word(d, t, k)
-                    if depth == 0 && (w == b"," || w == b"}") { break }
-                    if one_of(w, ["(", "[", "{"]) { depth += 1 } else if one_of(w, [")", "]", "}"]) { depth -= 1 }
-                    k += 1
-                }
-                if word(d, t, k) == b"," { k += 1 }
+            for e in entries(d, t, eq + 1) {
+                let (key, value) = e
+                if !is_kind(t, value, .Ident) || !one_of(word(d, t, value + 1), [",", "}"]) { continue }
+                let more = renamed(out, own(word(d, t, value)), "$to.${own(word(d, t, key))}")
+                for m in move more { out.push(move m) }
             }
         }
     }
@@ -617,17 +605,27 @@ priv fn Names.enter(mut n: Names, d: [u8], t: [Token], open: u64, close: u64, en
     }
 }
 
+/// Keeps what `require` gives under the name at token `i`.
+priv fn Names.take(mut n: Names, d: [u8], t: [Token], i: u64, given: [Named]) {
+    let .Some(from) = path_start(d, t, i) else { return }
+    let name = path_name(d, t, from, i)
+    n.hide(name, i, n.home(i).end)
+    for g in given {
+        if g.at != i + 1 || !(g.name == name || g.name.starts_with("$name.")) { continue }
+        n.latest = .None
+        n.keep(d, t, Place { at: i, tail: g.name[name.len()..g.name.len()].clone() }, g.to, false)
+    }
+}
+
 /// `given` are the addresses the file imports, under the names it uses.
 priv fn follow(d: [u8], t: [Token], python: bool, given: [Named], mut f: Facts) {
     let ends = closers(d, t)
     // Past the end of any scope, so that only the names of the file itself reach it.
     let n = Names { last: t.len() + 1 }
-    for g in given { n.held.push(Held { name: g.name.clone(), to: .Some(g.to.clone()), end: n.last }) }
-    // The tokens where a `require` or `import(...)` names what it takes. Such a name keeps the address given to it.
+    // What `require` gives holds from the token that names it, as far as that name does.
     let taking: Set<u64> = Set.new()
-    for i in 0..t.len() {
-        if python || !one_of(word(d, t, i), ["require", "import"]) || word(d, t, i + 1) != b"(" || !is_kind(t, i + 2, .Str) { continue }
-        for l in call_takes(d, t, i, i + 3) { taking.insert(l.1) }
+    for g in given {
+        if g.at == 0 { n.held.push(Held { name: g.name.clone(), to: .Some(g.to.clone()), end: n.last }) } else { taking.insert(g.at - 1) }
     }
     // The token that names the class whose body opens at a token.
     let titles: Map<u64, u64> = Map.new()
@@ -672,6 +670,7 @@ priv fn follow(d: [u8], t: [Token], python: bool, given: [Named], mut f: Facts) 
             n.hide(own(w), i, end)
             continue
         }
+        if taking.contains(i) { n.take(d, t, i, given); continue }
         if n.held.is_empty() { continue }
         let .Some(at) = path_start(d, t, i) else { continue }
         let name = path_name(d, t, at, i)
@@ -688,7 +687,6 @@ priv fn follow(d: [u8], t: [Token], python: bool, given: [Named], mut f: Facts) 
         // `url=` in a Python call names an argument.
         let set = next == b"=" && word(d, t, i + 2) != b"=" && !(python && !param && call_around(d, t, i).is_some())
         if declared || set {
-            if taking.contains(i) && given.any({ g => g.name == name || g.name.starts_with("$name.") }) { continue }
             let end = i
             for h in n.held { if h.end >= i && (h.name == name || h.name.starts_with("$name.")) { end = std.num.max(end, h.end) } }
             // What a function sets holds for sure only inside it.
