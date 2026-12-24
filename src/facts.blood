@@ -5,10 +5,17 @@ namespace atlas.facts
 pub enum Lang { Script, Python }
 
 /// `used` is the first line that builds or calls what was imported, 0 when none is sure to.
-pub struct Import { spec: str, names: Vec<str>, line: u64, used: u64 = 0 }
+/// `passes` when it only hands on what it names, as `export { a } from "x"` does.
+pub struct Import { spec: str, names: Vec<str>, line: u64, used: u64 = 0, locals: Vec<Local> = [], passes: bool = false }
+/// What an import takes, and its name here. `*` takes the whole module, and is the name when `export * from` passes all of it on.
+pub struct Local { name: str, here: str }
+/// An outside address under a name, which has dots when it is a member, as in `config.base`.
+@derive(Eq)
+pub struct Named { name: str, to: Endpoint }
 pub struct Symbol { name: str, kind: str, line: u64, exported: bool }
 /// A request made or served. `host` is empty for a same-origin path and `*` when it is only known at run time.
 /// `kept` when the address is only stored here, as a link is, and no request to it was seen.
+@derive(Eq)
 pub struct Endpoint { host: str, path: str, line: u64, kept: bool = false }
 /// A path of this site kept under a name, as in `const STORES_PATH = '/api/stores'`.
 pub struct Const { name: str, path: str }
@@ -23,14 +30,19 @@ pub struct Facts {
     consts: Vec<Const> = []
     compares: Vec<Compare> = []
     envs: Vec<str> = []
+    /// The outside addresses other files can import from this one.
+    offers: Vec<Named> = []
     lines: u64 = 0
 }
 
-pub fn read(lang: Lang, src: [u8]) -> Facts {
+pub fn read(lang: Lang, src: [u8]) -> Facts { read_with(lang, src, []) }
+
+/// Reads a file that imports the addresses `given`, under the names it uses for them.
+pub fn read_with(lang: Lang, src: [u8], given: [Named]) -> Facts {
     let f = Facts {}
     match lang {
-        .Script => { let toks = atlas.lex.js(src); script(src, toks, mut f); follow(src, toks, false, mut f) }
-        .Python => { let toks = atlas.lex.python(src); python(src, toks, mut f); follow(src, toks, true, mut f) }
+        .Script => { let toks = atlas.lex.js(src); script(src, toks, mut f); follow(src, toks, false, given, mut f) }
+        .Python => { let toks = atlas.lex.python(src); python(src, toks, mut f); follow(src, toks, true, given, mut f) }
     }
     for b in src { if b == '\n' { f.lines += 1 } }
     f
@@ -145,6 +157,12 @@ priv fn callee_at(d: [u8], t: [atlas.lex.Token], i: u64) -> Option<u64> {
     if is_kind(t, k, .Ident) { .Some(k) } else { .None }
 }
 
+/// True for a function that serves the path it is given.
+priv fn serves(name: [u8], owner: [u8]) -> bool {
+    one_of(name, ["get", "post", "put", "patch", "delete", "all", "route", "websocket", "createFileRoute", "createServerFileRoute"])
+        && (one_of(owner, ["app", "router", "server", "api", "hono", "fastify", "bp", "blueprint", "routes"]) || name == b"createFileRoute")
+}
+
 priv fn endpoint(d: [u8], t: [atlas.lex.Token], i: u64, mut f: Facts) {
     let tok = t[i]
     if tok.kind == .Regex {
@@ -169,13 +187,12 @@ priv fn endpoint(d: [u8], t: [atlas.lex.Token], i: u64, mut f: Facts) {
             f.routes.push(move ep)
             return
         }
-        if ep.host.is_empty() && one_of(name, ["get", "post", "put", "patch", "delete", "all", "route", "websocket", "createFileRoute", "createServerFileRoute"])
-            && (one_of(owner, ["app", "router", "server", "api", "hono", "fastify", "bp", "blueprint", "routes"]) || name == b"createFileRoute") {
+        if ep.host.is_empty() && serves(name, owner) {
             f.routes.push(move ep)
             return
         }
         if !ep.host.is_empty() && redirects(d, t, k) { return }
-        if !ep.host.is_empty() && ep.host != "*" && whole_value(d, t, i) != i && !sent(d, t, i, false) {
+        if !ep.host.is_empty() && ep.host != "*" && whole_value(d, t, i, false) != i && !sent(d, t, i, false) {
             ep.kept = true
             f.calls.push(move ep)
             return
@@ -375,6 +392,25 @@ priv fn compared(d: [u8], t: [atlas.lex.Token], i: u64) -> bool {
         || (word(d, t, i + 1) == b"=" && word(d, t, i + 2) == b"=")
 }
 
+/// What the import or `export ... from` between tokens `at` and `end` takes, and the name each gets.
+priv fn taken(d: [u8], t: [atlas.lex.Token], at: u64, end: u64) -> Vec<Local> {
+    let out: Vec<Local> = []
+    let inside = false
+    let i = at + 1
+    while i < end {
+        let w = word(d, t, i)
+        if w == b"{" { inside = true } else if w == b"}" { inside = false }
+        else if w == b"*" || (is_kind(t, i, .Ident) && !(w == b"type" && word(d, t, i + 1) != b",")) {
+            let name = if w == b"*" || inside { own(w) } else { "default" }
+            let as_other = word(d, t, i + 1) == b"as" && i + 2 < end
+            out.push(Local { name, here: own(if as_other { word(d, t, i + 2) } else { w }) })
+            if as_other { i += 2 }
+        }
+        i += 1
+    }
+    out
+}
+
 /// Reads `import ... from "x"` and `export ... from "x"` over any number of lines. Returns the token after it.
 priv fn module_line(d: [u8], t: [atlas.lex.Token], at: u64, mut f: Facts) -> Option<u64> {
     let names: Vec<str> = []
@@ -391,7 +427,7 @@ priv fn module_line(d: [u8], t: [atlas.lex.Token], at: u64, mut f: Facts) -> Opt
     while i < t.len() && i < at + 600 {
         let w = word(d, t, i)
         if w == b"{" { inside = true } else if w == b"}" { inside = false } else if w == b"from" && is_kind(t, i + 1, .Str) && !inside {
-            f.imports.push(Import { spec: literal(d, t[i + 1]), names, line })
+            f.imports.push(Import { spec: literal(d, t[i + 1]), names, line, locals: taken(d, t, at, i), passes: exporting })
             return .Some(i + 2)
         } else if is_kind(t, i, .Ident) {
             let prev = word(d, t, i - 1)
@@ -509,7 +545,8 @@ priv fn python_import(d: [u8], t: [atlas.lex.Token], at: u64, mut f: Facts) -> u
     if word(d, t, at) == b"import" {
         while i < t.len() && t[i].line == line {
             let spec = dotted(d, t, mut i)
-            if !spec.is_empty() { f.imports.push(Import { spec, names: [], line }) }
+            let here = if word(d, t, i) == b"as" { own(word(d, t, i + 1)) } else { spec.clone() }
+            if !spec.is_empty() { f.imports.push(Import { spec, names: [], line, locals: [Local { name: "*", here }] }) }
             while i < t.len() && t[i].line == line && word(d, t, i) != b"," { i += 1 }
             i += 1
             if i > 0 && i - 1 < t.len() && t[i - 1].line != line { return i - 1 }
@@ -520,13 +557,17 @@ priv fn python_import(d: [u8], t: [atlas.lex.Token], at: u64, mut f: Facts) -> u
     if word(d, t, i) != b"import" { return i }
     i += 1
     let names: Vec<str> = []
+    let locals: Vec<Local> = []
     let open = word(d, t, i) == b"("
     while i < t.len() && (open || t[i].line == line) {
         let w = word(d, t, i)
         if w == b")" { i += 1; break }
-        if is_kind(t, i, .Ident) && w != b"as" && word(d, t, i - 1) != b"as" { names.push(own(w)) }
+        if is_kind(t, i, .Ident) && w != b"as" && word(d, t, i - 1) != b"as" {
+            names.push(own(w))
+            locals.push(Local { name: own(w), here: own(if word(d, t, i + 1) == b"as" { word(d, t, i + 2) } else { w }) })
+        } else if w == b"*" { locals.push(Local { name: "*", here: "*" }) }
         i += 1
     }
-    f.imports.push(Import { spec, names, line })
+    f.imports.push(Import { spec, names, line, locals })
     i
 }

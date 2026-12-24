@@ -83,3 +83,31 @@ test "the door is where the service is called, not where a link to it is kept" {
         assert read(only, "@GitHub") == "store.ts:2"
     }
 }
+/// The door to GitHub when `link` only keeps an address and the other files are `files`, as `path|text`.
+priv fn door(files: [(str, str)]) -> str needs { std.tasks.Tasks } {
+    let all: Vec<atlas.scan.Source> = [src("profile/link.ts", "export const home = 'https://github.com/someone'")]
+    for f in files { all.push(src(f.0, f.1)) }
+    let steps = read(built(move all), "@GitHub").split(" ")
+    steps[steps.len() - 1].clone()
+}
+test "the door is the call, also when its address comes from another file" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let urls = "export const API = 'https://api.github.com'"
+        assert door([("config/urls.ts", urls.clone()), ("gh/client.ts", "import { API } from '../config/urls'\nsafeFetch(`$${API}/users/x`)")]) == "client.ts:2"
+        assert door([("config/urls.ts", urls.clone()), ("gh/client.ts", "import { API as BASE } from '../config/urls'\nfetch(BASE)")]) == "client.ts:2"
+        assert door([("config/urls.ts", urls.clone()), ("gh/client.ts", "import * as urls from '../config/urls'\nfetch(urls.API)")]) == "client.ts:2"
+        assert door([("config/urls.ts", "const API = 'https://api.github.com'\nexport { API as GH }"), ("gh/client.ts", "import { GH } from '../config/urls'\nfetch(GH)")]) == "client.ts:2"
+        // Through a file that passes it on, and one that adds to it.
+        assert door([("config/urls.ts", urls.clone()), ("config/index.ts", "export * from './urls'"), ("gh/client.ts", "import { API } from '../config'\nfetch(API)")]) == "client.ts:2"
+        assert door([("config/urls.ts", urls.clone()), ("a/users.ts", "import { API } from '../config/urls'\nexport const USERS = `$${API}/users`"), ("gh/client.ts", "import { USERS } from '../a/users'\nfetch(USERS)")]) == "client.ts:2"
+        // An object, a class and a client.
+        assert door([("config/urls.ts", "export const config = { base: 'https://api.github.com' }"), ("gh/client.ts", "import { config } from '../config/urls'\nfetch(`$${config.base}/x`)")]) == "client.ts:2"
+        assert door([("config/gh.ts", "export class Gh { static BASE = 'https://api.github.com' }"), ("gh/client.ts", "import { Gh } from '../config/gh'\nfetch(Gh.BASE)")]) == "client.ts:2"
+        assert door([("config/api.ts", "export default axios.create({ baseURL: 'https://api.github.com' })"), ("gh/client.ts", "import api from '../config/api'\napi.get('/user')")]) == "client.ts:2"
+        assert door([("urls.py", "API = 'https://api.github.com'\ndef f(API):\n    pass"), ("client.py", "from urls import API\nrequests.get(API)")]) == "client.py:2"
+        assert door([("conf/urls.py", "API = 'https://api.github.com'"), ("gh/client.py", "from conf import urls\nrequests.get(f'{urls.API}/x')")]) == "client.py:2"
+        // The name means something else where it is asked, or is never asked.
+        assert door([("config/urls.ts", urls.clone()), ("gh/client.ts", "import { API } from '../config/urls'\nfunction go(API) { fetch(API) }")]) == "link.ts:1"
+        assert door([("config/urls.ts", urls.clone()), ("gh/client.ts", "import { API } from './other'\nfetch(API)")]) == "link.ts:1"
+    }
+}

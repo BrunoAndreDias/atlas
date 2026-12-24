@@ -133,6 +133,7 @@ pub fn build(name: str, root: str, move tree: atlas.scan.Tree, over: atlas.notes
     group(mut repo, over)
     veil(mut repo, over)
     let layout = atlas.target.Layout { index: move index, aliases: move aliases, packages: move packages, others: move others }
+    hand_on(mut repo, layout, sources)
     serve_compared(mut repo, layout)
     link(mut repo, layout)
     dress(mut repo, over)
@@ -208,6 +209,66 @@ priv fn veil(mut repo: Repo, over: atlas.notes.Notes) {
         if known { repo.hid.push(id.clone()) }
     }
     for i in 0..repo.files.len() { repo.files[i].hidden = repo.boxes[repo.files[i].box_ix].hidden }
+}
+
+/// Reads a file again with the outside addresses it imports, so that a request counts where it is made
+/// and not where its address is written. An address can come through several files.
+priv fn hand_on(mut repo: Repo, layout: atlas.target.Layout, sources: [atlas.scan.Source]) {
+    if !repo.files.any({ f => !f.facts.offers.is_empty() }) { return }
+    // The files of this repository that each import of a file leads to.
+    let ends: Vec<Vec<(u64, u64)>> = []
+    let given: Vec<Vec<atlas.facts.Named>> = []
+    for f in repo.files {
+        let mine: Vec<(u64, u64)> = []
+        for n in 0..f.facts.imports.len() {
+            if f.facts.imports[n].locals.is_empty() { continue }
+            for hit in layout.of_import(f.path, f.facts.imports[n]) { if hit.0 is .File { at } { mine.push((n, at)) } }
+        }
+        ends.push(move mine)
+        given.push([])
+    }
+    for _ in 0..6 {
+        let changed = false
+        for k in 0..repo.files.len() {
+            let own: Vec<atlas.facts.Named> = []
+            let passed: Vec<atlas.facts.Named> = []
+            for e in ends[k] {
+                let m = repo.files[k].facts.imports[e.0]
+                let got = imported(repo.files[e.1], m)
+                for x in move got { if m.passes { passed.push(move x) } else { own.push(move x) } }
+            }
+            if own != given[k] {
+                repo.files[k].facts = atlas.facts.read_with(atlas.scan.lang_of(sources[k].path) ?? .Script, sources[k].bytes, own)
+                given[k] = move own
+                changed = true
+            }
+            for x in move passed {
+                if repo.files[k].facts.offers.any({ o => o.name == x.name }) { continue }
+                repo.files[k].facts.offers.push(move x)
+                changed = true
+            }
+        }
+        if !changed { return }
+    }
+}
+
+/// The addresses that the import `m` takes from the file `from`, under the names they get.
+priv fn imported(from: File, m: atlas.facts.Import) -> Vec<atlas.facts.Named> {
+    let out: Vec<atlas.facts.Named> = []
+    for l in m.locals {
+        if l.name != "*" {
+            let found = atlas.facts.renamed(from.facts.offers, l.name, l.here)
+            // Python's `from pkg import urls` can take a whole module.
+            let module = from.path.ends_with("${l.name}.py") || from.path.ends_with("${l.name}/__init__.py")
+            if !found.is_empty() || !module { for x in move found { out.push(move x) }; continue }
+        }
+        for o in from.facts.offers {
+            // `export *` does not pass on the default.
+            if l.here == "*" && (o.name == "default" || o.name.starts_with("default.")) { continue }
+            out.push(atlas.facts.Named { name: if l.here == "*" { o.name.clone() } else { "${l.here}.${o.name}" }, to: o.to.clone() })
+        }
+    }
+    out
 }
 
 /// A file that compares a request with a path kept in a constant serves that path, wherever the constant is declared.
