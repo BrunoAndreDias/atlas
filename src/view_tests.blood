@@ -308,3 +308,54 @@ test "letters stop following a screen that zooms far, and are the map's own at r
     assert sized(1.3) == sized(1.7)
     assert sized(0.5) == sized(0.8)
 }
+
+/// Points so close along a run that none can step over a line of text.
+priv fn close(run: [Bow]) -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = []
+    for b in run {
+        for i in 0..200u64 {
+            let t = i.to_f32() / 199.0
+            let n = 1.0 - t
+            out.push((n * n * b.a.x + 2.0 * n * t * b.b.x + t * t * b.c.x, n * n * b.a.y + 2.0 * n * t * b.b.y + t * t * b.c.y))
+        }
+    }
+    out
+}
+
+/// One box that uses seventeen others, which also use each other, so that they stand in several columns.
+priv fn hub() -> atlas.graph.Repo needs { std.tasks.Tasks } {
+    let all = ""
+    let lines = ""
+    let sources: Vec<atlas.scan.Source> = []
+    for i in 0..17u64 {
+        all.push("import { b } from '../m$i/a'\n")
+        lines.push("box m$i | Workout part $i | Pages and components\n")
+        let text = ""
+        if i + 4 < 17 { text.push("import { c } from '../m${i + 4}/a'\n") }
+        if i + 5 < 17 && i % 3 == 0 { text.push("import { d } from '../m${i + 5}/a'\n") }
+        sources.push(atlas.scan.Source { path: "src/m$i/a.ts", bytes: std.bytes.of_str(text) })
+    }
+    sources.push(atlas.scan.Source { path: "src/hub/a.ts", bytes: std.bytes.of_str(all) })
+    atlas.graph.build("hub", "/hub", atlas.scan.Tree { sources: move sources }, atlas.notes.read(lines))
+}
+
+test "no run of a pointed box crosses the text of a tile it does not link" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let sc = atlas.scene.build([hub()], [], .Repo { repo: "hub" })
+        let g = atlas.motion.Sight { k: 1.0, x: 0.0, y: 0.0 }
+        let mine: u64 = 0
+        for i in 0..sc.wires.len() {
+            let e = sc.wires[i]
+            if sc.tiles[e.from].id != "hub" { continue }
+            mine += 1
+            for p in close(bows(sc, i, g)) {
+                for k in 0..sc.tiles.len() {
+                    if k == e.from || k == e.to { continue }
+                    // The name and the line under it, twenty letters long, on a map at half size as in a laptop window.
+                    assert !((p.0 - sc.tiles[k].x).abs() < 86.0 && p.1 > sc.tiles[k].y + 46.0 && p.1 < sc.tiles[k].y + 100.0)
+                }
+            }
+        }
+        assert mine == 17
+    }
+}
