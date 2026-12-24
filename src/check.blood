@@ -90,6 +90,21 @@ priv fn path_problem(r: atlas.graph.Repo, rest: str) -> Option<str> {
     .None
 }
 
+priv fn file_problem(r: atlas.graph.Repo, rest: str) -> Option<str> {
+    let cells = rest.split("|")
+    let path = cells[0].trim().clone()
+    if cells.len() < 2 || path.is_empty() || cells[1].trim().is_empty() { return .Some("write it as file PATH | what it does") }
+    let all: Vec<str> = []
+    for f in r.files {
+        if f.path == path { return .None }
+        all.push(f.path.clone())
+    }
+    // A wrong folder is further off than a typing slip, so the same file name elsewhere counts too.
+    let near = nearest(path, all)
+    if near.is_none() { for p in all { if near.is_none() && atlas.work.name_of(p) == atlas.work.name_of(path) { near = .Some(p.clone()) } } }
+    .Some(if near is .Some(p) { "no source file $path, did you mean $p?" } else { "no source file $path" })
+}
+
 priv fn hide_problem(r: atlas.graph.Repo, linked: [str], id: str) -> Option<str> {
     if id.starts_with("@") {
         let all = r.services.clone()
@@ -106,6 +121,7 @@ priv fn problem(r: atlas.graph.Repo, far: Far, linked: [str], line: str, stage: 
     let verb = line[0..cut].clone()
     let rest = line[cut..line.len()].trim().clone()
     if verb == "box" && stage == .Paths { return path_problem(r, rest) }
+    if verb == "file" && stage == .Paths { return file_problem(r, rest) }
     if verb == "box" && stage == .Boxes {
         let id = rest.split("|")[0].trim().clone()
         for b in r.boxes { if b.id == id && !b.files.is_empty() { return .None } }

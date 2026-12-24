@@ -36,3 +36,26 @@ test "a part stuck to the end of a whole host is not part of its name" {
         assert address(c.0) is .Some(e) && e.host == c.1
     }
 }
+test "an import remembers the first line that uses it, and a type or a hand-on is no use" {
+    for c in [
+        ("import Database from 'better-sqlite3'\nlet a: Database\nconst db = new Database('x')", 3u64),
+        ("import { DatabaseSync as Db } from 'node:sqlite'\n\nexport const open = () => new Db('x')", 3u64),
+        ("import * as pg from 'pg'\nfunction f(c: pg.Client) {}\nconst p = new pg.Pool()", 3u64),
+        ("const { Client } = require('pg')\nmodule.exports = { db: Client.connect() }", 2u64),
+        ("const redis = await import('redis')\nother.redis()\nredis.createClient()", 3u64),
+        ("import type { Client } from 'pg'\nconst c = Client()", 0u64),
+        ("import { type Pool } from 'pg'\nconst c = Pool()", 0u64),
+        ("import pg from 'pg'\nexport default pg\nexport { pg }\nstart(pg)", 0u64),
+    ] {
+        let f = read(.Script, std.bytes.of_str(c.0))
+        assert f.imports[0].used == c.1
+    }
+    for c in [
+        ("import redis\n\ndef f(r: redis.Redis):\n    return redis.Redis()", 4u64),
+        ("from redis import Redis as R\nclient = R()", 2u64),
+        ("from redis import (\n    Redis,\n)\ndef f(r: Redis): pass", 0u64),
+    ] {
+        let f = read(.Python, std.bytes.of_str(c.0))
+        assert f.imports[0].used == c.1
+    }
+}

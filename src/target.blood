@@ -242,9 +242,19 @@ priv fn answer(files: [atlas.graph.File], call: str, hidden: bool) -> Option<u64
     best
 }
 
-/// The line where a file reaches the outside service `id`: its import of the library, or else its first call there.
+/// The line where a file reaches the outside service `id`: the first use of what it imported from the library,
+/// or its import when nothing here uses it, or else its first call there.
 pub fn line_of(from: str, facts: atlas.facts.Facts, id: str) -> u64 {
-    for m in facts.imports { if library(from, m.spec) is .Some(s) { if "@$s" == id { return m.line } } }
+    let used: u64 = 0
+    let imported: u64 = 0
+    for m in facts.imports {
+        let .Some(s) = library(from, m.spec) else { continue }
+        if "@$s" != id { continue }
+        if imported == 0 { imported = m.line }
+        if m.used > 0 && (used == 0 || m.used < used) { used = m.used }
+    }
+    if used > 0 { return used }
+    if imported > 0 { return imported }
     for c in facts.calls {
         let host = bare_host(c.host)
         if !is_private(host) && "@${host_name(host)}" == id { return c.line }

@@ -4,7 +4,8 @@ namespace atlas.facts
 @derive(Copy, Eq)
 pub enum Lang { Script, Python }
 
-pub struct Import { spec: str, names: Vec<str>, line: u64 }
+/// `used` is the first line that calls, builds or reads from what was imported, 0 when none does.
+pub struct Import { spec: str, names: Vec<str>, line: u64, used: u64 = 0 }
 pub struct Symbol { name: str, kind: str, line: u64, exported: bool }
 /// A request made or served. `host` is empty for a same-origin path and `*` when it is only known at run time.
 pub struct Endpoint { host: str, path: str, line: u64 }
@@ -191,7 +192,72 @@ priv fn add_env(name: [u8], mut f: Facts) {
     if !f.envs.contains(s) { f.envs.push(s) }
 }
 
+/// The names an `import` statement, from token `at` up to `end`, gives to values in this file.
+priv fn locals(d: [u8], t: [atlas.lex.Token], at: u64, end: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    // Re-exports only pass things on, and a type cannot be used.
+    if word(d, t, at) != b"import" || word(d, t, at + 1) == b"type" { return out }
+    let i = at + 1
+    while i < end {
+        let w = word(d, t, i)
+        if w == b"from" && is_kind(t, i + 1, .Str) { break }
+        if w == b"type" && is_kind(t, i + 1, .Ident) && word(d, t, i + 1) != b"as" { i += 2; continue }
+        if is_kind(t, i, .Ident) && w != b"as" && word(d, t, i + 1) != b"as" { out.push(own(w)) }
+        i += 1
+    }
+    out
+}
+
+/// The names that `const x =` or `const { a, b: c } =` gives to the `require` or `import(...)` at token `at`.
+priv fn required(d: [u8], t: [atlas.lex.Token], at: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let i = at
+    if i > 0 && word(d, t, i - 1) == b"await" { i -= 1 }
+    if i < 2 || word(d, t, i - 1) != b"=" { return out }
+    i -= 2
+    if word(d, t, i) != b"}" {
+        if is_kind(t, i, .Ident) { out.push(own(word(d, t, i))) }
+        return out
+    }
+    while i > 0 && word(d, t, i) != b"{" {
+        i -= 1
+        let after = word(d, t, i + 1)
+        if is_kind(t, i, .Ident) && (after == b"," || after == b"}") { out.push(own(word(d, t, i))) }
+    }
+    out
+}
+
+/// True when the name at `i` is called, built or read from, and not merely named as a type or handed on.
+priv fn used_at(d: [u8], t: [atlas.lex.Token], i: u64) -> bool {
+    let before: [u8] = if i > 0 { word(d, t, i - 1) } else { d[0..0] }
+    // `...pg` spreads it, where `x.pg` is something else's.
+    if before == b"." && !(i > 1 && word(d, t, i - 2) == b".") { return false }
+    if before == b"function" || before == b"def" || before == b"class" { return false }
+    if before == b"new" { return true }
+    if before == b"extends" { return i > 2 && word(d, t, i - 3) == b"class" }
+    let after = word(d, t, i + 1)
+    if after == b"(" || is_kind(t, i + 1, .Template) { return true }
+    let typed = before == b":" || before == b"<" || before == b"|" || before == b"&" || before == b"typeof"
+    let read = after == b"." || (after == b"?" && word(d, t, i + 2) == b".") || (after == b"<" && before != b",")
+    // `{ client: pg.connect() }` calls, where `client: pg.Client` only names a type.
+    read && (!typed || (after == b"." && word(d, t, i + 3) == b"("))
+}
+
+/// Notes on each import the first line that uses one of its names. `skip` marks the tokens of the import lines.
+priv fn uses(d: [u8], t: [atlas.lex.Token], names: Map<str, u64>, skip: [(u64, u64)], mut f: Facts) {
+    if names.len() == 0 { return }
+    let next: u64 = 0
+    for i in 0..t.len() {
+        while next < skip.len() && i >= skip[next].1 { next += 1 }
+        if next < skip.len() && i >= skip[next].0 { continue }
+        if t[i].kind != .Ident { continue }
+        if names.lookup(own(word(d, t, i))) is .Some(k) { if f.imports[k].used == 0 && used_at(d, t, i) { f.imports[k].used = t[i].line } }
+    }
+}
+
 priv fn script(d: [u8], t: [atlas.lex.Token], mut f: Facts) {
+    let names: Map<str, u64> = Map.new()
+    let skip: Vec<(u64, u64)> = []
     let depth: u64 = 0
     let i: u64 = 0
     while i < t.len() {
@@ -206,12 +272,19 @@ priv fn script(d: [u8], t: [atlas.lex.Token], mut f: Facts) {
             .Ident => {
                 let member = i > 0 && word(d, t, i - 1) == b"."
                 if !member && (w == b"import" || w == b"require") && word(d, t, i + 1) == b"(" && is_kind(t, i + 2, .Str) {
+                    for n in required(d, t, i) { names.insert(n.clone(), f.imports.len()) }
                     f.imports.push(Import { spec: literal(d, t[i + 2]), names: [], line: tok.line })
                     i += 3
                     continue
                 }
                 if !member && depth == 0 && (w == b"import" || w == b"export") {
-                    if module_line(d, t, i, mut f) is .Some(next) { i = next; continue }
+                    let before = f.imports.len()
+                    if module_line(d, t, i, mut f) is .Some(next) {
+                        if f.imports.len() > before { for n in locals(d, t, i, next) { names.insert(n.clone(), before) } }
+                        skip.push((i, next))
+                        i = next
+                        continue
+                    }
                 }
                 if depth == 0 && !member { declaration(d, t, i, mut f) }
                 if compared(d, t, i) { f.compares.push(Compare { name: own(w), line: tok.line }) }
@@ -222,6 +295,7 @@ priv fn script(d: [u8], t: [atlas.lex.Token], mut f: Facts) {
         }
         i += 1
     }
+    uses(d, t, names, skip, mut f)
 }
 
 /// True when the name at `i` stands on one side of `===`, or after `case`.
@@ -281,7 +355,35 @@ priv fn declaration(d: [u8], t: [atlas.lex.Token], i: u64, mut f: Facts) {
     f.symbols.push(Symbol { name: own(word(d, t, k)), kind, line: t[i].line, exported })
 }
 
+/// The names the Python import statement between tokens `at` and `end` gives, and the import each belongs to.
+priv fn python_locals(d: [u8], t: [atlas.lex.Token], at: u64, end: u64, first: u64, mut names: Map<str, u64>) {
+    let from = word(d, t, at) == b"from"
+    let past = !from
+    let part = first
+    let i = at + 1
+    let name = ""
+    let dotted_on = false
+    while i < end {
+        let w = word(d, t, i)
+        if from && !past { past = w == b"import" }
+        else if w == b"," {
+            if !name.is_empty() { names.insert(move name, part) }
+            name = ""
+            dotted_on = false
+            if !from { part += 1 }
+        }
+        else if w == b"." { dotted_on = true }
+        else if w == b"as" { name = own(word(d, t, i + 1)); i += 1 }
+        else if is_kind(t, i, .Ident) && !dotted_on { name = own(w) }
+        else { dotted_on = false }
+        i += 1
+    }
+    if !name.is_empty() { names.insert(move name, part) }
+}
+
 priv fn python(d: [u8], t: [atlas.lex.Token], mut f: Facts) {
+    let names: Map<str, u64> = Map.new()
+    let skip: Vec<(u64, u64)> = []
     let i: u64 = 0
     while i < t.len() {
         let tok = t[i]
@@ -296,7 +398,10 @@ priv fn python(d: [u8], t: [atlas.lex.Token], mut f: Facts) {
             } else { endpoint(d, t, i, mut f) }
         } else if tok.kind == .Ident {
             if first && (w == b"import" || w == b"from") {
+                let (at, before) = (i, f.imports.len())
                 i = python_import(d, t, i, mut f)
+                if f.imports.len() > before { python_locals(d, t, at, i, before, mut names) }
+                skip.push((at, i))
                 continue
             }
             if margin && (w == b"def" || w == b"class" || w == b"async") {
@@ -312,6 +417,7 @@ priv fn python(d: [u8], t: [atlas.lex.Token], mut f: Facts) {
         }
         i += 1
     }
+    uses(d, t, names, skip, mut f)
 }
 
 priv fn dotted(d: [u8], t: [atlas.lex.Token], mut i: u64) -> str {

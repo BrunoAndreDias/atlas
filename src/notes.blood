@@ -3,11 +3,14 @@
 ///     box store | Storage | SQLite | cylinder | src/db src/cache | Keeps every workout.
 ///     link app > store | saves
 ///     hide legacy
+///     file src/db/db.ts | opens the database
 namespace atlas.notes
 
 pub struct BoxNote { id: str, name: str = "", sub: str = "", icon: str = "", paths: Vec<str> = [], note: str = "" }
 pub struct Arrow { from: str, to: str, text: str }
-pub struct Notes { boxes: Vec<BoxNote> = [], links: Vec<Arrow> = [], hidden: Vec<str> = [] }
+/// What one file does, shown where a way out passes through it.
+pub struct FileNote { path: str, text: str }
+pub struct Notes { boxes: Vec<BoxNote> = [], links: Vec<Arrow> = [], hidden: Vec<str> = [], files: Vec<FileNote> = [] }
 
 priv fn cell(parts: [str], i: u64) -> str { if i < parts.len() { parts[i].trim().clone() } else { "" } }
 
@@ -59,6 +62,15 @@ pub fn apply(mut n: Notes, text: str) -> Vec<str> {
                 n.links.push(Arrow { from: a.from.clone(), to: a.to.clone(), text: a.text.clone() })
                 ok = true
             }
+        } else if verb == "file" {
+            let p = rest.split("|")
+            let path = cell(p, 0)
+            let does = cell(p, 1)
+            if !path.is_empty() && !does.is_empty() {
+                n.files.retain() { x => x.path != path }
+                n.files.push(FileNote { path: move path, text: move does })
+                ok = true
+            }
         } else if verb == "hide" && !rest.is_empty() {
             if !n.hidden.contains(rest) { n.hidden.push(rest.clone()) }
             ok = true
@@ -73,5 +85,6 @@ pub fn write(n: Notes) -> str {
     for b in n.boxes { out.push("box ${b.id} | ${b.name} | ${b.sub} | ${b.icon} | ${std.text.join(b.paths, " ")} | ${b.note}\n") }
     for l in n.links { out.push("link ${l.from} > ${l.to} | ${l.text}\n") }
     for h in n.hidden { out.push("hide $h\n") }
+    for x in n.files { out.push("file ${x.path} | ${x.text}\n") }
     out
 }

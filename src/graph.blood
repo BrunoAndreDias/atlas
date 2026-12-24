@@ -9,6 +9,8 @@ pub struct File {
     services: Vec<str> = []
     /// Its box is left out of every view.
     hidden: bool = false
+    /// What an agent wrote that this file does.
+    does: str = ""
     /// The imports that lead to no file of this repository, which may name another repository's package.
     outward: Vec<u64> = []
 }
@@ -309,6 +311,7 @@ priv fn dress(mut repo: Repo, over: atlas.notes.Notes) {
             repo.boxes[i].note = n.note.clone()
         }
     }
+    for n in over.files { for i in 0..repo.files.len() { if repo.files[i].path == n.path { repo.files[i].does = n.text.clone() } } }
     for l in over.links {
         let found = false
         for i in 0..repo.links.len() {

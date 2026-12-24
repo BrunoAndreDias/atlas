@@ -584,6 +584,8 @@ priv fn labels(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, sc: atlas.scen
 /// The line under a tile's name with its face, and the room for both.
 priv fn below(sc: atlas.scene.Scene, t: atlas.scene.Tile, k: f32) -> (str, u8, f32) {
     let room = (sc.step - 10.0) * k - 6.0
+    // A file opened in the cutaway stays inside the frame drawn around its box.
+    if sc.cut.is_some() && t.file.is_some() { room = std.num.min(room, 170.0 * k) }
     // What lies beside a lit tile is mostly faded, so its words may be wider than its column.
     if t.glow != .Off { (t.say.clone(), ui.FACE_BOLD, room * 1.6) } else { (t.sub.clone(), ui.FACE_REGULAR, room) }
 }
@@ -848,9 +850,9 @@ priv fn notes(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.St
     }
 }
 
-/// Height of one stop on a way out, without and with words under it.
+/// Height of one stop on a way out, and of each line of words under it.
 const STOP: f32 = 20.0
-const SAID: f32 = 34.0
+const SAID: f32 = 14.0
 
 /// One way out: its stops on a line, with the one that reaches the service filled in.
 priv fn way(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.State, lines: [atlas.panel.Line], w: f32) {
@@ -862,6 +864,7 @@ priv fn way(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.Stat
     let code = type_of(mut v, 11.5, ui.FACE_MONO, l.ink)
     let strong = type_of(mut v, 11.5, ui.FACE_MONO, l.on_tint)
     let soft = type_of(mut v, 12.0, ui.FACE_REGULAR, l.soft)
+    let said = type_of(mut v, 12.0, ui.FACE_REGULAR, l.ink)
     let pill = v.style(ui.Style { bg: .Some(l.tint(head.tint, 1.0)), radius: 4.0 })
     let outer = w + 8.0
     v.row_at("way-gap", head.route, ui.Box { w: .Fixed { pt: w }, h: .Hug, pad: ui.Insets { left: 0.0, top: 10.0, right: 0.0, bottom: 0.0 } }) { mut v =>
@@ -870,7 +873,7 @@ priv fn way(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.Stat
             v.spacer("after", .Fixed { pt: 1.0 }, .Fixed { pt: 6.0 })
             for i in 1..lines.len() {
                 let n = lines[i]
-                let tall = if n.note.is_empty() { STOP } else { SAID }
+                let tall = STOP + (if n.does.is_empty() { 0.0f32 } else { SAID }) + (if n.note.is_empty() { 0.0f32 } else { SAID })
                 v.row_at("stop", i, ui.Box { w: .Fill, h: .Fixed { pt: tall }, gap: 8.0 }) { mut v =>
                     let first = i == 1
                     let ink = l.tint(n.tint, 1.0)
@@ -896,6 +899,7 @@ priv fn way(mut v: ui.View<atlas.app.Msg>, l: atlas.look.Look, s: atlas.app.Stat
                                 else { v.text("file", file, code) }
                             }
                         }
+                        if !n.does.is_empty() { v.text("does", fitted(mut v, n.does, ui.Font.sized(12.0, ui.FACE_REGULAR), w - 22.0), said) }
                         if !n.note.is_empty() { v.text("note", fitted(mut v, n.note, ui.Font.sized(12.0, ui.FACE_REGULAR), w - 22.0), soft) }
                     }
                 }
