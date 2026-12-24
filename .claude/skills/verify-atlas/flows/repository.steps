@@ -1,0 +1,21 @@
+tile shop-api
+see Only what leads outside
+see 1 way out
+gone Pay
+shot cut-open.png
+click See all 3 boxes
+see Pay
+see in shop-web
+shot all-boxes.png
+# Esc goes back the way the reader came.
+key escape
+see Only what leads outside
+key escape
+see How everything connects
+# The overview comes back close to where the reader was, so fit it.
+key 0
+# A repository with no way out opens its whole map at once.
+tile shop-web
+gone Only what leads outside
+see Checkout
+see Each box sits left of the boxes it uses.

@@ -1,0 +1,32 @@
+namespace atlas.drive
+
+test "a step is a verb and the rest of the line" {
+    let (verb, rest) = split("  tile  src/cart page ")
+    assert verb == "tile" && rest == "src/cart page"
+    let (alone, none) = split("text")
+    assert alone == "text" && none == ""
+}
+test "keys have the codes the Mac sends" {
+    assert key_of("escape") is .Some((code, mods)) && code == 27 && mods == 0u32
+    assert key_of("shift+left") is .Some((code, mods)) && code == 63234 && mods == 2u32
+    assert key_of("+") is .Some((code, mods)) && code == 43 && mods == 2u32
+    assert key_of("/") is .Some((code, _)) && code == 47
+    assert key_of("nope") is .None
+}
+test "a name cut short on screen is still found, and another name is not" {
+    assert same("Workout sess…", "Workout sessions") && same("Cart", "Cart")
+    assert !same("Cart", "Carts") && !same("Cart…", "Checkout")
+}
+test "a name on screen twice needs its number" {
+    let two: Vec<(f32, f32)> = [(1.0f32, 2.0f32), (3.0f32, 4.0f32)]
+    let (name, nth) = pick("shop-web #2")
+    assert name == "shop-web" && nth == 2
+    assert only(two, name, nth) is .Ok(p) && p.0 == 3.0
+    assert only(two, name, 0) is .Err(_)
+    assert only(two, name, 3) is .Err(_)
+    assert only([], name, 0) is .Err(_)
+}
+test "numbers come in pairs" {
+    assert numbers("-60 5") is .Some((a, b)) && a == -60.0 && b == 5.0
+    assert numbers("5") is .None && numbers("a b") is .None
+}

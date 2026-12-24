@@ -1,0 +1,20 @@
+key /
+type price
+see shop-web · price.ts
+shot results.png
+key escape
+gone shop-web · price.ts
+click Search
+type price
+key enter
+see How shop-web works
+see cart.ts
+key /
+type zzz
+key enter
+gone How everything connects
+key escape
+click Search
+type orders
+click Orders
+see How shop-api works
