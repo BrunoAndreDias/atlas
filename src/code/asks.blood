@@ -523,6 +523,51 @@ priv fn Names.offered(n: Names, d: [u8], t: [Token]) -> Vec<Named> {
         done.insert(h.name.clone())
         if held_as(n.held, h.name, n.last) is .Some(to) { out.push(Named { name: h.name.clone(), to }) }
     }
+    // `module.exports = api`, `module.exports = { GH: api }` and `exports.GH = api`
+    for i in 0..t.len() {
+        if word(d, t, i) != b"exports" || word(d, t, i + 1) == b"[" { continue }
+        let member = word(d, t, i + 1) == b"."
+        let module = i > 1 && word(d, t, i - 1) == b"." && word(d, t, i - 2) == b"module"
+        let to = if member { "module.exports.${own(word(d, t, i + 2))}" } else { "module.exports" }
+        let eq = if member { i + 3 } else { i + 1 }
+        // `config.exports.x` is some object's own.
+        if i > 0 && word(d, t, i - 1) == b"." && !module { continue }
+        if word(d, t, eq) != b"=" || !(member || module) { continue }
+        if is_kind(t, eq + 1, .Ident) && !one_of(word(d, t, eq + 2), [".", "("]) {
+            let more = renamed(out, own(word(d, t, eq + 1)), to)
+            for m in move more { out.push(move m) }
+        } else if word(d, t, eq + 1) == b"{" {
+            let k = eq + 2
+            while k < t.len() && word(d, t, k) != b"}" {
+                let value = if word(d, t, k + 1) == b":" { k + 2 } else { k }
+                if is_kind(t, value, .Ident) && one_of(word(d, t, value + 1), [",", "}"]) {
+                    let more = renamed(out, own(word(d, t, value)), "$to.${own(word(d, t, k))}")
+                    for m in move more { out.push(move m) }
+                }
+                k = value + 1
+                // On past the value, over any brackets in it.
+                let depth: u64 = 0
+                while k < t.len() {
+                    let w = word(d, t, k)
+                    if depth == 0 && (w == b"," || w == b"}") { break }
+                    if one_of(w, ["(", "[", "{"]) { depth += 1 } else if one_of(w, [")", "]", "}"]) { depth -= 1 }
+                    k += 1
+                }
+                if word(d, t, k) == b"," { k += 1 }
+            }
+        }
+    }
+    // What CommonJS exports is the default of the module, and each member of it can also be imported by its own name.
+    let exported: Vec<Named> = []
+    for o in out {
+        for head in ["module.exports", "exports"] {
+            if o.name != head && !o.name.starts_with("$head.") { continue }
+            let tail = o.name[head.len()..o.name.len()].clone()
+            exported.push(Named { name: "default$tail", to: o.to.clone() })
+            if !tail.is_empty() && tail != ".()" { exported.push(Named { name: tail[1..tail.len()].clone(), to: o.to.clone() }) }
+        }
+    }
+    for e in move exported { out.push(move e) }
     // `export { API as BASE }` and `export default api`
     let i: u64 = 0
     while i + 1 < t.len() {
@@ -578,6 +623,12 @@ priv fn follow(d: [u8], t: [Token], python: bool, given: [Named], mut f: Facts) 
     // Past the end of any scope, so that only the names of the file itself reach it.
     let n = Names { last: t.len() + 1 }
     for g in given { n.held.push(Held { name: g.name.clone(), to: .Some(g.to.clone()), end: n.last }) }
+    // The tokens where a `require` or `import(...)` names what it takes. Such a name keeps the address given to it.
+    let taking: Set<u64> = Set.new()
+    for i in 0..t.len() {
+        if python || !one_of(word(d, t, i), ["require", "import"]) || word(d, t, i + 1) != b"(" || !is_kind(t, i + 2, .Str) { continue }
+        for l in call_takes(d, t, i, i + 3) { taking.insert(l.1) }
+    }
     // The token that names the class whose body opens at a token.
     let titles: Map<u64, u64> = Map.new()
     for i in 0..t.len() {
@@ -637,6 +688,7 @@ priv fn follow(d: [u8], t: [Token], python: bool, given: [Named], mut f: Facts) 
         // `url=` in a Python call names an argument.
         let set = next == b"=" && word(d, t, i + 2) != b"=" && !(python && !param && call_around(d, t, i).is_some())
         if declared || set {
+            if taking.contains(i) && given.any({ g => g.name == name || g.name.starts_with("$name.") }) { continue }
             let end = i
             for h in n.held { if h.end >= i && (h.name == name || h.name.starts_with("$name.")) { end = std.num.max(end, h.end) } }
             // What a function sets holds for sure only inside it.

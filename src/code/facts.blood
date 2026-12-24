@@ -8,6 +8,7 @@ priv enum Lang { Script, Python }
 /// `passes` when it only hands on what it names, as `export { a } from "x"` does.
 pub struct Import { spec: str, names: Vec<str>, line: u64, used: u64 = 0, locals: Vec<Local> = [], passes: bool = false }
 /// What an import takes, and its name here. `*` takes the whole module, and is the name when `export * from` passes all of it on.
+/// `=` takes it just as it is, as `module.exports = require("x")` does.
 pub struct Local { name: str, here: str }
 /// An outside address under a name, which has dots when it is a member, as in `config.base`.
 @derive(Eq)
@@ -250,6 +251,56 @@ priv fn required(d: [u8], t: [Token], at: u64) -> Vec<str> {
     out
 }
 
+/// What the `require` or `import(...)` at token `at`, closed at `close`, takes from its module, each with the token of its name here.
+/// `default` is what `module.exports` or `export default` holds, which `require` gives whole.
+priv fn call_takes(d: [u8], t: [Token], at: u64, close: u64) -> Vec<(Local, u64)> {
+    let out: Vec<(Local, u64)> = []
+    let start = at
+    let after = close + 1
+    if start > 0 && word(d, t, start - 1) == b"await" { start -= 1 }
+    // `(await import("x")).name`
+    if start > 0 && word(d, t, start - 1) == b"(" && word(d, t, after) == b")" { start -= 1; after += 1 }
+    let member = ""
+    if word(d, t, after) == b"(" { return out }
+    if word(d, t, after) == b"." {
+        // Only a plain member. What a call or a longer path gives is something else.
+        if word(d, t, after + 2) == b"(" || word(d, t, after + 2) == b"." { return out }
+        member = own(word(d, t, after + 1))
+    }
+    if start < 2 || word(d, t, start - 1) != b"=" { return out }
+    let end = start - 2
+    if is_kind(t, end, .Ident) {
+        let here = own(word(d, t, end))
+        if !member.is_empty() { out.push((Local { name: move member, here }, end)) } else {
+            if word(d, t, at) == b"require" { out.push((Local { name: "default", here: here.clone() }, end)) }
+            out.push((Local { name: "*", here }, end))
+        }
+        return out
+    }
+    if word(d, t, end) != b"}" || !member.is_empty() { return out }
+    let depth: u64 = 0
+    let i = end
+    while i > 0 {
+        i -= 1
+        let w = word(d, t, i)
+        if w == b"}" { depth += 1 } else if w == b"{" { if depth == 0 { break }; depth -= 1 }
+    }
+    for k in i + 1..end {
+        let before = word(d, t, k - 1)
+        let next = word(d, t, k + 1)
+        if !is_kind(t, k, .Ident) || !(before == b"{" || before == b",") { continue }
+        if next == b":" {
+            if is_kind(t, k + 2, .Ident) { out.push((Local { name: own(word(d, t, k)), here: own(word(d, t, k + 2)) }, k + 2)) }
+        } else { out.push((Local { name: own(word(d, t, k)), here: own(word(d, t, k)) }, k)) }
+    }
+    out
+}
+
+/// True when token `at` starts the value of `module.exports = ...`, which hands a whole module on.
+priv fn exported_whole(d: [u8], t: [Token], at: u64) -> bool {
+    at > 3 && word(d, t, at - 1) == b"=" && word(d, t, at - 2) == b"exports" && word(d, t, at - 3) == b"." && word(d, t, at - 4) == b"module"
+}
+
 /// `name` stands for the import `import` from token `from` on, until another import binds the same name.
 priv struct Bind { name: str, import: u64, from: u64 }
 
@@ -361,7 +412,10 @@ priv fn script(d: [u8], t: [Token], mut f: Facts) {
                     let k = f.imports.len()
                     for n in required(d, t, i) { binds.push(Bind { name: n.clone(), import: k, from: i }) }
                     let used = if used_in_place(d, t, i, i + 3) { tok.line } else { 0 }
-                    f.imports.push(Import { spec: literal(d, t[i + 2]), names: [], line: tok.line, used })
+                    let passes = exported_whole(d, t, i)
+                    let locals: Vec<Local> = []
+                    if passes { locals.push(Local { name: "=", here: "*" }) } else { for l in call_takes(d, t, i, i + 3) { locals.push(l.0.clone()) } }
+                    f.imports.push(Import { spec: literal(d, t[i + 2]), names: [], line: tok.line, used, locals: move locals, passes })
                     i += 3
                     continue
                 }

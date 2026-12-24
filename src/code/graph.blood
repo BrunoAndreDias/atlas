@@ -261,6 +261,7 @@ priv fn hand_on(mut repo: Repo, layout: Layout, sources: [Source]) {
 priv fn imported(from: File, m: Import) -> Vec<Named> {
     let out: Vec<Named> = []
     for l in m.locals {
+        if l.name == "=" { for o in from.facts.offers { out.push(Named { name: o.name.clone(), to: o.to.clone() }) }; continue }
         if l.name != "*" {
             let found = renamed(from.facts.offers, l.name, l.here)
             // Python's `from pkg import urls` can take a whole module.
