@@ -41,7 +41,7 @@ pub struct Repo {
 const HOLDERS: [str; 11] = ["src", "apps", "packages", "services", "libs", "modules", "features", "crates", "functions", "workers", "plugins"]
 
 /// Folder that decides which box a file starts in. A folder in `deep` is too big for one box, so its subfolders get their own.
-pub fn group_of(path: str, deep: Set<str>) -> str {
+priv fn group_of(path: str, deep: Set<str>) -> str {
     let parts = path.split("/")
     let n: u64 = 0
     // Anything right under `modules` or `features` is a box, even when it is called `services`.
@@ -74,7 +74,7 @@ priv fn too_big(repo: Repo) -> Set<str> {
     deep
 }
 
-pub fn slug(path: str) -> str {
+priv fn slug(path: str) -> str {
     let parts = path.split("/")
     let n = parts.len()
     while n > 1 && parts[n - 1] == "src" { n -= 1 }
@@ -107,7 +107,7 @@ pub fn build(name: str, root: str, move tree: atlas.scan.Tree, over: atlas.notes
         i += 1
     }
     group(mut repo, over)
-    link(mut repo, index, aliases, packages)
+    link(mut repo, atlas.target.Layout { index: move index, aliases: move aliases, packages: move packages })
     dress(mut repo, over)
     repo
 }
@@ -153,104 +153,9 @@ priv fn group(mut repo: Repo, over: atlas.notes.Notes) {
     }
 }
 
-/// The repository file an import points at, or `.None` for a library.
-pub fn resolve(from: str, spec: str, index: Map<str, u64>, aliases: [atlas.scan.Alias], packages: [atlas.scan.Alias]) -> Option<u64> {
-    let dir = atlas.graph.parent(from)
-    if from.ends_with(".py") { return resolve_python(dir, spec, index) }
-    if spec.starts_with(".") { return probe(atlas.scan.under(dir, spec), index) }
-    for a in aliases {
-        if a.from.ends_with("*") {
-            let head = a.from[0..a.from.len() - 1].clone()
-            if spec.starts_with(head) {
-                let tail = spec[head.len()..spec.len()].clone()
-                let hit = probe(a.to.replace("*", tail), index)
-                if hit.is_some() { return hit }
-            }
-        } else if a.from == spec { return probe(a.to, index) }
-    }
-    for p in packages {
-        if p.to.is_empty() { continue }
-        if spec == p.from || spec.starts_with("${p.from}/") {
-            let rest = if spec.len() > p.from.len() { spec[p.from.len() + 1..spec.len()].clone() } else { "" }
-            for base in [atlas.scan.under(p.to, rest), atlas.scan.under("${p.to}/src", rest)] {
-                let hit = probe(base, index)
-                if hit.is_some() { return hit }
-            }
-        }
-    }
-    .None
-}
-
 pub fn parent(path: str) -> str {
     let cut = std.text.rfind(path, "/") ?? 0
     path[0..cut].clone()
-}
-
-priv fn probe(base: str, index: Map<str, u64>) -> Option<u64> {
-    for end in ["", ".ts", ".tsx", ".js", ".jsx", ".mjs", "/index.ts", "/index.tsx", "/index.js", "/index.mjs"] {
-        if index.lookup("$base$end") is .Some(i) { return .Some(i) }
-    }
-    for pair in [(".js", ".ts"), (".js", ".tsx"), (".jsx", ".tsx"), (".mjs", ".mts")] {
-        if base.ends_with(pair.0) {
-            let stem = base[0..base.len() - pair.0.len()].clone()
-            if index.lookup("$stem${pair.1}") is .Some(i) { return .Some(i) }
-        }
-    }
-    .None
-}
-
-priv fn resolve_python(dir: str, spec: str, index: Map<str, u64>) -> Option<u64> {
-    let dots: u64 = 0
-    while dots < spec.len() && spec.byte(dots) == '.' { dots += 1 }
-    let tail = spec[dots..spec.len()].clone()
-    let rest = tail.replace(".", "/")
-    let bases: Vec<str> = []
-    if dots > 0 {
-        let base = dir.clone()
-        for _ in 1..dots { base = parent(base) }
-        bases.push(move base)
-    } else {
-        let base = dir.clone()
-        loop {
-            bases.push(base.clone())
-            if base.is_empty() { break }
-            base = parent(base)
-        }
-        bases.push("src")
-    }
-    for b in bases {
-        let full = atlas.scan.under(b, rest)
-        for end in [".py", "/__init__.py"] { if index.lookup("$full$end") is .Some(i) { return .Some(i) } }
-    }
-    .None
-}
-
-/// Libraries and hosts worth drawing as an outside service.
-priv const SERVICES: [(str, str); 45] = [
-    ("node:sqlite", "SQLite"), ("bun:sqlite", "SQLite"), ("better-sqlite3", "SQLite"), ("sqlite3", "SQLite"), ("@libsql/client", "SQLite"),
-    ("pg", "Postgres"), ("postgres", "Postgres"), ("psycopg", "Postgres"), ("psycopg2", "Postgres"), ("asyncpg", "Postgres"), ("@neondatabase/serverless", "Postgres"),
-    ("mysql2", "MySQL"), ("mongodb", "MongoDB"), ("mongoose", "MongoDB"), ("pymongo", "MongoDB"), ("redis", "Redis"), ("ioredis", "Redis"),
-    ("@supabase/supabase-js", "Supabase"), ("firebase", "Firebase"), ("firebase-admin", "Firebase"), ("discord.js", "Discord"), ("discord", "Discord"),
-    ("@slack/web-api", "Slack"), ("@slack/bolt", "Slack"), ("telegraf", "Telegram"), ("stripe", "Stripe"), ("resend", "Resend"),
-    ("@anthropic-ai/sdk", "Claude"), ("@anthropic-ai/claude-agent-sdk", "Claude"), ("anthropic", "Claude"), ("openai", "OpenAI"),
-    ("@aws-sdk/client-s3", "S3"), ("boto3", "AWS"), ("kafkajs", "Kafka"), ("amqplib", "RabbitMQ"), ("bullmq", "Redis"),
-    ("web-push", "Web push"), ("nodemailer", "Email"), ("api.github.com", "GitHub"), ("github.com", "GitHub"), ("api.anthropic.com", "Claude"), ("api.openai.com", "OpenAI"), ("www.youtube.com", "YouTube"), ("i.ytimg.com", "YouTube"), ("@octokit/rest", "GitHub"),
-]
-
-pub fn service_of(key: str) -> Option<str> {
-    for s in SERVICES { if s.0 == key { return .Some(s.1.clone()) } }
-    .None
-}
-
-pub fn is_local(host: str) -> bool {
-    let bare = host.split(":")[0].clone()
-    bare.is_empty() || bare == "*" || bare == "localhost" || bare == "127.0.0.1" || bare == "0.0.0.0" || bare == "[" || !bare.contains(".")
-}
-
-pub fn host_name(host: str) -> str {
-    if service_of(host) is .Some(s) { return s }
-    let bare = host.split(":")[0].clone()
-    if bare.starts_with("www.") { bare[4..bare.len()].clone() } else { bare }
 }
 
 /// Adds one use to the link between two ends, creating it the first time.
@@ -265,41 +170,7 @@ pub fn add(mut links: Vec<Link>, mut seen: Map<str, u64>, from: str, to: str, ki
     for u in uses { if links[at].uses.len() < 40 && !links[at].uses.contains(u) { links[at].uses.push(u.clone()) } }
 }
 
-/// True for a host only your own machines can reach.
-pub fn is_private(host: str) -> bool {
-    let bare = host.split(":")[0].clone()
-    is_local(host) || bare.ends_with(".ts.net") || bare.ends_with(".local") || bare.ends_with(".internal") || bare.ends_with(".lan")
-}
-
-/// True when a requested path can reach a served one; `*` stands for one or more segments.
-pub fn path_match(call: str, route: str) -> bool {
-    let a = call.split("/")
-    let b = route.split("/")
-    // `/` and `/*` answer everything, so they say nothing about who was asked.
-    if b.len() < 2 || b[1].is_empty() || b[1].contains("*") || (a.len() > 1 && a[1].contains("*")) { return false }
-    let i: u64 = 0
-    while i < a.len() && i < b.len() {
-        let wild = b[i].contains("*") || b[i].starts_with(":") || b[i].starts_with("$") || b[i].starts_with("{") || b[i].starts_with("<")
-        if wild && i + 1 == b.len() { return true }
-        if !wild && a[i] != b[i] && !a[i].contains("*") { return false }
-        i += 1
-    }
-    a.len() == b.len()
-}
-
-/// Longest served path in `repo` that answers `call`, as the index of its file.
-pub fn answer(repo: Repo, call: str) -> Option<u64> {
-    let best: Option<u64> = .None
-    let size: u64 = 0
-    for f in 0..repo.files.len() {
-        for r in repo.files[f].facts.routes {
-            if r.path.len() > 1 && r.path.len() > size && path_match(call, r.path) { best = .Some(f); size = r.path.len() }
-        }
-    }
-    best
-}
-
-priv fn link(mut repo: Repo, index: Map<str, u64>, aliases: [atlas.scan.Alias], packages: [atlas.scan.Alias]) {
+priv fn link(mut repo: Repo, layout: atlas.target.Layout) {
     let links: Vec<Link> = []
     let seen: Map<str, u64> = Map.new()
     let wires: Vec<FileWire> = []
@@ -309,26 +180,31 @@ priv fn link(mut repo: Repo, index: Map<str, u64>, aliases: [atlas.scan.Alias], 
         let from = repo.boxes[f.box_ix].id.clone()
         let services: Vec<str> = []
         for m in f.facts.imports {
-            if resolve(f.path, m.spec, index, aliases, packages) is .Some(to) {
-                let other = repo.files[to].box_ix
-                if to != k { wires.push(FileWire { from: k, to, kind: .Import, uses: m.names.clone() }) }
-                if other != f.box_ix { add(mut links, mut seen, from, repo.boxes[other].id, .Import, m.names) }
-            } else if service_of(m.spec) is .Some(s) {
-                add(mut links, mut seen, from, "@$s", .Service, [])
-                if !services.contains("@$s") { services.push("@$s") }
+            match layout.of_import(f.path, m.spec) {
+                .File { at } => {
+                    let other = repo.files[at].box_ix
+                    if at != k { wires.push(FileWire { from: k, to: at, kind: .Import, uses: m.names.clone() }) }
+                    if other != f.box_ix { add(mut links, mut seen, from, repo.boxes[other].id, .Import, m.names) }
+                }
+                .Service { id } => {
+                    add(mut links, mut seen, from, id, .Service, [])
+                    if !services.contains(id) { services.push(id.clone()) }
+                }
+                .Unknown => {}
             }
         }
         for c in f.facts.calls {
-            if is_private(c.host) {
-                if answer(repo, c.path) is .Some(to) {
-                    let other = repo.files[to].box_ix
-                    if to != k { wires.push(FileWire { from: k, to, kind: .Request, uses: [c.path.clone()] }) }
+            match atlas.target.of_call(repo.files, c) {
+                .File { at } => {
+                    let other = repo.files[at].box_ix
+                    if at != k { wires.push(FileWire { from: k, to: at, kind: .Request, uses: [c.path.clone()] }) }
                     if other != f.box_ix { add(mut links, mut seen, from, repo.boxes[other].id, .Request, [c.path.clone()]) }
                 }
-            } else {
-                let name = "@${host_name(c.host)}"
-                add(mut links, mut seen, from, name, .Service, [c.path.clone()])
-                if !services.contains(name) { services.push(move name) }
+                .Service { id } => {
+                    add(mut links, mut seen, from, id, .Service, [c.path.clone()])
+                    if !services.contains(id) { services.push(id.clone()) }
+                }
+                .Unknown => {}
             }
         }
         used.push(move services)
@@ -375,18 +251,10 @@ pub fn across(repos: [Repo]) -> Vec<Link> {
                 }
             }
             for c in f.facts.calls {
-                // A front end behind a proxy asks for `/api/x` without a host. One word, such as `/settings`, is likelier its own page.
-                if (c.host.is_empty() && c.path.split("/").len() < 3) || !is_private(c.host) || answer(repos[a], c.path).is_some() { continue }
-                let hit = ""
-                let hits: u64 = 0
-                for b in 0..repos.len() {
-                    if b == a { continue }
-                    if answer(repos[b], c.path) is .Some(to) {
-                        hits += 1
-                        hit = "${repos[b].name}:${repos[b].boxes[repos[b].files[to].box_ix].id}"
-                    }
+                if atlas.target.abroad(repos, a, c) is .Some(hit) {
+                    let (b, at) = hit
+                    add(mut links, mut seen, from, "${repos[b].name}:${repos[b].boxes[repos[b].files[at].box_ix].id}", .Request, [c.path.clone()])
                 }
-                if hits == 1 { add(mut links, mut seen, from, hit, .Request, [c.path.clone()]) }
             }
         }
         for l in repos[a].links {
