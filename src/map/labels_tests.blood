@@ -1,0 +1,22 @@
+namespace atlas.map
+
+priv fn line(x0: f32, y0: f32, x1: f32, y1: f32) -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = []
+    for i in 0..POINTS { let t = i.to_f32() / (POINTS - 1).to_f32(); out.push((x0 + (x1 - x0) * t, y0 + (y1 - y0) * t)) }
+    out
+}
+
+test "words on a free line sit in its middle" {
+    let a = place([line(0.0, 0.0, 320.0, 0.0)], [Words { run: 0, w: 40.0, h: 16.0, lift: 0.0 }], [])
+    assert a[0].x == 140.0 && a[0].y == -8.0
+}
+test "words of two lines that run together do not cover each other" {
+    let a = place([line(0.0, 0.0, 0.0, 320.0), line(6.0, 0.0, 6.0, 320.0)], [Words { run: 0, w: 50.0, h: 16.0, lift: 0.0 }, Words { run: 1, w: 50.0, h: 16.0, lift: 0.0 }], [])
+    assert a[0].covered(a[1]) == 0.0
+}
+test "words move along their line to leave a tile and another line free" {
+    let tile = Area { x: 130.0, y: -30.0, w: 60.0, h: 60.0 }
+    let a = place([line(0.0, 0.0, 320.0, 0.0), line(80.0, -100.0, 80.0, 100.0)], [Words { run: 0, w: 40.0, h: 16.0, lift: 0.0 }], [tile])
+    assert a[0].covered(tile) == 0.0
+    assert a[0].x > 80.0 || a[0].x + a[0].w < 80.0
+}

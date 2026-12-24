@@ -1,0 +1,573 @@
+/// What one source file says about the architecture: what it imports, declares, serves and calls.
+namespace atlas.code
+
+@derive(Copy, Eq)
+priv enum Lang { Script, Python }
+
+/// `used` is the first line that builds or calls what was imported, 0 when none is sure to.
+/// `passes` when it only hands on what it names, as `export { a } from "x"` does.
+pub struct Import { spec: str, names: Vec<str>, line: u64, used: u64 = 0, locals: Vec<Local> = [], passes: bool = false }
+/// What an import takes, and its name here. `*` takes the whole module, and is the name when `export * from` passes all of it on.
+pub struct Local { name: str, here: str }
+/// An outside address under a name, which has dots when it is a member, as in `config.base`.
+@derive(Eq)
+pub struct Named { name: str, to: Endpoint }
+pub struct Symbol { name: str, kind: str, line: u64, exported: bool }
+/// A request made or served. `host` is empty for a same-origin path and `*` when it is only known at run time.
+/// `kept` when the address is only stored here, as a link is, and no request to it was seen.
+@derive(Eq)
+pub struct Endpoint { host: str, path: str, line: u64, kept: bool = false }
+/// A path of this site kept under a name, as in `const STORES_PATH = '/api/stores'`.
+pub struct Const { name: str, path: str }
+/// A name compared with something, which in a server is often how it picks a route.
+pub struct Compare { name: str, line: u64 }
+
+pub struct Facts {
+    imports: Vec<Import> = []
+    symbols: Vec<Symbol> = []
+    routes: Vec<Endpoint> = []
+    calls: Vec<Endpoint> = []
+    consts: Vec<Const> = []
+    compares: Vec<Compare> = []
+    envs: Vec<str> = []
+    /// The outside addresses other files can import from this one.
+    offers: Vec<Named> = []
+    lines: u64 = 0
+}
+
+priv fn facts_of(lang: Lang, src: [u8]) -> Facts { facts_with(lang, src, []) }
+
+/// Reads a file that imports the addresses `given`, under the names it uses for them.
+priv fn facts_with(lang: Lang, src: [u8], given: [Named]) -> Facts {
+    let f = Facts {}
+    match lang {
+        .Script => { let toks = js(src); script(src, toks, mut f); follow(src, toks, false, given, mut f) }
+        .Python => { let toks = python(src); read_python(src, toks, mut f); follow(src, toks, true, given, mut f) }
+    }
+    for b in src { if b == '\n' { f.lines += 1 } }
+    f
+}
+
+priv fn own(d: [u8]) -> str { std.text.from_utf8_lossy(d) }
+
+@inline
+priv fn word(d: [u8], t: [Token], i: u64) -> [u8] {
+    if i < t.len() { d[t[i].start..t[i].end] } else { d[0..0] }
+}
+
+@inline
+priv fn is_kind(t: [Token], i: u64, k: Kind) -> bool { i < t.len() && t[i].kind == k }
+
+/// Text of a string or template token, with every `${...}` hole written as `*`.
+priv fn literal(d: [u8], t: Token) -> str {
+    if t.end < t.start + 2 { return "" }
+    let body = d[t.start + 1..t.end - 1]
+    if t.kind != .Template { return own(body) }
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < body.len() {
+        if body[i] == '$' && i + 1 < body.len() && body[i + 1] == '{' {
+            let depth: u64 = 1
+            i += 2
+            while i < body.len() && depth > 0 {
+                if body[i] == '{' { depth += 1 } else if body[i] == '}' { depth -= 1 }
+                i += 1
+            }
+            out.push_byte('*')
+        } else { out.push_byte(body[i]); i += 1 }
+    }
+    own(out.view_of())
+}
+
+/// Splits an address into host and path. `.None` when the text is not an address or an absolute path.
+priv fn address(text: str) -> Option<Endpoint> {
+    let rest = text.clone()
+    let host = ""
+    let has_scheme = false
+    for scheme in ["https://", "http://", "wss://", "ws://"] {
+        if text.starts_with(scheme) { rest = text[scheme.len()..text.len()].clone(); has_scheme = true }
+    }
+    if has_scheme {
+        let cut = rest.find("/") ?? rest.len()
+        let named = rest[0..cut].clone()
+        // A `*` stays where a part is only known at run time. A host made of nothing else is just `*`.
+        // One stuck to the end of a whole name, as in `api.github.com${path}`, is a path or a port and is dropped.
+        let end = named.len()
+        while end > 1 && named.byte(end - 1) == '*' && named.byte(end - 2) != '.' { end -= 1 }
+        host = if named.replace("*", "").is_empty() { "*" } else { named[0..end].clone() }
+        rest = rest[cut..rest.len()].clone()
+        if host.is_empty() || host.contains(" ") || host.contains("w3.org") || host.contains("schema.org") { return .None }
+    } else if text.starts_with("*/") {
+        host = "*"
+        rest = text[1..text.len()].clone()
+    }
+    if rest.is_empty() { rest = "/" }
+    if rest.byte(0) != '/' || rest.starts_with("//") { return .None }
+    for stop in ["?", "#"] { let cut = rest.find(stop) ?? rest.len(); rest = rest[0..cut].clone() }
+    for i in 0..rest.len() {
+        let b = rest.byte(i)
+        if b <= ' ' || b == '<' || b == '(' || b == '\\' || b == '|' { return .None }
+    }
+    if host.is_empty() && rest.len() < 2 { return .None }
+    .Some(Endpoint { host, path: rest, line: 0 })
+}
+
+/// Reads `/^\/api\/item\/([^/]+)$/` as `/api/item/*`.
+priv fn regex_path(r: [u8]) -> Option<str> {
+    if r.len() < 6 || r[1] != '^' || r[2] != '\\' || r[3] != '/' { return .None }
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 2
+    while i < r.len() {
+        let b = r[i]
+        if b == '\\' && i + 1 < r.len() {
+            if r[i + 1] == '/' || r[i + 1] == '.' || r[i + 1] == '-' { out.push_byte(r[i + 1]) } else { out.push_byte('*') }
+            i += 2
+        } else if b == '(' || b == '[' {
+            let close: u8 = if b == '(' { ')' } else { ']' }
+            while i < r.len() && r[i] != close { if r[i] == '\\' { i += 1 }; i += 1 }
+            i += 1
+            out.push_byte('*')
+        } else if b == '$' || b == '/' { break } else {
+            if b != '+' && b != '?' && b != '*' { out.push_byte(b) }
+            i += 1
+        }
+    }
+    .Some(own(out.view_of()))
+}
+
+priv fn one_of(w: [u8], set: [str]) -> bool {
+    for s in set { if std.bytes.eq(w, s) { return true } }
+    false
+}
+
+/// Name of the function whose first argument is token `i`, stepping back over `new URL(` and generics.
+priv fn callee_at(d: [u8], t: [Token], i: u64) -> Option<u64> {
+    if i < 2 || word(d, t, i - 1) != b"(" { return .None }
+    let k = i - 2
+    if word(d, t, k) == b">" {
+        let depth: u64 = 0
+        loop {
+            let w = word(d, t, k)
+            if w == b">" { depth += 1 } else if w == b"<" { depth -= 1 }
+            if k == 0 { return .None }
+            k -= 1
+            if depth == 0 { break }
+        }
+    }
+    if is_kind(t, k, .Ident) { .Some(k) } else { .None }
+}
+
+/// True for a function that serves the path it is given.
+priv fn serves(name: [u8], owner: [u8]) -> bool {
+    one_of(name, ["get", "post", "put", "patch", "delete", "all", "route", "websocket", "createFileRoute", "createServerFileRoute"])
+        && (one_of(owner, ["app", "router", "server", "api", "hono", "fastify", "bp", "blueprint", "routes"]) || name == b"createFileRoute")
+}
+
+priv fn endpoint(d: [u8], t: [Token], i: u64, mut f: Facts) {
+    let tok = t[i]
+    if tok.kind == .Regex {
+        if regex_path(d[tok.start..tok.end]) is .Some(path) { f.routes.push(Endpoint { host: "", path, line: tok.line }) }
+        return
+    }
+    let text = literal(d, tok)
+    let .Some(found) = address(text) else { return }
+    let ep = Endpoint { line: tok.line, ..found }
+    let before: [u8] = if i > 0 { word(d, t, i - 1) } else { d[0..0] }
+    let after = word(d, t, i + 1)
+    let compared = before == b"=" && i > 1 && word(d, t, i - 2) == b"="
+    if ep.host.is_empty() && (compared || before == b"case" || (after == b"=" && word(d, t, i + 2) == b"=")) {
+        f.routes.push(move ep)
+        return
+    }
+    if callee_at(d, t, i) is .Some(k) {
+        let name = word(d, t, k)
+        let owner: [u8] = if k > 1 && word(d, t, k - 1) == b"." { word(d, t, k - 2) } else { d[0..0] }
+        if ep.host.is_empty() && name == b"startsWith" {
+            if ep.path.ends_with("/") { ep.path.push("*") }
+            f.routes.push(move ep)
+            return
+        }
+        if ep.host.is_empty() && serves(name, owner) {
+            f.routes.push(move ep)
+            return
+        }
+        if !ep.host.is_empty() && redirects(d, t, k) { return }
+        if !ep.host.is_empty() && ep.host != "*" && whole_value(d, t, i, false) != i && !sent(d, t, i, false) {
+            ep.kept = true
+            f.calls.push(move ep)
+            return
+        }
+        if sends(name, owner) {
+            f.calls.push(move ep)
+            return
+        }
+    }
+    if ep.host.is_empty() && before == b"=" && i > 2 && word(d, t, i - 3) == b"const" { f.consts.push(Const { name: own(word(d, t, i - 2)), path: ep.path.clone() }) }
+    let local = ep.host.is_empty() || ep.host == "*"
+    // A plain address counts when it is kept in a constant or a setting, not when it is a link on a page or a redirect.
+    let kept = (before == b"=" || before == b":") && i > 1 && !one_of(word(d, t, i - 2), ["href", "src", "xmlns", "action", "to", "cite", "content", "homepage", "Location", "location", "'Location'", "\"Location\"", "'location'", "\"location\""])
+    if (local && ep.path.starts_with("/api/")) || (!local && kept && ep.path.len() > 1) { ep.kept = !local; f.calls.push(move ep) }
+}
+
+priv fn add_env(name: [u8], mut f: Facts) {
+    if name.len() < 2 { return }
+    let s = own(name)
+    if !f.envs.contains(s) { f.envs.push(s) }
+}
+
+/// The names an `import` statement, from token `at` up to `end`, gives to values in this file.
+priv fn locals(d: [u8], t: [Token], at: u64, end: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    // Re-exports only pass things on, and a type cannot be used.
+    if word(d, t, at) != b"import" || word(d, t, at + 1) == b"type" { return out }
+    let i = at + 1
+    while i < end {
+        let w = word(d, t, i)
+        if w == b"from" && is_kind(t, i + 1, .Str) { break }
+        if w == b"type" && is_kind(t, i + 1, .Ident) && word(d, t, i + 1) != b"as" { i += 2; continue }
+        if is_kind(t, i, .Ident) && w != b"as" && word(d, t, i + 1) != b"as" { out.push(own(w)) }
+        i += 1
+    }
+    out
+}
+
+/// The names that `const x =` or `const { a, b: c } =` gives to the `require` or `import(...)` at token `at`.
+priv fn required(d: [u8], t: [Token], at: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let i = at
+    if i > 0 && word(d, t, i - 1) == b"await" { i -= 1 }
+    if i < 2 || word(d, t, i - 1) != b"=" { return out }
+    i -= 2
+    if word(d, t, i) != b"}" {
+        if is_kind(t, i, .Ident) { out.push(own(word(d, t, i))) }
+        return out
+    }
+    while i > 0 && word(d, t, i) != b"{" {
+        i -= 1
+        let after = word(d, t, i + 1)
+        if is_kind(t, i, .Ident) && (after == b"," || after == b"}") { out.push(own(word(d, t, i))) }
+    }
+    out
+}
+
+/// `name` stands for the import `import` from token `from` on, until another import binds the same name.
+priv struct Bind { name: str, import: u64, from: u64 }
+
+/// The token after the `)` that closes the bracket opened at `at`.
+priv fn past(d: [u8], t: [Token], at: u64, open: str, close: str) -> u64 {
+    let depth: u64 = 0
+    let i = at
+    while i < t.len() {
+        let w = word(d, t, i)
+        if std.bytes.eq(w, open) { depth += 1 } else if std.bytes.eq(w, close) && depth > 0 {
+            depth -= 1
+            if depth == 0 { return i + 1 }
+        }
+        i += 1
+    }
+    i
+}
+
+/// True when what ends before token `j` is called there, after any `.member` and type arguments.
+priv fn called(d: [u8], t: [Token], at: u64) -> bool {
+    let j = at
+    loop {
+        if word(d, t, j) == b"?" && word(d, t, j + 1) == b"." { j += 1 }
+        if word(d, t, j) != b"." { break }
+        // `a?.(b)` calls `a` itself.
+        if !is_kind(t, j + 1, .Ident) { j += 1; break }
+        j += 2
+    }
+    if word(d, t, j) == b"<" {
+        let k = past(d, t, j, "<", ">")
+        // Too long to be type arguments means it was a comparison.
+        if k < j + 40 { j = k }
+    }
+    word(d, t, j) == b"(" || is_kind(t, j, .Template)
+}
+
+/// True when the name at `i` is built or called there. A type never is, and neither is a name only handed on.
+priv fn used_at(d: [u8], t: [Token], i: u64) -> bool {
+    let before: [u8] = if i > 0 { word(d, t, i - 1) } else { d[0..0] }
+    // `...pg` spreads it, where `x.pg` is something else's.
+    if before == b"." && !(i > 1 && word(d, t, i - 2) == b".") { return false }
+    if before == b"function" || before == b"def" || before == b"class" { return false }
+    if before == b"new" { return true }
+    if !called(d, t, i + 1) { return false }
+    // `name() {` in a class or an object declares a method and calls nothing.
+    if word(d, t, i + 1) == b"(" && (before == b"{" || before == b"}" || before == b",") {
+        let after = word(d, t, past(d, t, i + 1, "(", ")"))
+        if after == b"{" || after == b":" { return false }
+    }
+    true
+}
+
+/// True when the `require` or `import(...)` at token `at`, closed at `close`, is called or built where it stands,
+/// as in `require('x')(key)`, `require('x').create()` or `new (await import('x')).Client()`.
+priv fn used_in_place(d: [u8], t: [Token], at: u64, close: u64) -> bool {
+    let start = at
+    let j = close + 1
+    if start > 0 && word(d, t, start - 1) == b"await" { start -= 1 }
+    // `new (require('x').Client)()` builds what the brackets hold.
+    if start > 1 && word(d, t, start - 1) == b"(" && word(d, t, start - 2) == b"new" { return true }
+    // Brackets that only group, not those of a call around it.
+    if start > 0 && word(d, t, start - 1) == b"(" && word(d, t, j) == b")" && (start < 2 || !is_kind(t, start - 2, .Ident)) {
+        start -= 1
+        j += 1
+    }
+    if start > 0 && word(d, t, start - 1) == b"new" { return true }
+    // What a promise's `then` calls is the promise, not the package.
+    if word(d, t, at) == b"import" && word(d, t, j) == b"." {
+        let next = word(d, t, j + 1)
+        if next == b"then" || next == b"catch" || next == b"finally" { return false }
+    }
+    called(d, t, j)
+}
+
+/// Notes on each import the first line that builds or calls what it gave. A name belongs to the latest import
+/// that bound it, and `binds` are in the order of the file. `skip` marks the tokens of the import lines.
+priv fn uses(d: [u8], t: [Token], binds: [Bind], skip: [(u64, u64)], mut f: Facts) {
+    if binds.len() == 0 { return }
+    let bound: Map<str, u64> = Map.new()
+    let ready: u64 = 0
+    let next: u64 = 0
+    for i in 0..t.len() {
+        while ready < binds.len() && binds[ready].from <= i { bound.insert(binds[ready].name.clone(), binds[ready].import); ready += 1 }
+        while next < skip.len() && i >= skip[next].1 { next += 1 }
+        if next < skip.len() && i >= skip[next].0 { continue }
+        if t[i].kind != .Ident { continue }
+        let .Some(k) = bound.get_cloned(own(word(d, t, i))) else { continue }
+        if f.imports[k].used == 0 && used_at(d, t, i) { f.imports[k].used = t[i].line }
+    }
+}
+
+priv fn script(d: [u8], t: [Token], mut f: Facts) {
+    let binds: Vec<Bind> = []
+    let skip: Vec<(u64, u64)> = []
+    let depth: u64 = 0
+    let i: u64 = 0
+    while i < t.len() {
+        let tok = t[i]
+        let w = d[tok.start..tok.end]
+        match tok.kind {
+            .Punct => {
+                let b = w[0]
+                if b == '{' || b == '(' || b == '[' { depth += 1 } else if (b == '}' || b == ')' || b == ']') && depth > 0 { depth -= 1 }
+            }
+            .Str | .Template | .Regex => endpoint(d, t, i, mut f)
+            .Ident => {
+                let member = i > 0 && word(d, t, i - 1) == b"."
+                if !member && (w == b"import" || w == b"require") && word(d, t, i + 1) == b"(" && is_kind(t, i + 2, .Str) {
+                    let k = f.imports.len()
+                    for n in required(d, t, i) { binds.push(Bind { name: n.clone(), import: k, from: i }) }
+                    let used = if used_in_place(d, t, i, i + 3) { tok.line } else { 0 }
+                    f.imports.push(Import { spec: literal(d, t[i + 2]), names: [], line: tok.line, used })
+                    i += 3
+                    continue
+                }
+                if !member && depth == 0 && (w == b"import" || w == b"export") {
+                    let before = f.imports.len()
+                    if module_line(d, t, i, mut f) is .Some(next) {
+                        if f.imports.len() > before { for n in locals(d, t, i, next) { binds.push(Bind { name: n.clone(), import: before, from: i }) } }
+                        skip.push((i, next))
+                        i = next
+                        continue
+                    }
+                }
+                if depth == 0 && !member { declaration(d, t, i, mut f) }
+                if compared(d, t, i) { f.compares.push(Compare { name: own(w), line: tok.line }) }
+                if w == b"env" && member {
+                    if word(d, t, i + 1) == b"." { add_env(word(d, t, i + 2), mut f) }
+                }
+            }
+        }
+        i += 1
+    }
+    uses(d, t, binds, skip, mut f)
+}
+
+/// True when the name at `i` stands on one side of `===`, or after `case`.
+priv fn compared(d: [u8], t: [Token], i: u64) -> bool {
+    (i > 1 && word(d, t, i - 1) == b"=" && word(d, t, i - 2) == b"=") || (i > 0 && word(d, t, i - 1) == b"case")
+        || (word(d, t, i + 1) == b"=" && word(d, t, i + 2) == b"=")
+}
+
+/// What the import or `export ... from` between tokens `at` and `end` takes, and the name each gets.
+priv fn taken(d: [u8], t: [Token], at: u64, end: u64) -> Vec<Local> {
+    let out: Vec<Local> = []
+    let inside = false
+    let i = at + 1
+    while i < end {
+        let w = word(d, t, i)
+        if w == b"{" { inside = true } else if w == b"}" { inside = false }
+        else if w == b"*" || (is_kind(t, i, .Ident) && !(w == b"type" && word(d, t, i + 1) != b",")) {
+            let name = if w == b"*" || inside { own(w) } else { "default" }
+            let as_other = word(d, t, i + 1) == b"as" && i + 2 < end
+            out.push(Local { name, here: own(if as_other { word(d, t, i + 2) } else { w }) })
+            if as_other { i += 2 }
+        }
+        i += 1
+    }
+    out
+}
+
+/// Reads `import ... from "x"` and `export ... from "x"` over any number of lines. Returns the token after it.
+priv fn module_line(d: [u8], t: [Token], at: u64, mut f: Facts) -> Option<u64> {
+    let names: Vec<str> = []
+    let i = at + 1
+    let line = t[at].line
+    if is_kind(t, i, .Str) {
+        f.imports.push(Import { spec: literal(d, t[i]), names, line })
+        return .Some(i + 1)
+    }
+    let first = word(d, t, i)
+    let exporting = word(d, t, at) == b"export"
+    if exporting && !(first == b"{" || first == b"*" || first == b"type") { return .None }
+    let inside = false
+    while i < t.len() && i < at + 600 {
+        let w = word(d, t, i)
+        if w == b"{" { inside = true } else if w == b"}" { inside = false } else if w == b"from" && is_kind(t, i + 1, .Str) && !inside {
+            f.imports.push(Import { spec: literal(d, t[i + 1]), names, line, locals: taken(d, t, at, i), passes: exporting })
+            return .Some(i + 2)
+        } else if is_kind(t, i, .Ident) {
+            let prev = word(d, t, i - 1)
+            if w != b"type" && w != b"as" && prev != b"as" { names.push(own(w)) }
+        } else if w == b"=" || w == b";" || w == b"(" { return .None }
+        i += 1
+    }
+    .None
+}
+
+priv fn declaration(d: [u8], t: [Token], i: u64, mut f: Facts) {
+    let w = word(d, t, i)
+    let kind = if w == b"function" { "function" } else if w == b"class" { "class" } else if w == b"interface" || w == b"type" || w == b"enum" { "type" } else if w == b"const" || w == b"let" { "const" } else { return }
+    let k = i + 1
+    if word(d, t, k) == b"*" { k += 1 }
+    if !is_kind(t, k, .Ident) || word(d, t, k) == b"enum" { return }
+    if kind == "type" && w == b"type" && !(word(d, t, k + 1) == b"=" || word(d, t, k + 1) == b"<") { return }
+    let exported = false
+    let back = i
+    while back > 0 && i - back < 4 {
+        back -= 1
+        let p = word(d, t, back)
+        if p == b"export" { exported = true; break }
+        if !(p == b"default" || p == b"async" || p == b"declare" || p == b"abstract") { break }
+    }
+    if kind == "const" {
+        let j = k + 1
+        while j < t.len() && j < k + 40 && word(d, t, j) != b"=" { j += 1 }
+        let v = word(d, t, j + 1)
+        if v == b"async" || v == b"function" || v == b"(" { kind = "function" } else if !exported { return }
+    }
+    f.symbols.push(Symbol { name: own(word(d, t, k)), kind, line: t[i].line, exported })
+}
+
+/// The binds of the Python import statement between tokens `at` and `end`, whose first import is `first`.
+priv fn python_binds(d: [u8], t: [Token], at: u64, end: u64, first: u64, mut binds: Vec<Bind>) {
+    let from = word(d, t, at) == b"from"
+    let past_import = !from
+    let part = first
+    let i = at + 1
+    let name = ""
+    let dotted_on = false
+    while i < end {
+        let w = word(d, t, i)
+        if from && !past_import { past_import = w == b"import" }
+        else if w == b"," {
+            if !name.is_empty() { binds.push(Bind { name: move name, import: part, from: at }) }
+            name = ""
+            dotted_on = false
+            if !from { part += 1 }
+        }
+        else if w == b"." { dotted_on = true }
+        else if w == b"as" { name = own(word(d, t, i + 1)); i += 1 }
+        else if is_kind(t, i, .Ident) && !dotted_on { name = own(w) }
+        else { dotted_on = false }
+        i += 1
+    }
+    if !name.is_empty() { binds.push(Bind { name: move name, import: part, from: at }) }
+}
+
+priv fn read_python(d: [u8], t: [Token], mut f: Facts) {
+    let binds: Vec<Bind> = []
+    let skip: Vec<(u64, u64)> = []
+    let i: u64 = 0
+    while i < t.len() {
+        let tok = t[i]
+        let w = d[tok.start..tok.end]
+        let first = i == 0 || t[i - 1].line != tok.line
+        let margin = tok.start == 0 || d[tok.start - 1] == '\n'
+        if tok.kind == .Str {
+            let k = i
+            while k > 0 && t[k - 1].line == tok.line { k -= 1 }
+            if word(d, t, k) == b"@" {
+                if address(literal(d, tok)) is .Some(ep) { f.routes.push(Endpoint { line: tok.line, ..ep }) }
+            } else { endpoint(d, t, i, mut f) }
+        } else if tok.kind == .Ident {
+            if first && (w == b"import" || w == b"from") {
+                let (at, before) = (i, f.imports.len())
+                i = python_import(d, t, i, mut f)
+                if f.imports.len() > before { python_binds(d, t, at, i, before, mut binds) }
+                skip.push((at, i))
+                continue
+            }
+            if margin && (w == b"def" || w == b"class" || w == b"async") {
+                let k = if w == b"async" { i + 2 } else { i + 1 }
+                let name = own(word(d, t, k))
+                let hidden = name.starts_with("_")
+                f.symbols.push(Symbol { name, kind: if w == b"class" { "class" } else { "function" }, line: tok.line, exported: !hidden })
+            }
+            if (w == b"environ" || w == b"getenv") {
+                let k = i + 1
+                while k < t.len() && k < i + 4 { if is_kind(t, k, .Str) { add_env(d[t[k].start + 1..t[k].end - 1], mut f); break }; k += 1 }
+            }
+        }
+        i += 1
+    }
+    uses(d, t, binds, skip, mut f)
+}
+
+priv fn dotted(d: [u8], t: [Token], mut i: u64) -> str {
+    let out = ""
+    let line = t[i].line
+    while i < t.len() && t[i].line == line {
+        let w = word(d, t, i)
+        if w == b"." { out.push(".") } else if is_kind(t, i, .Ident) && w != b"import" && w != b"as" && (out.is_empty() || out.ends_with(".")) { out.push(own(w)) } else { break }
+        i += 1
+    }
+    out
+}
+
+priv fn python_import(d: [u8], t: [Token], at: u64, mut f: Facts) -> u64 {
+    let line = t[at].line
+    let i = at + 1
+    if i >= t.len() { return i }
+    if word(d, t, at) == b"import" {
+        while i < t.len() && t[i].line == line {
+            let spec = dotted(d, t, mut i)
+            let here = if word(d, t, i) == b"as" { own(word(d, t, i + 1)) } else { spec.clone() }
+            if !spec.is_empty() { f.imports.push(Import { spec, names: [], line, locals: [Local { name: "*", here }] }) }
+            while i < t.len() && t[i].line == line && word(d, t, i) != b"," { i += 1 }
+            i += 1
+            if i > 0 && i - 1 < t.len() && t[i - 1].line != line { return i - 1 }
+        }
+        return i
+    }
+    let spec = dotted(d, t, mut i)
+    if word(d, t, i) != b"import" { return i }
+    i += 1
+    let names: Vec<str> = []
+    let locals: Vec<Local> = []
+    let open = word(d, t, i) == b"("
+    while i < t.len() && (open || t[i].line == line) {
+        let w = word(d, t, i)
+        if w == b")" { i += 1; break }
+        if is_kind(t, i, .Ident) && w != b"as" && word(d, t, i - 1) != b"as" {
+            names.push(own(w))
+            locals.push(Local { name: own(w), here: own(if word(d, t, i + 1) == b"as" { word(d, t, i + 2) } else { w }) })
+        } else if w == b"*" { locals.push(Local { name: "*", here: "*" }) }
+        i += 1
+    }
+    f.imports.push(Import { spec, names, line, locals })
+    i
+}

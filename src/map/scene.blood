@@ -1,0 +1,494 @@
+/// One screen of the map: the tiles at the current zoom level, the links between them and where each tile sits.
+namespace atlas.map
+
+/// Where the reader is. `prefix` narrows a box to one of its folders.
+/// `Out` is a repository cut open on its ways out, and `Repo` its whole map.
+pub enum Place { World, Out { repo: str }, Repo { repo: str }, Inside { repo: str, box_id: str, prefix: str } }
+
+@derive(Copy, Eq)
+pub enum Role { Main, Outside, Neighbour }
+
+/// What a tile or a link has to do with the chosen file. `Near` is the file itself or a direct link to it. `Far` is everything else that depends on it.
+@derive(Copy, Eq)
+pub enum Glow { Off, Near, Far }
+
+pub struct Tile {
+    id: str
+    name: str
+    sub: str
+    icon: str
+    tint: u64
+    role: Role
+    col: u64 = 0
+    row: u64 = 0
+    /// Middle of the tile's top face on the map.
+    x: f32 = 0.0
+    y: f32 = 0.0
+    /// Index of the file this tile stands for, when it is one file.
+    file: Option<u64> = .None
+    glow: Glow = .Off
+    /// Shown in place of `sub` while the tile glows.
+    say: str = ""
+    /// Drawn at half size, for what is only there to compare with.
+    small: bool = false
+}
+
+/// `two` when the tiles use each other. `back` when the link runs right to left.
+@derive(Copy)
+pub struct Wire { from: u64, to: u64, link: u64, drawn: bool, two: bool = false, back: bool = false, glow: Glow = .Off }
+
+pub struct Scene {
+    tiles: Vec<Tile> = []
+    wires: Vec<Wire> = []
+    links: Vec<atlas.code.Link> = []
+    w: f32 = CELL_W
+    h: f32 = CELL_H
+    /// Between two columns, which is the room a name has.
+    step: f32 = CELL_W
+    /// The points each link runs through, in the order of `wires`. Only a repository has them.
+    bends: Vec<Vec<(f32, f32)>> = []
+    /// Top of the strip that holds the boxes nearly everything uses.
+    band: Option<f32> = .None
+    /// What does not glow is faded.
+    traced: bool = false
+    /// Only a repository cut open has it.
+    cut: Option<Cut> = .None
+}
+
+priv const CELL_W: f32 = 236.0
+priv const CELL_H: f32 = 178.0
+
+priv const ICONS: [(str, str); 63] = [
+    ("nutrition", "fork.knife"),
+    ("sqlite", "cylinder"), ("postgres", "cylinder"), ("redis", "bolt"), ("mongo", "cylinder"), ("mysql", "cylinder"), ("supabase", "cylinder"),
+    ("github", "chevron.left.forwardslash.chevron.right"), ("discord", "bubble.left.and.bubble.right"), ("slack", "number"), ("youtube", "play.rectangle"),
+    ("claude", "sparkles"), ("openai", "sparkles"), ("storage", "internaldrive"), ("store", "internaldrive"), ("data", "cylinder"), ("db", "cylinder"),
+    ("cache", "bolt"), ("api", "arrow.left.arrow.right"), ("server", "server.rack"), ("serve", "server.rack"), ("route", "signpost.right"), ("auth", "lock"),
+    ("sync", "arrow.triangle.2.circlepath"), ("offline", "wifi.slash"), ("timer", "timer"), ("rest", "timer"), ("session", "figure.run"), ("workout", "dumbbell"),
+    ("equipment", "dumbbell"), ("plan", "calendar"), ("settings", "gearshape"), ("config", "gearshape"), ("home", "house"), ("page", "doc.richtext"),
+    ("ui", "macwindow"), ("app", "app"), ("web", "globe"), ("client", "macwindow"), ("extension", "puzzlepiece.extension"), ("domain", "cube"),
+    ("engine", "gearshape.2"), ("track", "music.note"), ("player", "play.circle"), ("library", "books.vertical"), ("book", "book"), ("cv", "person.text.rectangle"),
+    ("about", "person"), ("learn", "graduationcap"), ("practice", "pencil.and.list.clipboard"), ("study", "lamp.desk"), ("analytics", "chart.bar"), ("dictation", "mic"),
+    ("signal", "bell"), ("target", "target"), ("snapshot", "camera"), ("service", "waveform.path.ecg"), ("map", "map"), ("music", "music.note"),
+    ("agent", "bubble.left"), ("dashboard", "gauge"), ("game", "gamecontroller"), ("lib", "shippingbox"),
+]
+
+pub fn icon_for(id: str) -> str {
+    let low = std.text.ascii_lower_str(id)
+    for p in ICONS { if low.contains(p.0) { return p.1.clone() } }
+    "square.stack.3d.up"
+}
+
+/// The same name keeps its colour on every screen.
+pub fn tint_for(id: str) -> u64 {
+    let h: u64 = 7
+    for i in 0..id.len() { h = (h * 31 + id.byte(i).to_u64()) % 1_000_003 }
+    h % 8
+}
+
+pub fn tile(id: str, name: str, sub: str, icon: str, role: Role) -> Tile {
+    Tile { id: id.clone(), name: name.clone(), sub: sub.clone(), icon: if icon.is_empty() { icon_for(id) } else { icon.clone() }, tint: tint_for(id), role }
+}
+
+pub fn plural(n: u64, one: str) -> str { if n == 1 { "1 $one" } else { "$n ${one}s" } }
+
+pub fn index_of(s: Scene, id: str) -> Option<u64> {
+    for i in 0..s.tiles.len() { if s.tiles[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn outside(mut s: Scene, id: str) -> u64 {
+    if index_of(s, id) is .Some(i) { return i }
+    if id.starts_with("@") {
+        let name = id[1..id.len()].clone()
+        s.tiles.push(tile(id, name, if name.contains(".") { "Website" } else { "Outside service" }, "", .Outside))
+    } else if atlas.code.whole_of(id) is .Some(repo) {
+        // Its colour and icon are those it has on the overview.
+        let t = tile(repo, repo, "in $repo", "", .Neighbour)
+        t.id = id.clone()
+        s.tiles.push(move t)
+    } else {
+        let cut = id.find(":") ?? id.len()
+        let repo = id[0..cut].clone()
+        let name = if cut < id.len() { atlas.code.title(id[cut + 1..id.len()].clone()) } else { repo.clone() }
+        s.tiles.push(tile(id, name, "in $repo", "", .Neighbour))
+    }
+    s.tiles.len() - 1
+}
+
+priv fn wire(mut s: Scene, mut seen: Map<str, u64>, from: u64, to: u64, l: atlas.code.Link) {
+    if from == to { return }
+    let before = s.links.len()
+    let at = atlas.code.add_link(mut s.links, mut seen, s.tiles[from].id.clone(), s.tiles[to].id.clone(), l.kind, l.uses)
+    if s.links.len() > before { s.wires.push(Wire { from, to, link: at, drawn: true }) }
+    if s.links[at].label.is_empty() { s.links[at].label = l.label.clone() }
+}
+
+pub fn repo_at(repos: [atlas.code.Repo], name: str) -> Option<u64> {
+    for i in 0..repos.len() { if repos[i].name == name { return .Some(i) } }
+    .None
+}
+
+/// Whether the overview has any way out to tell about.
+pub fn any_way_out(repos: [atlas.code.Repo]) -> bool {
+    for r in repos { if !r.ways.is_empty() { return true } }
+    false
+}
+
+/// Whether a repository opens cut open: it has a way out that the code or an agent shows.
+priv fn leads_out(repos: [atlas.code.Repo], name: str) -> bool {
+    if blank(repos, name) { return false }
+    if repo_at(repos, name) is .Some(i) { for w in repos[i].ways { if !w.steps.is_empty() { return true } } }
+    false
+}
+
+/// What opening a repository shows first.
+pub fn front(repos: [atlas.code.Repo], name: str) -> Place {
+    if leads_out(repos, name) { .Out { repo: name.clone() } } else { .Repo { repo: name.clone() } }
+}
+
+/// True when a repository has boxes and every one is hidden, so that its screen would be empty.
+pub fn blank(repos: [atlas.code.Repo], name: str) -> bool {
+    if repo_at(repos, name) is .Some(r) { return !repos[r].boxes.is_empty() && repos[r].shown() == 0 }
+    false
+}
+
+/// `at`, or the overview when its repository has nothing left to show.
+priv fn landing(repos: [atlas.code.Repo], move at: Place) -> Place {
+    let empty = match at {
+        .World => false
+        .Out { repo } => blank(repos, repo)
+        .Repo { repo } => blank(repos, repo)
+        .Inside { repo, .. } => blank(repos, repo)
+    }
+    if empty { .World } else { move at }
+}
+
+/// Where a reader has to go instead of `at`, when what it shows is no longer shown.
+priv fn way_out(repos: [atlas.code.Repo], at: Place) -> Option<Place> {
+    if at is .Repo { repo } { if blank(repos, repo) { return .Some(.World) } }
+    if at is .Out { repo } {
+        if blank(repos, repo) || repo_at(repos, repo).is_none() { return .Some(.World) }
+        if !leads_out(repos, repo) { return .Some(.Repo { repo: repo.clone() }) }
+    }
+    if at is .Inside { repo, box_id, prefix } {
+        let .Some(r) = repo_at(repos, repo) else { return .Some(.World) }
+        if repos[r].shown() == 0 { return .Some(.World) }
+        for b in repos[r].boxes {
+            if b.id != box_id || b.hidden { continue }
+            if prefix.is_empty() { return .None }
+            for f in b.files { if repos[r].files[f].path.starts_with("$prefix/") { return .None } }
+            // Its files went to another box, and this one still has others.
+            return .Some(.Inside { repo: repo.clone(), box_id: box_id.clone(), prefix: "" })
+        }
+        return .Some(.Repo { repo: repo.clone() })
+    }
+    .None
+}
+
+pub fn build(repos: [atlas.code.Repo], cross: [atlas.code.Link], at: Place) -> Scene {
+    if at is .Repo { repo } {
+        let .Some(r) = repo_at(repos, repo) else { return Scene {} }
+        let s = boxes(repos[r], cross)
+        arrange(mut s)
+        return s
+    }
+    if at is .Out { repo } {
+        let .Some(r) = repo_at(repos, repo) else { return Scene {} }
+        return lay_out_cut(repos, r)
+    }
+    let s = match at {
+        .World => world(repos, cross)
+        .Out { .. } => Scene {}
+        .Repo { .. } => Scene {}
+        .Inside { repo, box_id, prefix } => if repo_at(repos, repo) is .Some(r) { inside(repos[r], box_id, prefix) } else { Scene {} }
+    }
+    thin(mut s)
+    grid(mut s)
+    s
+}
+
+priv fn world(repos: [atlas.code.Repo], cross: [atlas.code.Link]) -> Scene {
+    let s = Scene {}
+    let seen: Map<str, u64> = Map.new()
+    for r in repos { s.tiles.push(tile(r.name, r.name, "${plural(r.files.len(), "file")} · ${plural(r.shown(), "box").replace("boxs", "boxes")}", "", .Main)) }
+    for l in cross {
+        let from_cut = l.from.find(":") ?? l.from.len()
+        let to_cut = l.to.find(":") ?? l.to.len()
+        let from = l.from[0..from_cut].clone()
+        let to = l.to[0..to_cut].clone()
+        if index_of(s, from) is .Some(a) { if index_of(s, to) is .Some(b) { wire(mut s, mut seen, a, b, l) } }
+    }
+    for i in 0..repos.len() {
+        for l in repos[i].links {
+            // A plain website is a detail of one repository; a named service is worth seeing from here.
+            if l.to.starts_with("@") && !l.to.contains(".") { let b = outside(mut s, l.to); wire(mut s, mut seen, i, b, l) }
+        }
+    }
+    s
+}
+
+priv fn boxes(r: atlas.code.Repo, cross: [atlas.code.Link]) -> Scene {
+    let s = Scene {}
+    let seen: Map<str, u64> = Map.new()
+    for b in r.boxes {
+        if b.hidden { continue }
+        let sub = if b.sub.is_empty() { plural(b.files.len(), "file") } else { b.sub.clone() }
+        s.tiles.push(tile(b.id, b.name, sub, b.icon, .Main))
+    }
+    for l in r.links {
+        let a = if index_of(s, l.from) is .Some(i) { i } else { continue }
+        let known = index_of(s, l.to)
+        if known.is_none() && !l.to.starts_with("@") { continue }
+        let b = known ?? outside(mut s, l.to)
+        wire(mut s, mut seen, a, b, l)
+    }
+    let mine = "${r.name}:"
+    for l in cross {
+        if l.from.starts_with(mine) {
+            let id = l.from[mine.len()..l.from.len()].clone()
+            if index_of(s, id) is .Some(a) { let b = outside(mut s, l.to); wire(mut s, mut seen, a, b, l) }
+        } else if l.to.starts_with(mine) {
+            let id = l.to[mine.len()..l.to.len()].clone()
+            if index_of(s, id) is .Some(b) { let a = outside(mut s, l.from); wire(mut s, mut seen, a, b, l) }
+        }
+    }
+    s
+}
+
+priv const MAX_FILES: u64 = 24
+
+/// Tile of a file inside a box: the file itself, or its folder when the box holds too many files.
+priv fn cell_of(path: str, base: str, folders: bool) -> str {
+    let start = if base.is_empty() { 0 } else { base.len() + 1 }
+    if !folders || start >= path.len() { return path.clone() }
+    let rest = path[start..path.len()].clone()
+    let cut = rest.find("/") ?? rest.len()
+    path[0..start + cut].clone()
+}
+
+/// Longest folder every file shares.
+pub fn common_dir(paths: [str]) -> str {
+    if paths.len() == 0 { return "" }
+    let base = atlas.code.parent(paths[0])
+    for p in paths { while !base.is_empty() && !p.starts_with("$base/") { base = atlas.code.parent(base) } }
+    base
+}
+
+priv fn inside(r: atlas.code.Repo, box_id: str, prefix: str) -> Scene {
+    let s = Scene {}
+    let seen: Map<str, u64> = Map.new()
+    let ix: Option<u64> = .None
+    for i in 0..r.boxes.len() { if r.boxes[i].id == box_id { ix = .Some(i) } }
+    let .Some(at) = ix else { return s }
+    let mine: Vec<u64> = []
+    for f in r.boxes[at].files { if prefix.is_empty() || r.files[f].path.starts_with("$prefix/") { mine.push(f) } }
+    let base = common_dir(mine.map() { f => r.files[f].path.clone() })
+    let folders = mine.len() > MAX_FILES
+    let tile_of: Map<u64, u64> = Map.new()
+    for f in mine {
+        let path = r.files[f].path.clone()
+        let id = cell_of(path, base, folders)
+        let t = if index_of(s, id) is .Some(i) { i } else {
+            let name = atlas.code.name_of(id)
+            // Two files called the same get their folder in front, as in `lib/save.ts`.
+            for g in mine {
+                if name == atlas.code.name_of(id) && r.files[g].path != id && atlas.code.name_of(r.files[g].path) == name && id == path {
+                    let up = atlas.code.parent(id)
+                    if !up.is_empty() { name = "${atlas.code.name_of(up)}/$name" }
+                }
+            }
+            let t = tile(id, name, "", "", .Main)
+            if id == path {
+                t.file = .Some(f)
+                t.icon = "doc.text"
+                let facts = r.files[f].facts
+                t.sub = if !facts.routes.is_empty() { "serves ${plural(facts.routes.len(), "route")}" } else { plural(facts.lines, "line") }
+            } else { t.icon = "folder" }
+            s.tiles.push(move t)
+            s.tiles.len() - 1
+        }
+        tile_of.insert(f, t)
+    }
+    for i in 0..s.tiles.len() {
+        if s.tiles[i].file.is_some() { continue }
+        let n: u64 = 0
+        for f in mine { if tile_of.lookup(f) == .Some(i) { n += 1 } }
+        s.tiles[i].sub = plural(n, "file")
+    }
+    for w in r.wires {
+        let a = tile_of.lookup(w.from)
+        let b = tile_of.lookup(w.to)
+        if a.is_none() && b.is_none() { continue }
+        let link = atlas.code.Link { from: "", to: "", kind: w.kind, label: "", uses: w.uses.clone(), count: 1 }
+        let from = if a is .Some(i) { i } else { near(mut s, r, w.from) }
+        let to = if b is .Some(i) { i } else { near(mut s, r, w.to) }
+        wire(mut s, mut seen, from, to, link)
+    }
+    for f in mine {
+        for u in r.files[f].services {
+            let link = atlas.code.Link { from: "", to: "", kind: .Service, label: "", uses: [], count: 1 }
+            let to = outside(mut s, u)
+            wire(mut s, mut seen, tile_of.lookup(f) ?? 0, to, link)
+        }
+    }
+    s
+}
+
+/// The tile of the neighbouring box that holds file `f`.
+priv fn near(mut s: Scene, r: atlas.code.Repo, f: u64) -> u64 {
+    let b = r.boxes[r.files[f].box_ix]
+    if index_of(s, b.id) is .Some(i) { return i }
+    s.tiles.push(tile(b.id, b.name, "nearby box", b.icon, .Neighbour))
+    s.tiles.len() - 1
+}
+
+/// Gives the tiles from `first` on a free place on the grid, so the others stay where they are.
+priv fn seat(mut s: Scene, first: u64) {
+    let cols = (s.w / CELL_W + 0.5).to_u64()
+    let rows = (s.h / CELL_H + 0.5).to_u64()
+    for i in first..s.tiles.len() {
+        let free: Option<(u64, u64)> = .None
+        while free.is_none() {
+            for c in 0..cols {
+                for r in 0..rows {
+                    let taken = false
+                    for k in 0..i { if s.tiles[k].col == c && s.tiles[k].row == r { taken = true } }
+                    if !taken && free.is_none() { free = .Some((c, r)) }
+                }
+            }
+            if free.is_none() { if cols > rows * 2 { rows += 1 } else { cols += 1 } }
+        }
+        let (c, r) = free ?? (0, 0)
+        sit(mut s, i, c, r)
+    }
+    if first < s.tiles.len() { s.w = cols.to_f32() * CELL_W; s.h = rows.to_f32() * CELL_H }
+}
+
+priv fn sit(mut s: Scene, i: u64, col: u64, row: u64) {
+    s.tiles[i].col = col
+    s.tiles[i].row = row
+    s.tiles[i].x = (col.to_f32() + 0.5) * CELL_W
+    s.tiles[i].y = (row.to_f32() + 0.5) * CELL_H - 14.0
+}
+
+/// Leaves out an import that a longer chain of imports already shows, so the picture stays readable. Hovering brings it back.
+priv fn thin(mut s: Scene) {
+    let n = s.tiles.len()
+    let out: Vec<Vec<u64>> = []
+    for _ in 0..n { out.push([]) }
+    for w in s.wires { out[w.from].push(w.to) }
+    for k in 0..s.wires.len() {
+        let w = s.wires[k]
+        let l = s.links[w.link]
+        if l.kind != .Import || !l.label.is_empty() { continue }
+        let seen: Vec<bool> = []
+        for _ in 0..n { seen.push(false) }
+        let stack: Vec<u64> = []
+        for m in out[w.from] { if m != w.to && m != w.from && !seen[m] { seen[m] = true; stack.push(m) } }
+        while !stack.is_empty() && !seen[w.to] {
+            let m = stack[stack.len() - 1]
+            stack.truncate(stack.len() - 1)
+            for next in out[m] { if next != w.from && !seen[next] { seen[next] = true; stack.push(next) } }
+        }
+        if seen[w.to] {
+            s.wires[k].drawn = false
+            // Take it out of the search too, so two links in a loop cannot hide each other.
+            let kept: Vec<u64> = []
+            for m in out[w.from] { if m != w.to { kept.push(m) } }
+            out[w.from] = move kept
+        }
+    }
+}
+
+/// Steps from an entry point, ignoring links that run back into a loop.
+priv fn ranks(s: Scene) -> Vec<u64> {
+    let n = s.tiles.len()
+    let rank: Vec<u64> = []
+    for _ in 0..n { rank.push(0) }
+    for _ in 0..n {
+        let moved = false
+        for w in s.wires {
+            if rank[w.to] < rank[w.from] + 1 && rank[w.from] + 1 < n && !leads(s, w.to, w.from) { rank[w.to] = rank[w.from] + 1; moved = true }
+        }
+        if !moved { break }
+    }
+    rank
+}
+
+priv fn leads(s: Scene, from: u64, to: u64) -> bool {
+    let seen: Set<u64> = Set.new()
+    let stack: Vec<u64> = [from]
+    while !stack.is_empty() {
+        let m = stack[stack.len() - 1]
+        stack.truncate(stack.len() - 1)
+        if m == to { return true }
+        if !seen.insert(m) { continue }
+        for w in s.wires { if w.from == m && !seen.contains(w.to) { stack.push(w.to) } }
+    }
+    false
+}
+
+priv fn gap(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
+
+/// Length of the drawn links, plus a price for running through another tile's row or column.
+priv fn cost(s: Scene, at: [u64], rows: u64) -> u64 {
+    let total: u64 = 0
+    for w in s.wires {
+        if !w.drawn { continue }
+        let dc = gap(at[w.from] / rows, at[w.to] / rows)
+        let dr = gap(at[w.from] % rows, at[w.to] % rows)
+        total += dc * dc * 3 + dr * dr * 2 + 2
+        if dr == 0 && dc > 1 { total += 14 }
+        if dc == 0 && dr > 1 { total += 14 }
+        if dc > 1 && dr > 0 { total += 12 }
+        if at[w.to] / rows < at[w.from] / rows { total += 5 }
+    }
+    total
+}
+
+/// Puts tiles on a grid that reads left to right, then swaps pairs while that shortens the links.
+priv fn grid(mut s: Scene) {
+    let n = s.tiles.len()
+    if n == 0 { return }
+    let rows: u64 = 1
+    while rows * rows * 2 < n { rows += 1 }
+    if n > 3 && rows < 2 { rows = 2 }
+    let cols = (n + rows - 1) / rows
+    let rank = ranks(s)
+    let order: Vec<u64> = []
+    for i in 0..n { order.push(i) }
+    order.sort_by() { a, b =>
+        let c = rank[a].cmp(rank[b])
+        if c == .Equal { a.cmp(b) } else { c }
+    }
+    // Every slot of the grid, with empty ones at the end so tiles can move into them.
+    let at: Vec<u64> = []
+    for _ in 0..n { at.push(0) }
+    for k in 0..n { at[order[k]] = k }
+    let holder: Vec<u64> = []
+    for _ in 0..rows * cols { holder.push(n) }
+    for i in 0..n { holder[at[i]] = i }
+    let now = cost(s, at, rows)
+    for _ in 0..12 {
+        let better = false
+        for a in 0..holder.len() {
+            for b in a + 1..holder.len() {
+                let x = holder[a]
+                let y = holder[b]
+                if x == n && y == n { continue }
+                if x < n { at[x] = b }
+                if y < n { at[y] = a }
+                let then = cost(s, at, rows)
+                if then < now { now = then; holder[a] = y; holder[b] = x; better = true } else {
+                    if x < n { at[x] = a }
+                    if y < n { at[y] = b }
+                }
+            }
+        }
+        if !better { break }
+    }
+    for i in 0..n { sit(mut s, i, at[i] / rows, at[i] % rows) }
+    s.w = cols.to_f32() * CELL_W
+    s.h = rows.to_f32() * CELL_H
+}

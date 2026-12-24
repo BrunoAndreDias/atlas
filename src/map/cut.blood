@@ -1,0 +1,233 @@
+/// A repository cut open: only the boxes on its ways out, the box that reaches a service opened to show its files,
+/// and the services outside its edge.
+namespace atlas.map
+
+/// Between columns, and between the lanes that the ways run in.
+priv const STEP: f32 = 190.0
+priv const CUT_LANE: f32 = 180.0
+/// Room above the first lane for the name of the repository.
+priv const HEADROOM: f32 = 180.0
+
+/// A box that is opened, drawn around the tiles of its files.
+pub struct Group { name: str, tint: u64, x: f32, y: f32, w: f32, h: f32 }
+
+/// What the cutaway knows beyond its tiles and links. `ways` has a bit for each way out that a link or a tile is on,
+/// and none for a link from another repository.
+pub struct Cut {
+    /// Boxes that lead nowhere outside, and so are left out.
+    hidden: u64 = 0
+    boxes: u64 = 0
+    /// Width and height of the repository's frame. The services stand beyond its width.
+    edge: f32 = 0.0
+    tall: f32 = 0.0
+    groups: Vec<Group> = []
+    /// In the order of the wires.
+    ways: Vec<u64> = []
+    words: Vec<str> = []
+    /// The bits of each tile, in the order of the tiles.
+    on: Vec<u64> = []
+    /// The wires of each way, first step first.
+    runs: Vec<Vec<u64>> = []
+    /// The colour of each way.
+    tints: Vec<u64> = []
+}
+
+/// A tile before it has a place: the file it stands for, or else the whole of its box.
+priv struct Node { file: Option<u64> = .None, box_ix: u64 = 0, service: str = "", ways: u64 = 0, rank: u64 = 0 }
+
+priv fn bit(i: u64) -> u64 { 1u64 << (i % 64) }
+
+priv fn find(nodes: [Node], n: Node) -> Option<u64> {
+    for i in 0..nodes.len() {
+        let o = nodes[i]
+        if o.service != n.service || o.file != n.file { continue }
+        if !n.service.is_empty() || n.file.is_some() || o.box_ix == n.box_ix { return .Some(i) }
+    }
+    .None
+}
+
+/// True when the links already run from `from` to `to`, so that one more back again would close a loop.
+priv fn runs_to(edges: [(u64, u64)], from: u64, to: u64) -> bool {
+    let seen: Set<u64> = Set.new()
+    let stack: Vec<u64> = [from]
+    while !stack.is_empty() {
+        let m = stack.pop() ?? 0
+        if m == to { return true }
+        if !seen.insert(m) { continue }
+        for e in edges { if e.0 == m && !seen.contains(e.1) { stack.push(e.1) } }
+    }
+    false
+}
+
+priv fn lay_out_cut(repos: [atlas.code.Repo], at: u64) -> Scene {
+    let s = Scene {}
+    let r = repos[at]
+    let cut = Cut { boxes: r.shown() }
+    // A box that reaches a service shows the files on the way instead of one tile.
+    let open: Set<u64> = Set.new()
+    for w in r.ways { for step in w.steps { if step.door { open.insert(step.box_ix) } } }
+    let nodes: Vec<Node> = []
+    let edges: Vec<(u64, u64)> = []
+    let used: Set<u64> = Set.new()
+    for i in 0..r.ways.len() {
+        let w = r.ways[i]
+        let run: Vec<u64> = []
+        let last: Option<u64> = .None
+        let said = ""
+        for k in 0..w.steps.len() + 1 {
+            let n = if k == w.steps.len() { Node { service: w.service.clone() } } else {
+                let step = w.steps[k]
+                used.insert(step.box_ix)
+                if open.contains(step.box_ix) && step.file.is_some() { Node { file: step.file, box_ix: step.box_ix } } else { Node { box_ix: step.box_ix } }
+            }
+            let to = if find(nodes, n) is .Some(j) { j } else { nodes.push(move n); nodes.len() - 1 }
+            nodes[to].ways = nodes[to].ways | bit(i)
+            if last is .Some(from) && from != to {
+                let e: Option<u64> = .None
+                for j in 0..edges.len() { if edges[j].0 == from && edges[j].1 == to { e = .Some(j) } }
+                let j = if e is .Some(j) { j } else {
+                    edges.push((from, to))
+                    cut.ways.push(0)
+                    cut.words.push("")
+                    edges.len() - 1
+                }
+                cut.ways[j] = cut.ways[j] | bit(i)
+                let word = if k == w.steps.len() { w.verb.clone() } else { said.clone() }
+                if (word.starts_with("/") && word != "/") || k == w.steps.len() { cut.words[j] = move word }
+                run.push(j)
+            }
+            last = .Some(to)
+            said = if k < w.steps.len() { w.steps[k].note.clone() } else { "" }
+        }
+        cut.runs.push(move run)
+        cut.tints.push(tint_for(w.service))
+    }
+    cut.hidden = if cut.boxes > used.len() { cut.boxes - used.len() } else { 0 }
+
+    // Columns read left to right, each box after what leads to it, and the services last.
+    for _ in 0..nodes.len() {
+        let moved = false
+        for e in edges {
+            if nodes[e.1].rank < nodes[e.0].rank + 1 && nodes[e.0].rank + 1 < nodes.len() && !runs_to(edges, e.1, e.0) { nodes[e.1].rank = nodes[e.0].rank + 1; moved = true }
+        }
+        if !moved { break }
+    }
+    let last: u64 = 0
+    for n in nodes { if n.service.is_empty() && n.rank > last { last = n.rank } }
+    // Columns stand far enough apart for the longest path, and the services for the longest word of the last link.
+    let (path, verb): (u64, u64) = (0, 0)
+    for j in 0..edges.len() {
+        let n = cut.words[j].len()
+        if nodes[edges[j].1].service.is_empty() { if n > path { path = n } }
+        else if n > verb { verb = n }
+    }
+    let step = clamp(140.0 + 11.0 * path.to_f32(), STEP, 340.0)
+    let gap = clamp(95.0 + 11.0 * verb.to_f32(), 170.0, 340.0)
+    cut.edge = 100.0 + last.to_f32() * step + 110.0
+
+    // A tile stands level with the middle of the ways it is on.
+    let ys: Vec<f32> = []
+    for n in nodes {
+        let sum: f32 = 0.0
+        let count: f32 = 0.0
+        for i in 0..r.ways.len() { if n.ways & bit(i) != 0 { sum += i.to_f32(); count += 1.0 } }
+        ys.push(HEADROOM + (if count > 0.0 { sum / count } else { 0.0 }) * CUT_LANE)
+    }
+    for i in 0..nodes.len() { if !nodes[i].service.is_empty() { nodes[i].rank = last + 1 } }
+    // Two tiles of one column never share a place.
+    for i in 0..nodes.len() {
+        let moved = true
+        while moved {
+            moved = false
+            for j in 0..i { if nodes[j].rank == nodes[i].rank && (ys[i] - ys[j]).abs() < 150.0 { ys[i] = ys[j] + 150.0; moved = true } }
+        }
+    }
+
+    let h: f32 = HEADROOM
+    for i in 0..nodes.len() {
+        let n = nodes[i]
+        let t = if !n.service.is_empty() {
+            let name = n.service[1..n.service.len()].clone()
+            let t = tile(n.service, name, "Outside service", "", .Outside)
+            t.x = cut.edge + gap
+            t
+        } else {
+            let b = r.boxes[n.box_ix]
+            let t = if n.file is .Some(f) {
+                let name = atlas.code.name_of(r.files[f].path)
+                let t = tile(r.files[f].path, name, r.files[f].does, "doc.text", .Main)
+                t.file = .Some(f)
+                t.tint = tint_for(name)
+                t
+            } else {
+                tile(b.id, b.name, if b.sub.is_empty() { plural(b.files.len(), "file") } else { b.sub.clone() }, b.icon, .Main)
+            }
+            t.x = 100.0 + n.rank.to_f32() * step
+            t
+        }
+        t.col = n.rank
+        t.y = ys[i]
+        if ys[i] > h { h = ys[i] }
+        s.tiles.push(move t)
+        cut.on.push(n.ways)
+    }
+    for j in 0..edges.len() {
+        s.links.push(atlas.code.Link { from: s.tiles[edges[j].0].id.clone(), to: s.tiles[edges[j].1].id.clone(), kind: .Import, label: cut.words[j].clone(), uses: [], count: 1 })
+        s.wires.push(Wire { from: edges[j].0, to: edges[j].1, link: j, drawn: true })
+    }
+
+    for b in 0..r.boxes.len() {
+        if !open.contains(b) { continue }
+        let (left, right, top, low): (f32, f32, f32, f32) = (100_000.0, 0.0, 100_000.0, 0.0)
+        // What is written under the lowest files needs a little more room.
+        let said: f32 = 0.0
+        for i in 0..nodes.len() {
+            if nodes[i].file.is_none() || nodes[i].box_ix != b { continue }
+            left = std.num.min(left, s.tiles[i].x); right = std.num.max(right, s.tiles[i].x)
+            top = std.num.min(top, s.tiles[i].y); low = std.num.max(low, s.tiles[i].y)
+        }
+        for t in s.tiles { if t.file.is_some() && t.y == low && !t.sub.is_empty() && t.x >= left && t.x <= right { said = 14.0 } }
+        if right > 0.0 { cut.groups.push(Group { name: r.boxes[b].name.clone(), tint: tint_for(r.boxes[b].id), x: left - 88.0, y: top - 92.0, w: right - left + 176.0, h: low - top + 176.0 + said }) }
+    }
+
+    others(repos, at, mut s, mut cut)
+    s.w = cut.edge + gap + 110.0
+    // A repository beside a service in the middle stands further out than the services do.
+    for t in s.tiles { if t.x + 60.0 > s.w { s.w = t.x + 60.0 } }
+    cut.tall = std.num.max(h + 130.0, 340.0)
+    // Room below the frame for the button that shows the whole map.
+    s.h = cut.tall + 70.0
+    s.step = step
+    s.cut = .Some(move cut)
+    s
+}
+
+/// Other repositories that use the same services, small beside each one: above the first, below the last.
+priv fn others(repos: [atlas.code.Repo], at: u64, mut s: Scene, mut cut: Cut) {
+    let r = repos[at]
+    for i in 0..r.ways.len() {
+        let service = r.ways[i].service.clone()
+        let .Some(to) = index_of(s, service) else { continue }
+        let peers: Vec<str> = []
+        for o in 0..repos.len() {
+            if o == at || peers.len() >= 2 { continue }
+            for w in repos[o].ways { if w.service == service && !peers.contains(repos[o].name) { peers.push(repos[o].name.clone()) } }
+        }
+        let (x, y) = (s.tiles[to].x, s.tiles[to].y)
+        for k in 0..peers.len() {
+            // One tile for each service it shares, so no line has to cross the other services to get there.
+            let t = tile(peers[k], peers[k], "", "", .Neighbour)
+            t.small = true
+            let spread = (k.to_f32() - (peers.len() - 1).to_f32() / 2.0) * 110.0
+            // One in the middle would run into its neighbours above or below, so those go further out.
+            if i == 0 { t.x = x + spread; t.y = y - 130.0 }
+            else if i + 1 == r.ways.len() { t.x = x + spread; t.y = y + 160.0 }
+            else { t.x = x + 130.0; t.y = y + spread * 0.7 }
+            s.tiles.push(move t)
+            cut.on.push(0)
+            s.wires.push(Wire { from: s.tiles.len() - 1, to, link: 0, drawn: true })
+            cut.ways.push(0)
+            cut.words.push("")
+        }
+    }
+}

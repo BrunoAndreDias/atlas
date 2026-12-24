@@ -1,0 +1,36 @@
+namespace atlas.agent
+
+priv fn src(path: str, text: str) -> atlas.code.Source { atlas.code.Source { path: path.clone(), bytes: std.bytes.of_str(text) } }
+/// `app` uses `ui`, `ui` uses `cart`, and `log` uses nothing. In `cart`, `low` and `cart` use each other.
+priv fn layered(notes: str) -> atlas.code.Repo needs { std.tasks.Tasks } {
+    let n = atlas.notes.Notes {}
+    let _ = atlas.notes.apply(mut n, notes)
+    atlas.code.build("shop", "/shop", atlas.code.Tree { sources: [
+        src("app/main.ts", "import { page } from '../ui/page'\nimport { log } from '../log/log'"),
+        src("ui/page.ts", "import { pay } from '../cart/cart'\nimport { log } from '../log/log'\nexport const page = 1"),
+        src("ui/other.ts", "export const other = 1"),
+        src("cart/cart.ts", "import { low } from './low'\nexport const pay = 1"),
+        src("cart/low.ts", "import { pay } from './cart'\nexport const low = 1"),
+        src("cart/free.ts", "import { log } from '../log/log'"),
+        src("log/log.ts", "export const log = 1"),
+    ] }, n)
+}
+priv fn file_of(r: atlas.code.Repo, path: str) -> u64 {
+    for f in 0..r.files.len() { if r.files[f].path == path { return f } }
+    99
+}
+
+test "an agent reads the same answer as text" {
+    provide { std.tasks.PoolTasks } {
+        assert detail_text(layered(""), "cart/low.ts") == "cart/low.ts: 3 dependents, 1 direct\ncart/cart.ts\napp 1 of 1\nui 1 of 2\ncart 1 of 3\n"
+    }
+}
+test "a dependent in a hidden box is counted, and neither listed nor lit" {
+    provide { std.tasks.PoolTasks } {
+        let all = [layered("hide app")]
+        assert detail_text(all[0], "cart/low.ts") == "cart/low.ts: 3 dependents, 1 direct\ncart/cart.ts\nui 1 of 2\ncart 1 of 3\n1 in hidden boxes\n"
+        assert detail_text(all[0], "log/log.ts") == "log/log.ts: 3 dependents, 3 direct\nui/page.ts\ncart/free.ts\nui 1 of 2\ncart 1 of 3\n1 in hidden boxes, 1 direct\n"
+        assert detail_text(all[0], "app/main.ts") == "No box app/main.ts in shop.\n"
+        for w in all[0].wires { assert !all[0].files[w.from].hidden && !all[0].files[w.to].hidden }
+    }
+}

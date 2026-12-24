@@ -1,0 +1,264 @@
+namespace atlas.map
+
+priv fn repo(name: str, files: [(str, str)]) -> atlas.code.Repo needs { std.tasks.Tasks } {
+    let sources: Vec<atlas.code.Source> = []
+    for f in files { sources.push(atlas.code.Source { path: f.0.clone(), bytes: std.bytes.of_str(f.1) }) }
+    atlas.code.build(name, "/$name", atlas.code.Tree { sources: move sources }, atlas.notes.Notes {})
+}
+
+priv fn app_shop() -> atlas.code.Repo needs { std.tasks.Tasks } {
+    repo("shop", [("src/app/main.ts", "import { a } from '../cart/cart'"), ("src/cart/cart.ts", "export const a = 1")])
+}
+
+priv fn till() -> atlas.code.Repo needs { std.tasks.Tasks } { repo("till", [("a/a.ts", "")]) }
+
+/// Lets every movement finish.
+priv fn settle(mut n: Nav) {
+    for _ in 0..3 { n.now += 3_000_000_000; n.land() }
+}
+
+/// On the map of `shop`, at rest, with the changes so far taken.
+priv fn opened() -> Nav needs { std.tasks.Tasks } {
+    let n = Nav.new()
+    n.load([app_shop(), till()])
+    n.show(.Repo { repo: "shop" }, .None)
+    settle(mut n)
+    let _ = screens(mut n)
+    n
+}
+
+priv fn seen(n: Nav) -> Frame { n.frame(n.now, 1200.0, 700.0) }
+
+priv fn repo_shown(n: Nav) -> str { match n.place() { .World => "", .Out { repo } => repo.clone(), .Repo { repo } => repo.clone(), .Inside { repo, .. } => repo.clone() } }
+
+priv fn moving(n: Nav) -> bool { n.wait_ms().is_some() }
+
+priv fn named_tile(n: Nav, id: str) -> u64 {
+    for i in 0..n.scene().tiles.len() { if n.scene().tiles[i].id == id { return i } }
+    n.scene().tiles.len()
+}
+
+priv fn roll(mut n: Nav, dy: f32, times: u64) {
+    for _ in 0..times { n.now += 16_000_000; n.land(); n.wheel(0.0, dy, 600.0, 350.0, 1200.0, 700.0) }
+}
+
+priv fn opened_inside(c: Change) -> bool { if c is .Opened { screen } { screen.inside } else { false } }
+
+priv fn turned(c: Change) -> bool { c is .Turned { .. } }
+
+/// The changes of screen among the changes, without the arrivals.
+priv fn screens(mut n: Nav) -> Vec<Change> {
+    let out: Vec<Change> = []
+    for c in move n.changes() { match move c { .Arrived { .. } => {}, other => out.push(move other) } }
+    out
+}
+
+test "opening a place draws two screens until it has arrived, and reports the screen" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let n = opened()
+        assert !moving(n)
+        n.show(.Inside { repo: "shop", box_id: "cart", prefix: "" }, .None)
+        let changes = screens(mut n)
+        assert changes.len() == 1 && opened_inside(changes[0])
+        assert n.changes().is_empty()
+        assert n.wait_ms() is .Some(ms) && ms > 1 && seen(n).boards.len() == 2
+        settle(mut n)
+        assert !moving(n) && seen(n).depth.is_none() && seen(n).boards.len() == 1
+        assert n.place() is .Inside { .. } && repo_shown(n) == "shop"
+    }
+}
+test "a tile that holds something opens, and a file does not" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let n = opened()
+        assert n.enter(named_tile(n, "cart"))
+        settle(mut n)
+        assert n.place() is .Inside { box_id, .. } && box_id == "cart"
+        assert !n.enter(named_tile(n, "src/cart/cart.ts"))
+        assert !moving(n)
+    }
+}
+test "the tile under a point is found once the screen is at rest" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let n = opened()
+        let i = named_tile(n, "cart")
+        let (mx, my) = spot(n.scene().tiles[i])
+        let (x, y) = seen(n).sight.to(mx, my)
+        assert n.tile_at(seen(n).sight, x, y) == .Some(i)
+        assert n.tile_at(seen(n).sight, 1.0, 1.0).is_none()
+        assert n.enter(i)
+        assert n.tile_at(seen(n).sight, x, y).is_none()
+    }
+}
+test "Escape turns a tile that is opening back, and says so" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let n = opened()
+        assert n.enter(named_tile(n, "cart"))
+        let _ = screens(mut n)
+        n.now += 200_000_000
+        n.land()
+        assert n.back(false, false) == .Moved
+        let changes = screens(mut n)
+        assert changes.len() == 1 && turned(changes[0])
+        settle(mut n)
+        assert n.place() is .Repo { .. } && screens(mut n).is_empty()
+    }
+}
+test "Escape leaves what the caller has open to the caller" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let n = opened()
+        assert n.back(true, false) == .Over
+        assert n.back(false, true) == .Under
+        assert !moving(n) && n.place() is .Repo { .. }
+        assert n.back(false, false) == .Moved
+        settle(mut n)
+        assert n.place() is .World && seen(n).came == .Some(0)
+    }
+}
+test "a second Escape on the way out opens the next level when the first has arrived" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let n = opened()
+        assert n.enter(named_tile(n, "cart"))
+        settle(mut n)
+        let _ = screens(mut n)
+        let _ = n.back(false, false)
+        let _ = n.back(false, false)
+        assert screens(mut n).len() == 1
+        settle(mut n)
+        assert screens(mut n).len() == 1 && n.place() is .World
+    }
+}
+test "the wheel goes out one screen, and a touch of it comes back" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let n = opened()
+        assert n.enter(named_tile(n, "cart"))
+        settle(mut n)
+        let _ = screens(mut n)
+        roll(mut n, 10.0, 1)
+        settle(mut n)
+        let changes = screens(mut n)
+        assert n.place() is .Inside { .. }
+        assert changes.len() == 2 && !turned(changes[0]) && turned(changes[1])
+        roll(mut n, 60.0, 30)
+        settle(mut n)
+        assert n.place() is .Repo { .. }
+    }
+}
+test "zoom, pan, drag and the sideways wheel move the camera, and fit brings it home" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let n = opened()
+        let home = seen(n).camera
+        let moves = n.moves()
+        n.zoom(1.35)
+        settle(mut n)
+        assert seen(n).camera.z > 1.3 && n.moves() > moves
+        n.pan(50.0, 0.0)
+        settle(mut n)
+        assert seen(n).camera.x == home.x + 50.0
+        n.drag(100.0, 0.0, 1200.0, 700.0)
+        let dragged = seen(n).camera.x
+        assert dragged < home.x + 50.0
+        n.wheel(100.0, 0.0, 600.0, 350.0, 1200.0, 700.0)
+        assert seen(n).camera.x > dragged
+        n.fit()
+        settle(mut n)
+        let back = seen(n).camera
+        assert back.x == home.x && back.z == 1.0
+    }
+}
+test "zooming out of a screen that fits goes up a level" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let n = opened()
+        n.zoom(0.74)
+        settle(mut n)
+        assert n.place() is .World
+    }
+}
+test "reading the code again says where the tile to keep is now" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let n = opened()
+        let cart = named_tile(n, "cart")
+        n.load([app_shop(), till()])
+        n.reread(.None, .Some(cart))
+        let same = screens(mut n)
+        assert same.len() == 1 && same[0] is .Reread { kept, .. } && kept == .Some(cart)
+        assert !moving(n)
+        n.load([repo("shop", [("src/app/main.ts", "")]), till()])
+        n.reread(.None, .Some(cart))
+        let fewer = screens(mut n)
+        assert fewer.len() == 1 && fewer[0] is .Reread { kept: gone, .. } && gone.is_none()
+        assert moving(n)
+        settle(mut n)
+        n.load([till()])
+        n.reread(.None, .None)
+        let left = screens(mut n)
+        assert left.len() == 1 && left[0] is .Opened { .. } && n.place() is .World && !moving(n)
+    }
+}
+
+priv fn cart_light(n: Nav) -> Option<Light> {
+    let .Some(f) = n.repos[0].file_at("src/cart/cart.ts") else { return .None }
+    .Some(Light { repo: "shop", reach: walk(n.repos[0], f) })
+}
+
+test "a light marks the screens of its repository, and is let go on arriving in another" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let n = opened()
+        n.light(cart_light(n))
+        let drawn = screens(mut n)
+        assert drawn.len() == 1 && drawn[0] is .Redrawn { .. } && n.scene().traced
+        n.up()
+        settle(mut n)
+        assert n.place() is .World && !n.scene().traced
+        n.show(.Repo { repo: "shop" }, .None)
+        settle(mut n)
+        assert !n.scene().traced
+    }
+}
+test "a light that changes on the way draws the screen again on arrival, and turning back says so" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let n = opened()
+        assert n.enter(named_tile(n, "cart"))
+        let _ = screens(mut n)
+        n.light(cart_light(n))
+        let during = screens(mut n)
+        assert during.len() == 1 && moving(n)
+        n.now += 100_000_000
+        let _ = n.back(false, false)
+        let back = screens(mut n)
+        assert back.len() == 1 && back[0] is .Turned { stale, .. } && stale
+        settle(mut n)
+        let after = screens(mut n)
+        assert after.len() == 1 && after[0] is .Redrawn { .. }
+    }
+}
+priv fn saving(name: str) -> atlas.code.Repo needs { std.tasks.Tasks } {
+    repo(name, [("src/app/main.ts", "import { save } from '../db/db'"), ("src/db/db.ts", "import 'node:sqlite'\nexport const save = 1")])
+}
+
+test "a box of another repository, opened from a cutaway, goes back to its own whole map" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let n = Nav.new()
+        n.load([saving("shop"), saving("blog")])
+        n.show(.Out { repo: "shop" }, .None)
+        settle(mut n)
+        n.show(.Inside { repo: "blog", box_id: "db", prefix: "" }, .None)
+        settle(mut n)
+        n.up()
+        settle(mut n)
+        assert n.place() is .Repo { repo } && repo == "blog"
+    }
+}
+test "a box opened through a file of the cutaway closes back into that file" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let n = Nav.new()
+        n.load([saving("shop")])
+        n.show(.Out { repo: "shop" }, .None)
+        settle(mut n)
+        assert n.enter(named_tile(n, "src/db/db.ts"))
+        settle(mut n)
+        n.up()
+        assert n.place() is .Out { .. }
+        let .Some(t) = n.trip else { assert false; return }
+        assert t.tile == .Some(named_tile(n, "src/db/db.ts"))
+    }
+}

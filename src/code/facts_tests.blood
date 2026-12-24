@@ -1,0 +1,250 @@
+namespace atlas.code
+
+priv fn ts(src: str) -> Facts { facts_of(.Script, std.bytes.of_str(src)) }
+priv fn py(src: str) -> Facts { facts_of(.Python, std.bytes.of_str(src)) }
+
+test "an import over several lines keeps its names" {
+    let f = ts("import {\n  save,\n  type Track,\n  load as open,\n} from './api'\nimport './x.css'\nexport * from \"./y\"\nconst z = await import('./z')")
+    assert f.imports.len() == 4
+    assert f.imports[0].spec == "./api"
+    assert std.text.join(f.imports[0].names, ",") == "save,Track,load"
+    assert f.imports[3].spec == "./z"
+}
+test "exports and plain functions are declared, local constants are not" {
+    let f = ts("export const save = (a: string) => 1\nconst hidden = 3\nexport default async function run() { function inner() {} }\nexport type T = { a: 1 }\nclass K {}")
+    assert std.text.join(f.symbols.map() { s => "${s.kind} ${s.name} ${s.exported}" }, "|") == "function save true|function run true|type T true|class K false"
+}
+test "requests and routes are told apart" {
+    let f = ts(r"if (path === '/api/list') {} fetch(`${base}/api/item/${id}?x=1`); app.get('/health', h); request<{ ok: true }>('/api/save'); if (/^\/api\/lists\/([^/]+)$/.test(p)) {} fetch('https://api.github.com/repos')")
+    assert std.text.join(f.routes.map() { e => e.path.clone() }, " ") == "/api/list /health /api/lists/*"
+    assert std.text.join(f.calls.map() { e => "${e.host}${e.path}" }, " ") == "*/api/item/* /api/save api.github.com/repos"
+}
+test "settings are listed once" {
+    let f = ts("process.env.PORT; process.env.PORT; import.meta.env.VITE_URL")
+    assert std.text.join(f.envs, " ") == "PORT VITE_URL"
+}
+test "python imports, routes, requests and settings" {
+    let f = py("import os, json as j\nfrom .store import (\n  save,\n  load as l,\n)\n@app.get(\"/items\")\ndef items():\n    return requests.get(\"http://localhost:9000/api/x\")\nKEY = os.environ[\"API_KEY\"]\nclass Box:\n    def inner(self): pass\n")
+    assert std.text.join(f.imports.map() { m => "${m.spec}:${std.text.join(m.names, "+")}" }, " ") == "os: json: .store:save+load"
+    assert f.routes.len() == 1 && f.routes[0].path == "/items"
+    assert f.calls.len() == 1 && f.calls[0].host == "localhost:9000"
+    assert std.text.join(f.envs, " ") == "API_KEY"
+    assert std.text.join(f.symbols.map() { s => s.name.clone() }, " ") == "items Box"
+}
+test "a part stuck to the end of a whole host is not part of its name" {
+    for c in [("https://api.github.com*/x", "api.github.com"), ("http://localhost*/x", "localhost"), ("https://api.*/x", "api.*"), ("http://192.168.1.*/x", "192.168.1.*"), ("https://*/x", "*")] {
+        assert address(c.0) is .Some(e) && e.host == c.1
+    }
+}
+test "an import remembers the first line that uses it, and a type or a hand-on is no use" {
+    for c in [
+        ("import Database from 'better-sqlite3'\nlet a: Database\nconst db = new Database('x')", 3u64),
+        ("import { DatabaseSync as Db } from 'node:sqlite'\n\nexport const open = () => new Db('x')", 3u64),
+        ("import * as pg from 'pg'\nfunction f(c: pg.Client) {}\nconst p = new pg.Pool()", 3u64),
+        ("const { Client } = require('pg')\nmodule.exports = { db: Client.connect() }", 2u64),
+        ("const redis = await import('redis')\nother.redis()\nredis.createClient()", 3u64),
+        ("import type { Client } from 'pg'\nconst c = Client()", 0u64),
+        ("import { type Pool } from 'pg'\nconst c = Pool()", 0u64),
+        ("import pg from 'pg'\nexport default pg\nexport { pg }\nstart(pg)", 0u64),
+    ] {
+        let f = facts_of(.Script, std.bytes.of_str(c.0))
+        assert f.imports[0].used == c.1
+    }
+    for c in [
+        ("import redis\n\ndef f(r: redis.Redis):\n    return redis.Redis()", 4u64),
+        ("from redis import Redis as R\nclient = R()", 2u64),
+        ("from redis import (\n    Redis,\n)\ndef f(r: Redis): pass", 0u64),
+    ] {
+        let f = facts_of(.Python, std.bytes.of_str(c.0))
+        assert f.imports[0].used == c.1
+    }
+}
+
+/// The line that first uses each import of `source`, in order.
+priv fn used_lines(lang: Lang, source: str) -> str {
+    let f = facts_of(lang, std.bytes.of_str(source))
+    std.text.join(f.imports.map() { m => "${m.used}" }, " ")
+}
+
+test "a use is a real call or construction, never a type" {
+    for c in [
+        "import redis\n\ndef client() -> redis.Redis:\n    return redis.Redis()",
+        "import redis\nfrom typing import Optional\ndef f(c: Optional[redis.Redis]): pass\nredis.Redis()",
+    ] {
+        assert used_lines(.Python, c).ends_with("4") || used_lines(.Python, c).starts_with("4")
+    }
+    for c in [
+        "import pg from 'pg'\nconst m: Map<string, pg.Pool> = new Map()\nnew pg.Pool()",
+        "import pg from 'pg'\n\nconst p = globalThis.db as pg.Pool\nnew pg.Pool()",
+        "import pg from 'pg'\nconst p = {} satisfies pg.Pool\nnew pg.Pool()",
+        "import pg from 'pg'\nclass Db implements pg.Client {}\nnew pg.Pool()",
+        "import pg from 'pg'\nconst P = pg.Pool\nconst o = { redis() {}, pg() {} }\nnew pg.Pool()",
+    ] {
+        let f = facts_of(.Script, std.bytes.of_str(c))
+        assert f.imports[0].used == f.lines + 1
+    }
+}
+
+test "a require or import that is called where it stands is the use" {
+    for c in [
+        "const stripe = require('stripe')(key)\n\nstripe.charges.create()",
+        "const sql = require('postgres')(process.env.DB)\nsql.end()",
+        "const client = require('redis').createClient(url)\nclient.on('error', log)",
+        "const db = new (require('ioredis'))()\ndb.get()",
+        "const pool = new (require('pg').Pool)()\npool.query()",
+        "const c = (await import('redis')).createClient()\nc.on()",
+    ] {
+        assert used_lines(.Script, c) == "1"
+    }
+    // Called later, or only handed on.
+    assert used_lines(.Script, "const { Pool } = require('pg')\n\nnew Pool()") == "3"
+    assert used_lines(.Script, "const make = require('redis').createClient\nwrap(require('pg'))\n  .then()") == "0 0"
+    assert used_lines(.Script, "import('redis').then(start)") == "0"
+}
+
+test "a name counts for the import that binds it there" {
+    let two = "async function a() {\n const client = await import('redis')\n client.createClient()\n}\nasync function b() {\n const client = await import('pg')\n new client.Pool()\n}"
+    assert used_lines(.Script, two) == "3 7"
+    assert used_lines(.Python, "def a():\n    import redis as c\n    c.Redis()\ndef b():\n    import asyncpg as c\n    c.connect()") == "3 6"
+    assert used_lines(.Python, "import redis\nredis = redis.Redis()") == "2"
+}
+
+test "what only looks like a new meaning of a name does not hide its use" {
+    for (c, line) in [
+        ("import Redis from 'ioredis'\nregister(Redis)\napp.get('/', async () => {\n  new Redis()\n})", "4"),
+        ("let Database\ntry {\n  Database = require('better-sqlite3')\n} catch {}\nconst db = new Database('x.db')", "5"),
+        ("let Database\nDatabase = require('better-sqlite3')\n\n\nconst db = new Database('x.db')", "5"),
+        ("import Redis from 'ioredis'\nlet client: Redis = null as any\nexport function get() { return new Redis() }", "3"),
+    ] {
+        assert used_lines(.Script, c) == line
+    }
+    for (c, line) in [
+        ("try:\n    import redis\nexcept ImportError:\n    redis = None\n\nclient = redis.Redis()", "6"),
+        ("import redis\n\ndef make_app():\n    return App(redis=redis.from_url(URL))", "4"),
+        ("import redis\napp = App(\n    redis=None,\n    cache=redis.Redis(),\n)", "4"),
+    ] {
+        assert used_lines(.Python, c) == line
+    }
+}
+/// The outside addresses a file asks, and in brackets those it only keeps, each with its line.
+priv fn asked(f: Facts) -> str {
+    std.text.join(f.calls.map() { c => if c.kept { "(${c.host}${c.path}:${c.line})" } else { "${c.host}${c.path}:${c.line}" } }, " ")
+}
+test "an address is followed through its names to the request" {
+    assert asked(ts("function make({\n base = 'https://i.ytimg.com/vi',\n}: Options) {\n  fetch(`$${base}/$${id}/a.jpg`)\n}")) == "(i.ytimg.com/vi:2) i.ytimg.com/vi/*/a.jpg:4"
+    assert asked(ts("const URL_A = 'https://api.x.com/v1/list'\n\nawait doFetch(URL_A)")) == "api.x.com/v1/list:3"
+    assert asked(ts("class C {\n base = 'https://api.x.com'\n get() { return fetch(this.base + '/a') }\n}")) == "api.x.com/:3"
+    assert asked(ts("const b = 'https://api.x.com'\nfetch(`$${b}/api/list`)")) == "api.x.com/api/list:2"
+    assert asked(py("API = 'https://api.x.com'\ndef go():\n    return requests.get(f'{API}/users')")) == "api.x.com/users:3"
+}
+test "an address that is a link or a redirect is not asked" {
+    assert asked(ts("const web = options.web ?? 'https://github.com'\nconst page = `$${web}/$${name}`")) == ""
+    assert asked(ts("res.writeHead(302, { Location: `https://i.ytimg.com/vi/$${id}.jpg` })\nres.writeHead(302, { 'Location': 'https://i.ytimg.com/vi/x' })")) == ""
+    assert asked(ts("NextResponse.redirect(new URL('https://i.ytimg.com/vi/x'))\nconst u = 'https://i.ytimg.com'\nResponse.redirect(new URL(u))")) == ""
+    assert asked(ts("const x = { url: 'https://github.com/me' }")) == "(github.com/me:1)"
+    // The same name in two functions is two addresses.
+    assert asked(ts("function a() { const url = 'https://github.com/me' }\nfunction b(url) { fetch(url) }")) == "(github.com/me:1)"
+    assert asked(py("def a():\n    url = 'https://github.com/me'\ndef b(url):\n    requests.get(url)")) == "(github.com/me:2)"
+    assert asked(ts("let url = 'https://github.com/me'\nurl = next()\nfetch(url)")) == "(github.com/me:1)"
+}
+test "a name holds only in the function, class or block it belongs to" {
+    let kept = "(github.com/me:1)"
+    assert asked(ts("function Footer({ url = 'https://github.com/me' }) { return url }\nexport function load(url) { return fetch(url) }")) == kept
+    assert asked(ts("const url = 'https://github.com/me'\nexport const load = (url: string): Promise<{ ok: boolean }> => fetch(url)")) == kept
+    assert asked(ts("const url = 'https://github.com/me'\nlist.map(url => fetch(url))")) == kept
+    assert asked(ts("const url = 'https://github.com/me'\nfunction a() { const url = next(); fetch(url) }")) == kept
+    assert asked(ts("const url = 'https://github.com/me'\nfunction a(url) { }\nfetch(url)")) == "github.com/me:3"
+    assert asked(ts("class A { base = 'https://github.com/me' }\nclass B { get() { return fetch(this.base) } }")) == kept
+    assert asked(py("class A:\n    base = 'https://github.com/me'\nclass B:\n    def get(self):\n        requests.get(self.base)")) == "(github.com/me:2)"
+}
+test "a default, a member and a name set in a block reach the request" {
+    assert asked(ts("function a({ base = 'https://api.x.com' }: { base?: string } = {}): Promise<void> {\n  fetch(`$${base}/a`)\n}")) == "api.x.com/a:2"
+    assert asked(ts("const { base = 'https://api.x.com' } = options\nfunction a() { fetch(`$${base}/a`) }")) == "api.x.com/a:2"
+    assert asked(ts("class C {\n constructor(base = 'https://api.x.com') { this.base = base }\n get() { return fetch(`$${this.base}/a`) }\n}")) == "api.x.com/a:3"
+    assert asked(ts("let url\nif (a) { url = 'https://api.x.com/b' }\nfetch(url)")) == "api.x.com/b:3"
+    assert asked(ts("const a = (url = 'https://api.x.com/b') =>\n fetch(url)")) == "api.x.com/b:2"
+}
+test "python addresses in a class, around an inner function and by keyword are asked" {
+    assert asked(py("class C:\n    BASE = 'https://api.x.com/v1'\n    def name(self): pass\n    def get(self): return requests.get(self.BASE + '/users')")) == "api.x.com/v1:4"
+    assert asked(py("def a():\n    url = 'https://api.x.com/v1'\n    def b(): pass\n    requests.get(url)")) == "api.x.com/v1:4"
+    assert asked(py("url = 'https://api.x.com/v1'\nrequests.get(url=url)")) == "api.x.com/v1:2"
+    assert asked(py("requests.get(params=p, url='https://api.x.com/v1')")) == "api.x.com/v1:1"
+}
+test "an arrow, a choice and a long class header do not lose a request" {
+    assert asked(ts("const url = 'https://api.x.com/v1'\nconst clean = url => url.trim()\nfetch(url)")) == "api.x.com/v1:3"
+    assert asked(ts("const API = 'https://api.x.com/v1'\nasync function load(demo) { const r = !demo ? await fetch(API) : { ok: false }; return r }")) == "api.x.com/v1:2"
+    assert asked(ts("const API = 'https://api.x.com/v1'\nswitch (a) { case b(API): { fetch(API) } }")) == "api.x.com/v1:2"
+    for head in ["class Api extends Client<{ id: string }>", "class Api extends Mixin(Base)", "class Api<T extends Record<string, () => void>> extends Base<T> implements A, B, C, D, E, F, G, H"] {
+        assert asked(ts("$head {\n base = 'https://api.x.com'\n get() { return fetch(`$${this.base}/a`) }\n}")) == "api.x.com/a:3"
+    }
+    assert asked(ts("const API = 'https://api.x.com'\nfunction get(base = API) { return fetch(`$${base}/users`) }")) == "api.x.com/users:2"
+}
+test "a name that is taken out of something else hides the address further out" {
+    let kept = "(github.com/me:1)"
+    let url = "const url = 'https://github.com/me'\n"
+    assert asked(ts("${url}function load(url: string): Promise<Record<string, unknown>> { return fetch(url) }")) == kept
+    assert asked(ts("${url}const b = a ? 1 : 2\nfunction load(url: string): Promise<void> { return fetch(url) }")) == kept
+    assert asked(ts("${url}function load(opts) { const { url } = opts; return fetch(url) }")) == kept
+    assert asked(ts("${url}function load(opts) { const [url] = opts; return fetch(url) }")) == kept
+    assert asked(ts("${url}function load(opts) { const { a: url = next() } = opts; return fetch(url) }")) == kept
+    assert asked(py("url = 'https://github.com/me'\ndef load(p):\n    url, x = p\n    requests.get(url)")) == kept
+    assert asked(py("url = 'https://github.com/me'\ndef load(p):\n    for i, url in p:\n        requests.get(url, timeout=3)")) == kept
+    assert asked(py("url = 'https://github.com/me'\nrequests.get(url, timeout=3)")) == "github.com/me:2"
+}
+test "the body of a python class uses its own names, and its methods do not" {
+    assert asked(py("class A:\n    BASE = 'https://api.x.com'\n    USERS = f'{BASE}/users'\n    def get(self): return requests.get(self.USERS)")) == "api.x.com/users:4"
+    assert asked(py("class A:\n    BASE = 'https://github.com/me'\n    def get(self): return requests.get(BASE)")) == "(github.com/me:2)"
+    assert asked(py("API = 'https://api.x.com/v1'\ndef get(base=API):\n    requests.get(base)")) == "api.x.com/v1:3"
+}
+test "a URL object is an address, and asks only when it is sent" {
+    assert asked(ts("const me = new URL('https://github.com/me').href")) == "(github.com/me:1)"
+    assert asked(ts("const url = new URL('https://api.x.com/login')\nreturn NextResponse.redirect(url)")) == "(api.x.com/login:1)"
+    assert asked(ts("const url = new URL('https://api.x.com/v1')\nurl.searchParams.set('a', b)\nawait fetch(url)")) == "api.x.com/v1:3"
+    assert asked(ts("const url = new URL('https://api.x.com/v1')\nfetch(url.toString())")) == "api.x.com/v1:2"
+    assert asked(ts("const API = 'https://api.x.com/v1'\nconst url = new URL(API)\nfetch(url.href)")) == "api.x.com/v1:3"
+    assert asked(ts("fetch(new URL('https://api.x.com/v1'))")) == "api.x.com/v1:1"
+}
+test "an address is followed through a class, an object and a choice" {
+    assert asked(ts("class Gh {\n private static readonly BASE = 'https://api.x.com'\n get() { return fetch(`$${Gh.BASE}/a`) }\n}\nfetch(Gh.BASE)")) == "api.x.com/a:3 api.x.com/:5"
+    assert asked(ts("class Gh {\n BASE = 'https://api.x.com'\n}\nfetch(Gh.BASE)")) == ""
+    assert asked(ts("class Gh {\n #base = 'https://api.x.com'\n get() { return fetch(`$${this.#base}/a`) }\n all() { return fetch(this.#base) }\n}")) == "api.x.com/a:3 api.x.com/:4"
+    assert asked(py("class Gh:\n    BASE = 'https://api.x.com'\nrequests.get(f'{Gh.BASE}/a')\ndef go(): return requests.get(Gh.BASE)")) == "api.x.com/a:3 api.x.com/:4"
+    assert asked(ts("export const config: Config = { port: 1, api: { base: 'https://api.x.com' } } as const\nfunction go() { fetch(`$${config.api.base}/a`) }\nfetch(config.api.base)")) == "api.x.com/a:2 api.x.com/:3"
+    assert asked(ts("const API = 'https://api.x.com'\nconst config = { base: API }\nconst b = config.base\nfetch(b)")) == "api.x.com/:4"
+    assert asked(ts("class C {\n config = { base: 'https://api.x.com' }\n get() { return fetch(this.config.base) }\n}")) == "api.x.com/:3"
+    for choice in ["dev ? 'http://localhost:3000' : 'https://api.x.com'", "dev ? 'https://api.x.com' : 'http://localhost:3000'", "env.MODE === 'dev' ? 'http://localhost:3000' : (a || b) ? 'https://api.x.com' : 'https://eu.x.com'"] {
+        assert asked(ts("const API = $choice\nfetch(`$${API}/a`)")) == "api.x.com/a:2"
+        assert asked(ts("const c = { port: 1, base: $choice }\nfetch(`$${c.base}/a`)")) == "api.x.com/a:2"
+    }
+    assert asked(ts("fetch(dev ? 'http://localhost:3000' : 'https://api.x.com')")) == "localhost:3000/:1 api.x.com/:1"
+    assert asked(py("API = 'http://localhost:3000' if dev else 'https://api.x.com'\nrequests.get(API)")) == "api.x.com/:2"
+}
+test "an object or a class that means something else hides its members" {
+    let c = "const c = { base: 'https://api.x.com' }\n"
+    assert asked(ts("${c}function go(c) { fetch(c.base) }")) == ""
+    assert asked(ts("${c}function go() { const c = next(); fetch(c.base) }")) == ""
+    assert asked(ts("${c}other().c.base; fetch(other.c.base)")) == ""
+    assert asked(ts("let c = { base: 'https://api.x.com' }\nc.base = next()\nfetch(c.base)")) == ""
+    assert asked(py("BASE = 'https://api.x.com'\nmake(url=BASE)\nrequests.get(url)")) == ""
+}
+test "a client asks the address it was made for" {
+    let f = ts("const api = axios.create({ timeout: 1, baseURL: 'https://api.x.com/v1' })\napi.get<User>('/user')\napi.post(`/user/$${id}`, {})\napi.get(path)\napi.get('https://other.com/x')\napp.get('/user', h)")
+    assert asked(f) == "api.x.com/v1:4 other.com/x:5 api.x.com/v1/user:2 api.x.com/v1/user/*:3"
+    assert f.routes.len() == 1 && f.routes[0].line == 6
+    assert asked(ts("const API = 'https://api.x.com'\nclass C {\n http = axios.create({ baseURL: API })\n get() { return this.http.get('/user') }\n}")) == "api.x.com/user:4"
+    assert asked(ts("const api = ky.extend({ prefixUrl: 'https://api.x.com' })\napi('user')")) == "api.x.com/user:2"
+    assert asked(py("http = httpx.Client(timeout=1, base_url='https://api.x.com')\nhttp.get('/user')")) == "api.x.com/user:2"
+}
+test "an address is followed through shorthand, brackets, a choice in the call and a with" {
+    assert asked(ts("const API = 'https://api.x.com'\nconst config = { port: 1, API }\nfetch(config.API)")) == "api.x.com/:3"
+    for call in ["dev ? API : 'http://localhost'", "API ?? other", "API || other"] { assert asked(ts("const API = 'https://api.x.com'\nfetch($call)")).contains("api.x.com/:2") }
+    assert asked(py("API = 'https://api.x.com'\nrequests.get(API or other)")) == "api.x.com/:2"
+    assert asked(py("API = (\n    'https://api.x.com'\n    if PROD\n    else 'http://localhost'\n)\nrequests.get(API)")) == "api.x.com/:6"
+    assert asked(py("async def go():\n    async with httpx.AsyncClient(base_url='https://api.x.com') as client:\n        await client.get('/user')")) == "api.x.com/user:3"
+}
+test "a client or an object that is replaced loses its address, and one set in a function does not" {
+    assert asked(ts("let api = axios.create({ baseURL: 'https://api.x.com' })\napi = mock()\napi.get('/user')")) == ""
+    assert asked(ts("let c = { base: 'https://api.x.com' }\nc = load()\nfetch(c.base)")) == ""
+    assert asked(ts("const api = axios.create({ baseURL: 'https://old.com' })\napi.defaults.baseURL = 'https://api.x.com'\napi.get('/user')")) == "api.x.com/user:3"
+    assert asked(ts("const c = { base: 'https://api.x.com' }\nfunction set(u) { c.base = u; fetch(c.base) }\nfetch(c.base)")) == "api.x.com/:3"
+}

@@ -4,13 +4,13 @@ namespace atlas
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
         let args = std.os.args()
-        let home = atlas.work.home()
+        let home = atlas.store.home()
         let verb = if args.len() > 0 { args[0].clone() } else { "" }
         try {
-            if verb == "mcp" { atlas.mcp.serve(home)?; return 0 }
+            if verb == "mcp" { atlas.agent.serve(home)?; return 0 }
             if verb == "add" && args.len() > 1 {
                 for i in 1..args.len() {
-                    match atlas.mcp.write(home, "", "repo ${args[i]}") {
+                    match atlas.agent.write(home, "", "repo ${args[i]}") {
                         .Ok(t) => std.sys.Stdio.write_out(t)?
                         .Err(e) => { std.sys.Stdio.eprintln(e); return 1 }
                     }
@@ -18,13 +18,10 @@ pub fn main() -> u8 {
                 return 0
             }
             if verb == "map" {
-                if args.len() == 1 { std.sys.Stdio.write_out(atlas.report.repos(atlas.work.load_all(home)))?; return 0 }
-                for p in atlas.work.places(home) {
-                    if p.name == args[1] {
-                        let r = atlas.work.load(home, p)
-                        std.sys.Stdio.write_out(if args.len() > 2 && args[2] == "ways" { atlas.report.ways(r) } else if args.len() > 2 { atlas.report.detail(r, args[2]) } else { atlas.report.repo(r) })?
-                        return 0
-                    }
+                if args.len() == 1 { std.sys.Stdio.write_out(atlas.agent.repos_text(atlas.store.load_all(home)))?; return 0 }
+                if atlas.store.load_named(home, args[1]) is .Some(r) {
+                    std.sys.Stdio.write_out(if args.len() > 2 && args[2] == "ways" { atlas.agent.ways_text(r) } else if args.len() > 2 { atlas.agent.detail_text(r, args[2]) } else { atlas.agent.repo_text(r) })?
+                    return 0
                 }
                 std.sys.Stdio.eprintln("No repo ${args[1]} on the map.")
                 return 1
@@ -32,23 +29,21 @@ pub fn main() -> u8 {
             // A box that is hidden or gone has no page, for a picture as for the text.
             let from: u64 = if verb == "picture" { 2 } else { 1 }
             if (verb == "picture" || verb == "open") && args.len() > from + 1 && !args[from + 1].starts_with("changes:") {
-                for p in atlas.work.places(home) {
-                    if p.name != args[from] { continue }
-                    if atlas.report.no_page(atlas.work.load(home, p), args[from + 1]) is .Some(why) { std.sys.Stdio.eprintln(why.trim()); return 1 }
+                if atlas.store.load_named(home, args[from]) is .Some(r) {
+                    if atlas.agent.no_page(r, args[from + 1]) is .Some(why) { std.sys.Stdio.eprintln(why.trim()); return 1 }
                 }
             }
             if verb == "" || verb == "open" { return atlas.window.open(home, place_of(args, 1), "", []) }
-            if verb == "drive" { return atlas.drive.run(home) }
+            if verb == "drive" { return atlas.window.drive(home) }
             if verb == "picture" && args.len() > 1 {
                 let last = args[args.len() - 1].clone()
                 let changes = args.len() > 3 && last.starts_with("changes:")
                 if changes {
                     let path = last[8..last.len()].clone()
-                    let found = false
-                    for p in atlas.work.places(home) { if p.name == args[2] { found = atlas.work.load(home, p).file_at(path).is_some() } }
+                    let found = if atlas.store.load_named(home, args[2]) is .Some(r) { r.file_at(path).is_some() } else { false }
                     if !found { std.sys.Stdio.eprintln("No file $path in ${args[2]} on the map."); return 1 }
                 }
-                let first: Vec<atlas.app.Msg> = []
+                let first: Vec<atlas.window.Msg> = []
                 // The overview with a repository pointed at.
                 if args.len() == 3 && args[2].starts_with("ways:") {
                     return atlas.window.open(home, .Out { repo: args[2][5..args[2].len()].clone() }, args[1], move first)
@@ -66,7 +61,7 @@ pub fn main() -> u8 {
     }
 }
 
-priv fn place_of(args: [str], from: u64) -> atlas.scene.Place {
+priv fn place_of(args: [str], from: u64) -> atlas.map.Place {
     if args.len() > from + 1 { return .Inside { repo: args[from].clone(), box_id: args[from + 1].clone(), prefix: "" } }
     if args.len() > from { return .Repo { repo: args[from].clone() } }
     .World

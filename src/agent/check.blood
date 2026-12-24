@@ -1,0 +1,201 @@
+/// Finds the lines an agent wrote about boxes that are not there, so nothing is saved that the map cannot show.
+namespace atlas.agent
+
+/// Another repository and the packages it publishes.
+priv struct Other { name: str, packages: Vec<str> = [] }
+/// Ends outside this repository. `boxes` is every `repo:box` there is, and `repos` the other repositories.
+priv struct Far { boxes: Vec<str> = [], repos: Vec<Other> = [] }
+/// Each stage judges its own lines against a map built without the lines refused before it.
+@derive(Copy, Eq)
+priv enum Stage { Paths, Boxes, Links }
+priv struct Sifted { keep: str = "", bad: Vec<str> = [] }
+
+/// Changes needed to turn one word into the other, ignoring case.
+priv fn distance(left: str, right: str) -> u64 {
+    let a = std.text.ascii_lower_str(left)
+    let b = std.text.ascii_lower_str(right)
+    let row: Vec<u64> = []
+    for j in 0..b.len() + 1 { row.push(j) }
+    for i in 0..a.len() {
+        let diagonal = row[0]
+        row[0] = i + 1
+        for j in 0..b.len() {
+            let above = row[j + 1]
+            let swap = diagonal + (if a.byte(i) == b.byte(j) { 0u64 } else { 1u64 })
+            row[j + 1] = std.num.min(swap, std.num.min(above, row[j]) + 1)
+            diagonal = above
+        }
+    }
+    row[b.len()]
+}
+
+priv fn nearest(word: str, options: [str]) -> Option<str> {
+    let best: Option<str> = .None
+    let least = std.num.max(1u64, word.len() / 3) + 1
+    for o in options {
+        let d = distance(word, o)
+        if d < least { least = d; best = .Some(o.clone()) }
+    }
+    best
+}
+
+priv fn missing(what: str, id: str, options: [str]) -> str {
+    if nearest(id, options) is .Some(o) { "no $what $id, did you mean $o?" } else { "no $what $id" }
+}
+
+priv fn seen(r: atlas.code.Repo) -> Vec<str> {
+    let out: Vec<str> = []
+    for b in r.boxes { if !b.hidden { out.push(b.id.clone()) } }
+    out
+}
+
+/// The same service in other capitals, which the map would draw a second time.
+priv fn twin(id: str, names: [str]) -> Option<str> {
+    for s in names { if s != id && std.text.ascii_lower_str(s) == std.text.ascii_lower_str(id) { return .Some("the map already has $s, use that name") } }
+    .None
+}
+
+/// Why `id` is not a box on this map, or `.None` when it is one.
+priv fn box_problem(r: atlas.code.Repo, id: str) -> Option<str> {
+    for b in r.boxes {
+        if b.id == id {
+            if b.files.is_empty() { return .Some("box $id owns no files") }
+            return if b.hidden { .Some("box $id is hidden") } else { .None }
+        }
+    }
+    for b in r.boxes { if !b.hidden && std.text.ascii_lower_str(b.name) == std.text.ascii_lower_str(id) { return .Some("no box $id, did you mean ${b.id}?") } }
+    .Some(missing("box", id, seen(r)))
+}
+
+/// Why box `from` has no link to the whole repository `name`: a link there stands for an import of a package it publishes.
+priv fn whole_problem(r: atlas.code.Repo, far: Far, from: str, name: str) -> Option<str> {
+    for o in far.repos {
+        if o.name != name { continue }
+        for b in r.boxes {
+            if b.id != from { continue }
+            for f in b.files { for n in r.files[f].outward { if atlas.code.is_of(o.packages, r.files[f].facts.imports[n].spec) { return .None } } }
+        }
+        return .Some("$from imports no package of $name. For a call the code does not show, link to one of its boxes: $name:BOX")
+    }
+    .Some(missing("repo", name, far.repos.map() { o => o.name.clone() }))
+}
+
+priv fn link_problem(r: atlas.code.Repo, far: Far, linked: [str], a: atlas.notes.Arrow) -> Option<str> {
+    let from = box_problem(r, a.from)
+    if from.is_some() { return from }
+    if a.to.starts_with("@") {
+        // A new service is fine.
+        let same = twin(a.to, r.services)
+        return if same.is_some() || atlas.code.has(linked, a.to) { same } else { twin(a.to, linked) }
+    }
+    if atlas.code.whole_of(a.to) is .Some(name) { return whole_problem(r, far, a.from, name) }
+    if a.to.contains(":") { return if far.boxes.contains(a.to) { .None } else { .Some(missing("box", a.to, far.boxes)) } }
+    // A repository's name is where a package link ends. A box of this one with that name comes first.
+    for b in r.boxes { if b.id == a.to { return box_problem(r, a.to) } }
+    for o in far.repos { if o.name == a.to { return whole_problem(r, far, a.from, a.to) } }
+    box_problem(r, a.to)
+}
+
+priv fn path_problem(r: atlas.code.Repo, rest: str) -> Option<str> {
+    let cells = rest.split("|")
+    if cells.len() < 5 { return .None }
+    for p in cells[4].split(" ") {
+        if p.is_empty() { continue }
+        let found = for f in r.files { if atlas.code.covers(p, f.path) { break true } } else { false }
+        if !found { return .Some("no source file in $p") }
+    }
+    .None
+}
+
+priv fn file_problem(r: atlas.code.Repo, saved: atlas.notes.Notes, rest: str) -> Option<str> {
+    let cells = rest.split("|")
+    let path = cells[0].trim().clone()
+    if cells.len() < 2 || path.is_empty() { return .Some("write it as file PATH | what it does") }
+    let all: Vec<str> = []
+    // A saved line can be taken back after its file is gone.
+    if cells[1].trim().is_empty() {
+        for x in saved.files { if x.path == path { return .None } }
+    }
+    for f in r.files {
+        if f.path == path { return .None }
+        all.push(f.path.clone())
+    }
+    // A wrong folder is further off than a typing slip, so the same file name elsewhere counts too.
+    let near = nearest(path, all)
+    if near.is_none() { for p in all { if near.is_none() && atlas.code.name_of(p) == atlas.code.name_of(path) { near = .Some(p.clone()) } } }
+    .Some(if near is .Some(p) { "no source file $path, did you mean $p?" } else { "no source file $path" })
+}
+
+priv fn hide_problem(r: atlas.code.Repo, linked: [str], id: str) -> Option<str> {
+    if id.starts_with("@") {
+        let all = r.services.clone()
+        for s in linked { all.push(s.clone()) }
+        return if all.contains(id) { .None } else { .Some(missing("service", id, all)) }
+    }
+    for b in r.boxes { if b.id == id { return .None } }
+    .Some(missing("box", id, seen(r)))
+}
+
+/// `linked` holds the services named by saved links and by the links accepted so far.
+priv fn problem(r: atlas.code.Repo, far: Far, saved: atlas.notes.Notes, linked: [str], line: str, stage: Stage) -> Option<str> {
+    let cut = line.find(" ") ?? line.len()
+    let verb = line[0..cut].clone()
+    let rest = line[cut..line.len()].trim().clone()
+    if verb == "box" && stage == .Paths { return path_problem(r, rest) }
+    if verb == "file" && stage == .Paths { return file_problem(r, saved, rest) }
+    if verb == "box" && stage == .Boxes {
+        let id = rest.split("|")[0].trim().clone()
+        for b in r.boxes { if b.id == id && !b.files.is_empty() { return .None } }
+        return box_problem(r, id)
+    }
+    if verb == "hide" && stage == .Links { return hide_problem(r, linked, rest) }
+    if verb == "link" && stage == .Links {
+        let .Some(a) = atlas.notes.arrow(rest) else { return .Some("write it as link FROM > TO | text") }
+        return link_problem(r, far, linked, a)
+    }
+    .None
+}
+
+/// True when a line names something in another repository, which costs reading them all.
+priv fn looks_far(text: str, places: [str]) -> bool {
+    for raw in text.lines() {
+        let line = raw.trim()
+        if !line.starts_with("link ") { continue }
+        if atlas.notes.arrow(line[5..line.len()].clone()) is .Some(a) {
+            for id in [a.from.clone(), a.to.clone()] { if !id.starts_with("@") && (id.contains(":") || atlas.code.has(places, id)) { return true } }
+        }
+    }
+    false
+}
+
+/// Takes out the lines of one stage that do not fit, and leaves the others in their order.
+/// `r` is the repository as `text` would leave it, and `saved` the notes from before.
+priv fn sift(text: str, r: atlas.code.Repo, far: Far, saved: atlas.notes.Notes, stage: Stage) -> Sifted {
+    let out = Sifted {}
+    let linked: Vec<str> = []
+    for l in saved.links { if l.to.starts_with("@") { linked.push(l.to.clone()) } }
+    for raw in text.lines() {
+        let line = raw.trim().clone()
+        if line.is_empty() || line.starts_with("#") { continue }
+        if problem(r, far, saved, linked, line, stage) is .Some(reason) { out.bad.push("$line: $reason"); continue }
+        if line.starts_with("link ") {
+            if atlas.notes.arrow(line[5..line.len()].clone()) is .Some(a) { if a.to.starts_with("@") { linked.push(a.to.clone()) } }
+        }
+        out.keep.push("$line\n")
+    }
+    out
+}
+
+/// Saved links that lost a box between `before` and `after`. A link to a hidden box is meant to go, so it is not reported.
+priv fn lost(before: atlas.code.Repo, after: atlas.code.Repo, n: atlas.notes.Notes) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in n.links {
+        for id in [l.from.clone(), l.to.clone()] {
+            if id.starts_with("@") || id.contains(":") || box_problem(before, id).is_some() { continue }
+            let there = false
+            for b in after.boxes { if b.id == id && !b.files.is_empty() { there = true } }
+            if !there { out.push("link ${l.from} > ${l.to}: no box $id") }
+        }
+    }
+    out
+}

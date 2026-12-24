@@ -1,0 +1,248 @@
+/// Holds the folders to their shape: one folder under `src` is one namespace, uses only the folders
+/// listed in `may`, and shows the others only what one of them needs.
+namespace atlas
+
+/// The folders each folder may use. `.None` for a folder that is not listed.
+priv fn may(folder: str) -> Option<str> {
+    match folder {
+        "notes" => .Some(""),
+        "code" => .Some("notes"),
+        "store" => .Some("notes code"),
+        "map" => .Some("notes code"),
+        "window" => .Some("notes code store map"),
+        "agent" => .Some("notes code store map"),
+        "main" => .Some("notes code store map window agent"),
+        _ => .None,
+    }
+}
+
+/// A file as the compiler sees it: comments and the text of strings are blank, `$name` and `${..}` stay.
+priv struct Code { path: str, folder: str, text: str }
+
+priv fn word_byte(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' }
+
+priv fn code_only(src: str) -> str {
+    let d = std.bytes.of_str(src)
+    let n = d.len()
+    let out = std.bytes.Bytes.new()
+    // One entry for each `${` that is open: the braces opened inside it.
+    let holes: Vec<u64> = []
+    let text = false
+    let i: u64 = 0
+    while i < n {
+        let b = d[i]
+        let next = if i + 1 < n { d[i + 1] } else { 0u8 }
+        if b == '\n' { out.push_byte(b); i += 1; continue }
+        if text {
+            if b == '\\' || (b == '$' && next == '$') { i += 2; continue }
+            if b == '$' && next == '{' { holes.push(0); text = false; out.push_byte(' '); i += 2; continue }
+            if b == '$' {
+                out.push_byte(' ')
+                i += 1
+                while i < n && word_byte(d[i]) { out.push_byte(d[i]); i += 1 }
+                continue
+            }
+            if b == '"' { text = false; out.push_byte(b) }
+            i += 1
+            continue
+        }
+        if b == '/' && next == '/' {
+            while i < n && d[i] != '\n' { i += 1 }
+            continue
+        }
+        if b == 'r' && next == '#' && i + 2 < n && d[i + 2] == '"' && (i == 0 || !word_byte(d[i - 1])) {
+            i += 3
+            while i + 1 < n && !(d[i] == '"' && d[i + 1] == '#') {
+                if d[i] == '\n' { out.push_byte('\n') }
+                i += 1
+            }
+            i += 2
+            continue
+        }
+        if b == '\'' {
+            // A character, such as `'{'` or `'\n'`.
+            i += if next == '\\' { 3u64 } else { 2u64 }
+            while i < n && d[i] != '\'' { i += 1 }
+            out.push_byte('0')
+            i += 1
+            continue
+        }
+        if !holes.is_empty() {
+            let top = holes.len() - 1
+            if b == '{' { holes[top] = holes[top] + 1 }
+            if b == '}' {
+                if holes[top] == 0 { holes.truncate(top); text = true; out.push_byte(' '); i += 1; continue }
+                holes[top] = holes[top] - 1
+            }
+        }
+        if b == '"' { text = true }
+        out.push_byte(b)
+        i += 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn word_at(d: [u8], at: u64) -> u64 {
+    let i = at
+    while i < d.len() && word_byte(d[i]) { i += 1 }
+    i
+}
+
+/// Every `atlas.folder.name` in the code, as `(folder, name)`.
+priv fn refs(text: str) -> Vec<(str, str)> {
+    let d = std.bytes.of_str(text)
+    let out: Vec<(str, str)> = []
+    let from: u64 = 0
+    loop {
+        let at = try { text.find_from("atlas.", from)? } catch { std.NotFound => text.len() }
+        if at >= text.len() { break }
+        from = at + 6
+        if at > 0 && (word_byte(d[at - 1]) || d[at - 1] == '.') { continue }
+        let end = word_at(d, from)
+        let name_end = if end < d.len() && d[end] == '.' { word_at(d, end + 1) } else { end }
+        let name = if name_end > end { text[end + 1..name_end].clone() } else { "" }
+        out.push((text[from..end].clone(), name))
+    }
+    out
+}
+
+priv fn names(text: str, word: str) -> bool {
+    let d = std.bytes.of_str(text)
+    let from: u64 = 0
+    loop {
+        let at = try { text.find_from(word, from)? } catch { std.NotFound => text.len() }
+        if at >= text.len() { return false }
+        from = at + word.len()
+        if at > 0 && (word_byte(d[at - 1]) || d[at - 1] == '.') { continue }
+        if word_at(d, at) == from { return true }
+    }
+}
+
+/// A top-level item. `shown` is what a reader of it sees: a signature, or the fields of a type.
+priv struct Item { path: str, folder: str, vis: str, kind: str, name: str, shown: str }
+
+/// Where the signature or type that starts at `at` ends.
+priv fn shown_end(text: str, at: u64, kind: str) -> u64 {
+    let d = std.bytes.of_str(text)
+    let depth: u64 = 0
+    let body = kind == "struct" || kind == "enum" || kind == "trait"
+    let i = at
+    while i < d.len() {
+        let b = d[i]
+        if b == '{' {
+            let head = text[at..i].trim()
+            let row = head.ends_with("needs") || head.ends_with("fails") || head.ends_with("from")
+            if depth == 0 && !body && !row { return i }
+            depth += 1
+        }
+        if b == '}' && depth > 0 {
+            depth -= 1
+            if depth == 0 && body { return i + 1 }
+        }
+        if b == '\n' && depth == 0 && !body { return i }
+        i += 1
+    }
+    i
+}
+
+priv fn items(c: Code) -> Vec<Item> {
+    let out: Vec<Item> = []
+    let at: u64 = 0
+    for line in c.text.split("\n") {
+        let start = at
+        at += line.len() + 1
+        if line.is_empty() || !(word_byte(line.byte(0)) || line.byte(0) == '@') { continue }
+        let words: Vec<str> = []
+        let depth: u64 = 0
+        // An attribute such as `@derive(Copy, Eq)` may share the line.
+        for w in line.split(" ") {
+            if depth == 0 && !w.starts_with("@") && !w.is_empty() { words.push(w.clone()) }
+            if w.contains("(") && (w.starts_with("@") || depth > 0) { depth += 1 }
+            if w.contains(")") && depth > 0 { depth -= 1 }
+        }
+        if words.is_empty() || words[0] == "namespace" || words[0] == "test" || words[0] == "impl" { continue }
+        let vis = if words[0] == "pub" || words[0] == "priv" { words[0].clone() } else { "" }
+        let k: u64 = if vis.is_empty() { 0 } else { 1 }
+        let kind = words[k].clone()
+        let rest = if words.len() > k + 1 { words[k + 1].clone() } else { "" }
+        let d = std.bytes.of_str(rest)
+        let end = word_at(d, 0)
+        if end < d.len() && d[end] == '.' { end = word_at(d, end + 1) }
+        let shown = c.text[start..shown_end(c.text, start, kind)].clone()
+        out.push(Item { path: c.path.clone(), folder: c.folder.clone(), vis: move vis, kind: move kind, name: rest[0..end].clone(), shown: move shown })
+    }
+    out
+}
+
+/// What is wrong with these files, one line each.
+priv fn problems(files: [(str, str)]) -> Vec<str> {
+    let out: Vec<str> = []
+    let code: Vec<Code> = []
+    for f in files {
+        let parts = f.0.split("/")
+        let folder = if f.0 == "main.blood" { "main" } else if parts.len() > 2 { parts[1].clone() } else { "" }
+        if may(folder).is_none() { out.push("${f.0}: not in a folder that `may` lists"); continue }
+        code.push(Code { path: f.0.clone(), folder: move folder, text: code_only(f.1) })
+    }
+    let all: Vec<Item> = []
+    // `folder.name` of everything another folder uses.
+    let used: Set<str> = Set.new()
+    for c in code {
+        let want = if c.folder == "main" { "atlas" } else { "atlas.${c.folder}" }
+        let found = 0u64
+        for line in c.text.split("\n") {
+            if !line.starts_with("namespace ") { continue }
+            found += 1
+            let ns = line[10..line.len()].trim()
+            if ns != want { out.push("${c.path}: namespace $ns, its folder is $want") }
+        }
+        if found != 1 { out.push("${c.path}: one `namespace $want` line, not $found") }
+        let allowed = (may(c.folder) ?? "").split(" ")
+        for r in refs(c.text.replace("namespace atlas", "namespace ")) {
+            if r.0 == c.folder { continue }
+            let _ = used.insert("${r.0}.${r.1}")
+            if !allowed.contains(r.0) { out.push("${c.path}: ${c.folder} may not use atlas.${r.0}.${r.1}") }
+        }
+        for i in items(c) { all.push(i.clone()) }
+    }
+    for i in all {
+        if i.vis.is_empty() { out.push("${i.path}: ${i.name} is neither pub nor priv"); continue }
+        if i.vis != "pub" || i.path.ends_with("_tests.blood") || i.folder == "main" || i.name.contains(".") || used.contains("${i.folder}.${i.name}") { continue }
+        let needed = false
+        if i.kind == "struct" || i.kind == "enum" {
+            for o in all {
+                if o.folder != i.folder || o.vis != "pub" || o.name == i.name { continue }
+                // A sibling file finds a dot method only on a pub type.
+                if o.name.starts_with("${i.name}.") { needed = true }
+                for line in o.shown.split("\n") { if !line.trim().starts_with("priv ") && names(line, i.name) { needed = true } }
+            }
+        }
+        if !needed { out.push("${i.path}: ${i.name} is pub and no other folder needs it, make it priv") }
+    }
+    out
+}
+
+priv fn read_all(dir: str, mut out: Vec<(str, str)>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    for e in std.sys.Fs.list(dir)? {
+        let path = "$dir/${e.name}"
+        if e.kind is .Dir { read_all(path, mut out)? } else if e.name.ends_with(".blood") { out.push((path.clone(), std.sys.Fs.read_text(path)?)) }
+    }
+}
+
+test "each folder is one namespace that uses what it may and shows only what is needed" {
+    provide { std.sys.Host } {
+        let files: Vec<(str, str)> = [("main.blood", std.sys.Fs.read_text("main.blood")?)]
+        read_all("src", mut files)?
+        assert files.len() > 40
+        let found = problems(files)
+        for p in found { std.sys.Stdio.eprintln(p) }
+        assert found.is_empty()
+    }
+}
+test "the folder check names the file and the item, and reads no comment or string" {
+    let files = [
+        ("src/notes/a.blood", "namespace atlas.notes\n// atlas.map.build\npriv fn a() -> str { \"atlas.map.build $$ { '\\'' }\" }\nfn bare() {}\npub fn alone() {}\n"),
+        ("src/code/b.blood", "namespace atlas.map\npriv fn b() -> str { \"$${atlas.window.open()}\" }\n"),
+    ]
+    std.test.assert_eq("found", std.text.join(problems(files), "\n"), "src/code/b.blood: namespace atlas.map, its folder is atlas.code\nsrc/code/b.blood: code may not use atlas.window.open\nsrc/notes/a.blood: bare is neither pub nor priv\nsrc/notes/a.blood: alone is pub and no other folder needs it, make it priv")
+}

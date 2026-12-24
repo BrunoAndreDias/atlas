@@ -1,0 +1,131 @@
+/// The MCP server: two tools over stdin and stdout, so an agent spends few tokens learning them.
+namespace atlas.agent
+
+priv const TOOLS: str = r#"{"tools":[{"name":"atlas_map","description":"Read the architecture map, measured from code just now. No arguments: every repo and the links between them. repo: its boxes, links and the files on its ways out. repo+box: files, exports with lines, routes, calls. A big box lists its folders; pass a folder path as box to open one. A file path as box: what depends on that file. Use this instead of reading source files.","inputSchema":{"type":"object","properties":{"repo":{"type":"string"},"box":{"type":"string"}}}},{"name":"atlas_write","description":"Improve the map the user sees. Links come from code, so write only names, grouping, link labels and what a file does. One command per line:\nrepo /absolute/path (add a repo)\nbox ID | Name | 2-4 word subtitle | SF Symbol icon | paths it owns (a new ID with paths makes or splits a box; file, folder or prefix*) | one-sentence note\nlink FROM > TO | 1-2 word label (TO may be @Service, repo:box, also for a call the code does not show, or the name of a repo this box imports as a package, written repo: when a box here has that name)\nfile PATH | what it does, in a few words (shown where a way out passes the file; an empty one removes it)\nhide ID (a later box line with that ID shows it again, and a link line to it does for an @Service)\nEmpty cells keep their value. Aim for 6-18 boxes.","inputSchema":{"type":"object","properties":{"repo":{"type":"string"},"lines":{"type":"string"}},"required":["lines"]}}]}"#
+
+priv fn text_at(v: std.json.Value, key: str) -> str {
+    if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" }
+}
+
+priv fn call(home: str, tool: str, args: std.json.Value) -> Result<str, str> needs { std.sys.Fs, std.tasks.Tasks } {
+    let repo = text_at(args, "repo")
+    if tool == "atlas_map" {
+        if repo.is_empty() { return .Ok(repos_text(atlas.store.load_all(home))) }
+        if atlas.store.load_named(home, repo) is .Some(r) {
+            let box_id = text_at(args, "box")
+            return .Ok(if box_id.is_empty() { repo_text(r) } else { detail_text(r, box_id) })
+        }
+        return .Err("No repo $repo on the map. Add it with atlas_write: repo /absolute/path")
+    }
+    if tool == "atlas_write" { return write(home, repo, text_at(args, "lines")) }
+    .Err("No tool $tool")
+}
+
+/// The boxes of the repositories other than `repo`.
+priv fn far(home: str, repo: str) -> Far needs { std.sys.Fs, std.tasks.Tasks } {
+    let out = Far {}
+    for p in atlas.store.places(home) {
+        if p.name == repo { continue }
+        let other = atlas.store.load(home, p)
+        out.repos.push(Other { name: other.name.clone(), packages: other.packages.clone() })
+        for b in other.boxes { if !b.hidden { out.boxes.push("${other.name}:${b.id}") } }
+    }
+    out
+}
+
+/// Saves the lines that fit the code and says why it left out the others.
+pub fn write(home: str, repo: str, lines: str) -> Result<str, str> needs { std.sys.Fs, std.tasks.Tasks } {
+    let rest = ""
+    let done = ""
+    for line in lines.lines() {
+        if line.starts_with("repo ") {
+            let folder = line[5..line.len()].trim().clone()
+            let added = try { atlas.store.add(home, folder)? } catch { std.sys.IoError { .. } => .None }
+            if added is .Some(name) { done.push("added $name\n") } else { return .Err("Cannot add $folder: it needs to be an absolute path to a folder whose name is not on the map yet.") }
+        } else { rest.push(line); rest.push("\n") }
+    }
+    if rest.trim().is_empty() { return .Ok(done) }
+    let root = ""
+    let names: Vec<str> = []
+    for p in atlas.store.places(home) { if p.name == repo { root = p.root.clone() }; names.push(p.name.clone()) }
+    if root.is_empty() { return .Err("Say which repo these lines are for.") }
+    let saved = atlas.store.notes(home, repo)
+    let .Some(before) = tried(home, repo, root, "") else { return .Err("Cannot read $root") }
+    let keep = rest
+    let refused: Vec<str> = []
+    for stage in [Stage.Paths, Stage.Boxes, Stage.Links] {
+        loop {
+            let .Some(r) = tried(home, repo, root, keep) else { return .Err("Cannot read $root") }
+            let others = if stage == .Links && looks_far(keep, names) { far(home, repo) } else { Far {} }
+            let Sifted { keep: left, bad } = sift(keep, r, others, saved, stage)
+            keep = move left
+            let again = stage == .Boxes && !bad.is_empty()
+            for b in move bad { refused.push(move b) }
+            // Without a refused box line, another box may own other files.
+            if !again { break }
+        }
+    }
+    let n = atlas.store.notes(home, repo)
+    let bad = atlas.notes.apply(mut n, keep)
+    try { atlas.store.save(home, repo, n)? } catch { std.sys.IoError { .. } => return .Err("Could not save to $home") }
+    done.push(if keep.trim().is_empty() { "nothing saved\n" } else { "saved\n" })
+    for b in bad { done.push("not understood: $b\n") }
+    for b in refused { done.push("not saved: $b\n") }
+    if tried(home, repo, root, "") is .Some(after) { for l in lost(before, after, n) { done.push("no longer on the map: $l\n") } }
+    .Ok(done)
+}
+
+/// The repository as it would be with `lines` added to its saved notes. `.None` when its folder cannot be read.
+priv fn tried(home: str, repo: str, root: str, lines: str) -> Option<atlas.code.Repo> needs { std.sys.Fs, std.tasks.Tasks } {
+    let trial = atlas.store.notes(home, repo)
+    let _ = atlas.notes.apply(mut trial, lines)
+    let tree = try { atlas.code.read(root)? } catch { std.sys.IoError { .. } => return .None }
+    .Some(atlas.code.build(repo, root, move tree, trial))
+}
+
+/// Answers one JSON-RPC line. `.None` for a notification.
+priv fn answer(home: str, line: str) -> Option<str> needs { std.sys.Fs, std.tasks.Tasks } {
+    let msg = try { std.json.Value.parse(line)? } catch {
+        std.json.Bad { .. } => return .Some("{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"parse error\"}}")
+    }
+    let id = if msg.get_view("id") is .Some(v) { v.encode() } else { return .None }
+    let verb = text_at(msg, "method")
+    let head = "{\"jsonrpc\":\"2.0\",\"id\":$id,"
+    if verb == "initialize" {
+        let version = "2025-06-18"
+        if msg.get_view("params") is .Some(p) { let asked = text_at(p, "protocolVersion"); if !asked.is_empty() { version = move asked } }
+        return .Some("$head\"result\":{\"protocolVersion\":${std.json.encode(version)},\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"atlas\",\"version\":\"0.1.0\"}}}")
+    }
+    if verb == "ping" { return .Some("$head\"result\":{}}") }
+    if verb == "tools/list" { return .Some("$head\"result\":$TOOLS}") }
+    if verb == "tools/call" {
+        let tool = ""
+        let args = std.json.Value.from_u64(0)
+        if msg.get_view("params") is .Some(p) {
+            tool = text_at(p, "name")
+            if p.get_view("arguments") is .Some(a) { args = a.to_owned() }
+        }
+        let (text, failed) = match move call(home, tool, args) { .Ok(t) => (t, false), .Err(e) => (e, true) }
+        return .Some("$head\"result\":{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(text)}}],\"isError\":$failed}}")
+    }
+    .Some("$head\"error\":{\"code\":-32601,\"message\":\"no such method\"}}")
+}
+
+pub fn serve(home: str) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let buf = std.bytes.Bytes.new()
+    loop {
+        let got = std.sys.Stdio.read_in(mut buf)?
+        let at: u64 = 0
+        loop {
+            let end = std.bytes.find_byte(buf.view_of(), at, buf.len(), '\n')
+            if end >= buf.len() { break }
+            let line = std.text.from_utf8_lossy(buf.view_of()[at..end])
+            at = end + 1
+            if !line.trim().is_empty() {
+                if answer(home, line) is .Some(reply) { std.sys.Stdio.write_out("$reply\n")? }
+            }
+        }
+        buf.consume(at)
+        if got == 0 { return }
+    }
+}

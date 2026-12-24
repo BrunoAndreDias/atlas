@@ -1,0 +1,47 @@
+namespace atlas.map
+
+test "the cutaway keeps the boxes on a way out, opens the one that reaches the service and counts the rest" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let shop = atlas.code.build("shop", "/shop", atlas.code.Tree { sources: [
+            src("src/ui/Cart.tsx", "import { pay } from '../pay/send'\nfunction Cart() {}"),
+            src("src/pay/send.ts", "export function pay() { fetch('/api/pay') }"),
+            src("server/api.ts", "import { save } from './db'\nif (path === '/api/pay') save()"),
+            src("server/db.ts", "import 'node:sqlite'\nexport function save() {}"),
+            src("src/about/about.ts", "export const a = 1"),
+        ] }, atlas.notes.Notes {})
+        let blog = atlas.code.build("blog", "/blog", atlas.code.Tree { sources: [src("main.ts", "import 'node:sqlite'")] }, atlas.notes.Notes {})
+        let s = lay_out_cut([move shop, move blog], 0)
+        let names: Vec<str> = []
+        for t in s.tiles { names.push(t.name.clone()) }
+        assert std.text.join(names, " ") == "Ui Pay api.ts db.ts SQLite blog"
+        let .Some(c) = s.cut else { assert false; return }
+        assert c.hidden == 1 && c.boxes == 4 && c.groups.len() == 1 && c.groups[0].name == "Server"
+        // Left to right, with the service outside the frame and the other repository faded beside it.
+        assert s.tiles[0].x < s.tiles[1].x && s.tiles[2].x < s.tiles[3].x && s.tiles[4].x > c.edge
+        assert s.tiles[5].small && c.ways[c.ways.len() - 1] == 0
+        assert c.runs[0].len() == 4 && c.words[c.runs[0][1]] == "/api/pay"
+    }
+}
+test "with three services each has the other repository beside it, and nothing stands on anything else" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let libs = "import 'node:sqlite'\nimport '@octokit/rest'\nimport 'discord.js'"
+        let shop = atlas.code.build("shop", "/shop", atlas.code.Tree { sources: [src("main.ts", libs)] }, atlas.notes.Notes {})
+        let blog = atlas.code.build("blog", "/blog", atlas.code.Tree { sources: [src("main.ts", libs)] }, atlas.notes.Notes {})
+        let s = lay_out_cut([move shop, move blog], 0)
+        let .Some(c) = s.cut else { assert false; return }
+        assert c.runs.len() == 3
+        let peers: u64 = 0
+        for e in s.wires {
+            let a = s.tiles[e.from]
+            if !a.small { continue }
+            peers += 1
+            let b = s.tiles[e.to]
+            assert (a.x - b.x).abs() <= 140.0 && (a.y - b.y).abs() <= 170.0
+        }
+        assert peers == 3
+        for i in 0..s.tiles.len() {
+            assert s.tiles[i].x + 60.0 <= s.w
+            for j in 0..i { assert (s.tiles[i].x - s.tiles[j].x).abs() >= 80.0 || (s.tiles[i].y - s.tiles[j].y).abs() >= 70.0 }
+        }
+    }
+}

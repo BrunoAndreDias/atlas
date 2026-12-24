@@ -1,0 +1,238 @@
+/// The field notes: what a box, a repository or a file does, as short lines.
+namespace atlas.window
+
+@derive(Copy, Eq)
+priv enum Kind { Title, Sub, Note, Head, Row, Code, Switch, Total, Bar, Way, Step }
+
+/// A `Bar` is a row with a line below it, coloured by `tint` and filled up to `part`.
+/// A `Way` heads way out number `route`, and each `Step` under it is a stop: `side` is its file `does` what an agent wrote about it and `note` what it asks for there.
+priv struct Line { kind: Kind, text: str, side: str = "", tint: u64 = 0, part: f32 = 0.0, route: u64 = 0, does: str = "", note: str = "", door: bool = false, last: bool = false }
+
+priv fn put(mut out: Vec<Line>, kind: Kind, text: str, side: str) { out.push(Line { kind, text: text.clone(), side: side.clone() }) }
+
+/// A headed list, cut after `max` rows with a count of the rest.
+priv fn list(mut out: Vec<Line>, head: str, rows: [(str, str)], kind: Kind, max: u64) {
+    if rows.len() == 0 { return }
+    put(mut out, .Head, head, if rows.len() > max { "${rows.len()}" } else { "" })
+    for i in 0..rows.len() {
+        if i == max { put(mut out, .Row, "and ${rows.len() - max} more", ""); return }
+        put(mut out, kind, rows[i].0, rows[i].1)
+    }
+}
+
+priv fn once(mut rows: Vec<(str, str)>, mut seen: Set<str>, a: str, b: str) { if seen.insert(a.clone()) { rows.push((a.clone(), b.clone())) } }
+
+priv fn build(s: State) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let repo = repo_of(s)
+    if s.chosen is .Some(c) && chose(s) && !(s.nav.place() is .Out { .. }) {
+        if atlas.map.repo_at(s.nav.repos, c.repo) is .Some(at) {
+            put(mut out, .Title, atlas.map.short(c.path), "")
+            put(mut out, .Sub, c.path, "")
+            put(mut out, .Switch, "", "")
+            if c.lit { changes(mut out, s.nav.repos[at], c.reach) } else { file(mut out, s.nav.repos[at], c.reach.file) }
+            return out
+        }
+    }
+    if repo.is_empty() && s.picked.is_none() && atlas.map.any_way_out(s.nav.repos) {
+        overview(mut out, s)
+        return out
+    }
+    if atlas.map.repo_at(s.nav.repos, repo) is .Some(at) {
+        let r = s.nav.repos[at]
+        if s.picked is .Some(i) {
+            if i < s.nav.scene().tiles.len() {
+                service(mut out, s, i)
+                return out
+            }
+        }
+        if s.nav.place() is .Out { .. } { ways(mut out, r); return out }
+        let place = s.nav.place().clone()
+        match place {
+            .Inside { box_id, prefix, .. } => {
+                for b in r.boxes { if b.id == box_id { box_notes(mut out, r, b, prefix.clone()) } }
+            }
+            _ => {
+                put(mut out, .Title, r.name, "")
+                put(mut out, .Sub, r.root, "")
+                let rows: Vec<(str, str)> = [("Files", "${r.files.len()}"), ("Lines", "${r.lines}"), ("Test files", "${r.tests}")]
+                list(mut out, "Size", rows, .Row, 9)
+                let big: Vec<(str, str)> = []
+                for b in r.boxes { if !b.hidden { big.push((b.name.clone(), "${b.files.len()}")) } }
+                list(mut out, "Boxes and their files", big, .Row, 30)
+            }
+        }
+        return out
+    }
+    if s.picked is .Some(i) { if i < s.nav.scene().tiles.len() { service(mut out, s, i); return out } }
+    put(mut out, .Title, "All repositories", "")
+    let rows: Vec<(str, str)> = []
+    for r in s.nav.repos { rows.push((r.name.clone(), "${r.lines} lines")) }
+    list(mut out, "On the map", rows, .Row, 30)
+    let links: Vec<(str, str)> = []
+    for l in s.nav.cross { links.push(("${l.from} → ${atlas.code.whole_of(l.to) ?? l.to.clone()}", l.label.clone())) }
+    list(mut out, "Links between them", links, .Row, 20)
+    out
+}
+
+/// The ways out of the repository pointed at, or how to ask for them.
+priv fn overview(mut out: Vec<Line>, s: State) {
+    if atlas.map.repo_at(s.nav.repos, s.pointed) is .Some(at) { ways(mut out, s.nav.repos[at]); return }
+    put(mut out, .Title, "Ways out", "")
+    put(mut out, .Note, "Point at a repository to see how its code reaches the outside.", "")
+    let rows: Vec<(str, str)> = []
+    for r in s.nav.repos { rows.push((r.name.clone(), if r.ways.is_empty() { "none" } else { atlas.map.plural(r.ways.len(), "way") })) }
+    list(mut out, "Repositories", rows, .Row, 30)
+}
+
+/// A way out longer than this shows its start and its end.
+priv const STEPS: u64 = 7
+
+priv fn ways(mut out: Vec<Line>, r: atlas.code.Repo) {
+    put(mut out, .Title, r.name, "")
+    if r.ways.is_empty() {
+        put(mut out, .Sub, "No way out", "")
+        put(mut out, .Note, "Atlas found no code here that reaches an outside service. Click it to see its map.", "")
+        return
+    }
+    put(mut out, .Sub, "${atlas.map.plural(r.ways.len(), "way")} out", "")
+    for i in 0..r.ways.len() {
+        let w = r.ways[i]
+        let service = w.service[1..w.service.len()].clone()
+        let tint = atlas.map.tint_for(w.service)
+        out.push(Line { kind: .Way, text: if w.verb.is_empty() { "To $service" } else { "To $service · ${w.verb}" }, tint, route: i })
+        let n = w.steps.len()
+        for k in 0..n {
+            if n > STEPS && k >= 2 && k < n - 4 {
+                if k == 2 { out.push(Line { kind: .Step, text: "${n - 6} more steps", tint, route: i }) }
+                continue
+            }
+            let step = w.steps[k]
+            let file = if step.file is .Some(f) {
+                let name = atlas.code.name_of(r.files[f].path)
+                if step.line > 0 { "$name:${step.line}" } else { name }
+            } else { "" }
+            let note = step.note.clone()
+            let does = if step.file is .Some(f) { r.files[f].does.clone() } else { "" }
+            if step.door && w.others > 0 {
+                if !note.is_empty() { note.push(" · ") }
+                note.push("${atlas.map.plural(w.others, "other file")} ${if w.others == 1 { "reaches" } else { "reach" }} it too")
+            }
+            out.push(Line { kind: .Step, text: r.boxes[step.box_ix].name.clone(), side: move file, does: move does, note: move note, door: step.door, tint, route: i })
+        }
+        out.push(Line { kind: .Step, text: service, tint, route: i, last: true })
+    }
+}
+
+/// An outside service: who uses it and for what.
+priv fn service(mut out: Vec<Line>, s: State, i: u64) {
+    put(mut out, .Title, s.nav.scene().tiles[i].name, "")
+    put(mut out, .Sub, s.nav.scene().tiles[i].sub, "")
+    let rows: Vec<(str, str)> = []
+    for w in s.nav.scene().wires { if w.to == i { rows.push((s.nav.scene().tiles[w.from].name.clone(), std.text.join(s.nav.scene().links[w.link].uses, " "))) } }
+    list(mut out, "Used by", rows, .Row, 20)
+}
+
+/// The name a reader sees for the end of a link.
+priv fn name_of(r: atlas.code.Repo, id: str) -> str {
+    for b in r.boxes { if b.id == id { return b.name.clone() } }
+    if id.starts_with("@") { id[1..id.len()].clone() } else { atlas.code.whole_of(id) ?? id.clone() }
+}
+
+priv fn box_notes(mut out: Vec<Line>, r: atlas.code.Repo, b: atlas.code.Component, prefix: str) {
+    put(mut out, .Title, if prefix.is_empty() { b.name } else { prefix }, "")
+    if !b.sub.is_empty() { put(mut out, .Sub, b.sub, "") }
+    if !b.note.is_empty() { put(mut out, .Note, b.note, "") }
+    let serves: Vec<(str, str)> = []
+    let calls: Vec<(str, str)> = []
+    let envs: Vec<(str, str)> = []
+    let files: Vec<(str, str)> = []
+    let s1: Set<str> = Set.new()
+    let s2: Set<str> = Set.new()
+    let s3: Set<str> = Set.new()
+    let base = atlas.map.common_dir(b.files.map() { f => r.files[f].path.clone() })
+    let skip = if base.is_empty() { 0u64 } else { base.len() + 1 }
+    for f in b.files {
+        let path = r.files[f].path.clone()
+        if !prefix.is_empty() && !path.starts_with("$prefix/") { continue }
+        for x in r.files[f].facts.routes { once(mut serves, mut s1, x.path, "") }
+        for x in r.files[f].facts.calls { once(mut calls, mut s2, "${x.host}${x.path}", "") }
+        for x in r.files[f].facts.envs { once(mut envs, mut s3, x, "") }
+        files.push((path[skip..path.len()].clone(), "${r.files[f].facts.lines}"))
+    }
+    let uses: Vec<(str, str)> = []
+    let used: Vec<(str, str)> = []
+    for l in r.links {
+        let names = std.text.join(l.uses, " ")
+        if l.from == b.id { uses.push((name_of(r, l.to), names)) } else if l.to == b.id { used.push((name_of(r, l.from), names)) }
+    }
+    list(mut out, "Serves", serves, .Code, 8)
+    list(mut out, "Requests", calls, .Code, 8)
+    list(mut out, "Uses", uses, .Row, 8)
+    list(mut out, "Used by", used, .Row, 8)
+    list(mut out, "Settings", envs, .Code, 6)
+    list(mut out, "Files", files, .Code, 14)
+}
+
+priv fn file(mut out: Vec<Line>, r: atlas.code.Repo, f: u64) {
+    let x = r.files[f]
+    let made: Vec<(str, str)> = []
+    let own: Vec<(str, str)> = []
+    for y in x.facts.symbols { if y.exported { made.push((y.name.clone(), "line ${y.line}")) } else { own.push((y.name.clone(), "line ${y.line}")) } }
+    let serves: Vec<(str, str)> = []
+    let calls: Vec<(str, str)> = []
+    let envs: Vec<(str, str)> = []
+    for y in x.facts.routes { serves.push((y.path.clone(), "line ${y.line}")) }
+    for y in x.facts.calls { calls.push(("${y.host}${y.path}", "line ${y.line}")) }
+    for y in x.facts.envs { envs.push((y.clone(), "")) }
+    let uses: Vec<(str, str)> = []
+    let used: Vec<(str, str)> = []
+    for w in r.wires {
+        if w.from == f { uses.push((atlas.code.name_of(r.files[w.to].path), std.text.join(w.uses, " "))) }
+        if w.to == f { used.push((atlas.code.name_of(r.files[w.from].path), std.text.join(w.uses, " "))) }
+    }
+    list(mut out, "Exports", made, .Code, 12)
+    list(mut out, "Serves", serves, .Code, 8)
+    list(mut out, "Requests", calls, .Code, 8)
+    list(mut out, "Uses", uses, .Code, 8)
+    list(mut out, "Used by", used, .Code, 8)
+    list(mut out, "Settings", envs, .Code, 6)
+    list(mut out, "Inside", own, .Code, 8)
+}
+
+/// The files that depend on one file. The map cannot see every link, so this says what it found and no more.
+priv fn changes(mut out: Vec<Line>, r: atlas.code.Repo, x: atlas.map.Reach) {
+    if x.total == 0 {
+        put(mut out, .Sub, "", "")
+        put(mut out, .Note, "No file imports or requests it in this repository. Test files are not read.", "")
+        return
+    }
+    put(mut out, .Total, "${x.total}", if x.total == 1 { "file depends on it" } else { "files depend on it" })
+    put(mut out, .Sub, "${x.direct} directly, ${x.total - x.direct} through other files", "")
+    let direct: Vec<(str, str)> = []
+    for f in 0..r.files.len() {
+        if x.steps[f] != 1 || r.files[f].hidden { continue }
+        let names: Vec<str> = []
+        for w in r.wires { if w.from == f && w.to == x.file { for u in w.uses { if !names.contains(u) { names.push(u.clone()) } } } }
+        direct.push((atlas.map.short(r.files[f].path), if names.is_empty() { "" } else if names.len() == 1 { names[0].clone() } else { "${names[0]} +${names.len() - 1}" }))
+    }
+    list(mut out, "Directly", direct, .Code, 12)
+    let order: Vec<u64> = []
+    let none: Vec<str> = []
+    let hidden: u64 = 0
+    for i in 0..r.boxes.len() {
+        if r.boxes[i].hidden { hidden += x.boxes[i] } else if x.boxes[i] > 0 { order.push(i) } else { none.push(r.boxes[i].name.clone()) }
+    }
+    order.sort_by() { a, b => x.boxes[b].cmp(x.boxes[a]) }
+    put(mut out, .Head, "Where they are", "")
+    for i in order {
+        let n = r.boxes[i].files.len()
+        out.push(Line { kind: .Bar, text: r.boxes[i].name.clone(), side: "${x.boxes[i]} of $n", tint: atlas.map.tint_for(r.boxes[i].id), part: x.boxes[i].to_f32() / n.to_f32() })
+    }
+    let near = x.unseen(r)
+    if hidden > 0 { put(mut out, .Row, "In hidden boxes", if near > 0 { "$hidden, $near directly" } else { "$hidden" }) }
+    if none.is_empty() { return }
+    put(mut out, .Head, "No link found", "")
+    let some = if none.len() == 1 { none[0].clone() } else if none.len() == 2 { "${none[0]} and ${none[1]}" } else { "${none[0]}, ${none[1]} and ${none[2]}" }
+    put(mut out, .Note, "${none.len()} of the ${r.shown()} boxes${if none.len() > 3 { ", including" } else { ":" }} $some.", "")
+}
