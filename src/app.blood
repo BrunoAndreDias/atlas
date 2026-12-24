@@ -11,6 +11,8 @@ pub struct State {
     stamp: str = ""
     nav: atlas.nav.Nav = atlas.nav.Nav.new()
     light: bool = false
+    /// The window has its own buttons over the top left corner, as a saved picture does not.
+    buttons: bool = false
     hover: Option<u64> = .None
     picked: Option<u64> = .None
     chosen: Option<Choice> = .None

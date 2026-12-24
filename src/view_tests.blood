@@ -145,6 +145,54 @@ test "one click on the button with the box's name goes out and keeps the file li
     }
 }
 
+test "in a narrow window the button out of a box stays on the tabs' row" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let repos: Vec<atlas.graph.Repo> = []
+        for name in ["shop", "warehouse-service", "billing-service", "search-service", "mail-service"] {
+            let src = atlas.scan.Tree { sources: [atlas.scan.Source { path: "src/cart/cart.ts", bytes: std.bytes.of_str("export const a = 1") }] }
+            repos.push(atlas.graph.build(name, "/$name", move src, atlas.notes.Notes {}))
+        }
+        let s = atlas.app.State {}
+        s.nav.load(move repos)
+        atlas.app.show(mut s, .Inside { repo: "shop", box_id: "cart", prefix: "" }, .None)
+        s.nav.now = 3_000_000_000
+        atlas.app.land(mut s)
+        let d = Desk { w: ui.Scene.open<atlas.app.Msg>(1024, 620.0, 900.0), p: Post { s: move s }, shell: ui.FakeShell {} }
+        d.frame()
+        let x: f32 = 620.0
+        while d.p.s.nav.place() is .Inside { .. } && x > 0.0 { x -= 10.0; d.send(.Down { x, y: HEAD + 32.0 }); d.send(.Up { x, y: HEAD + 32.0 }) }
+        assert d.p.s.nav.place() is .Repo { .. }
+    }
+}
+
+test "with a box and the notes open, eight tabs close up and all stay" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let repos: Vec<atlas.graph.Repo> = []
+        for name in ["shop", "warehouse-app", "billing-api", "search-server", "mail-service", "report-builder", "payments", "docs"] {
+            let src = atlas.scan.Tree { sources: [atlas.scan.Source { path: "src/cart/cart.ts", bytes: std.bytes.of_str("export const a = 1") }] }
+            repos.push(atlas.graph.build(name, "/$name", move src, atlas.notes.Notes {}))
+        }
+        let s = atlas.app.State {}
+        s.nav.load(move repos)
+        atlas.app.show(mut s, .Inside { repo: "shop", box_id: "cart", prefix: "" }, .None)
+        s.nav.now = 3_000_000_000
+        atlas.app.land(mut s)
+        let d = Desk { w: ui.Scene.open<atlas.app.Msg>(1024, 1440.0, 900.0), p: Post { s: move s }, shell: ui.FakeShell {} }
+        d.frame()
+        // The last tab is the first of them met from the right, left of the notes.
+        let x: f32 = 1080.0
+        let found = false
+        while !found && x > 0.0 {
+            x -= 8.0
+            d.send(.Down { x, y: HEAD + 32.0 })
+            d.send(.Up { x, y: HEAD + 32.0 })
+            found = d.p.s.nav.place() is .Repo { repo } && repo == "docs"
+            if !found { atlas.app.show(mut d.p.s, .Inside { repo: "shop", box_id: "cart", prefix: "" }, .None); d.settle() }
+        }
+        assert found
+    }
+}
+
 test "the pointer on a way out in the notes picks it, and off it lets go" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         // Opened cut open from the first frame, so the notes do not have to slide in.
@@ -203,5 +251,143 @@ test "a crowded cutaway draws every link, over as many canvases as it takes" {
         let dropped: u32 = 0
         for c in d.w.slab.v.decl.canvases { dropped += c.dropped }
         assert dropped == 0
+    }
+}
+
+test "a lone slash prints no label on a line" {
+    let l = atlas.graph.Link { from: "a", to: "b", kind: .Request, label: "", uses: ["/"], count: 1 }
+    assert say(l, false) == ""
+    let two = atlas.graph.Link { from: "a", to: "b", kind: .Request, label: "", uses: ["/", "/api/x"], count: 2 }
+    assert say(two, false) == "2 requests"
+    let service = atlas.graph.Link { from: "a", to: "b", kind: .Service, label: "", uses: ["/"], count: 1 }
+    assert say(service, true) == ""
+    let more = atlas.graph.Link { from: "a", to: "b", kind: .Service, label: "", uses: ["/", "/api/x"], count: 2 }
+    assert say(more, true) == "/api/x +1"
+}
+
+test "two lines that leave one tile start apart, the one that goes further on top" {
+    let s = atlas.scene.Scene {}
+    for at in [(0u64, 0u64), (0, 1), (1, 1)] {
+        let t = atlas.scene.tile("t", "t", "", "", .Main)
+        t.col = at.0
+        t.row = at.1
+        t.x = at.0.to_f32() * 236.0
+        t.y = at.1.to_f32() * 178.0
+        s.tiles.push(move t)
+    }
+    s.wires = [atlas.scene.Wire { from: 0, to: 1, link: 0, drawn: true }, atlas.scene.Wire { from: 0, to: 2, link: 0, drawn: true }]
+    let g = atlas.motion.Sight { k: 1.0, x: 0.0, y: 0.0 }
+    let down = path_of(s, s.wires[0], g)
+    let across = path_of(s, s.wires[1], g)
+    assert down.a.y - across.a.y >= 16.0
+    // The upper one also turns further out, so the two do not cross.
+    assert across.b.x - down.b.x >= 10.0
+}
+
+test "the ring round a tile goes round its name" {
+    for half in [20.0f32, 90.0, 140.0] {
+        let (rx, ry) = halo(half, 1.0)
+        // The ring is centred 10 under the tile, and the name runs from 46 to 70 under it.
+        let (x, y) = (half / rx, (70.0f32 - 10.0) / ry)
+        assert x * x + y * y < 1.0
+    }
+}
+
+test "the open repository keeps its tab, and the others give way from the end" {
+    assert std.text.join(tab_fit([100.0, 100.0, 100.0], .Some(2), 250.0).map() { b => if b { "1" } else { "0" } }, "") == "101"
+    assert std.text.join(tab_fit([100.0, 100.0, 100.0], .None, 400.0).map() { b => if b { "1" } else { "0" } }, "") == "111"
+    assert std.text.join(tab_fit([100.0, 100.0], .Some(1), 50.0).map() { b => if b { "1" } else { "0" } }, "") == "01"
+}
+
+/// Twelve boxes in a chain, each also using the last, so most of those links are only shown on pointing.
+priv fn chain() -> atlas.graph.Repo needs { std.tasks.Tasks } {
+    let sources: Vec<atlas.scan.Source> = []
+    for i in 0..12u64 {
+        let text = ""
+        if i < 11 { text.push("import { b } from '../m${i + 1}/a'\n") }
+        if i < 9 { text.push("import { c } from '../m${i + 3}/a'\n") }
+        sources.push(atlas.scan.Source { path: "src/m$i/a.ts", bytes: std.bytes.of_str(text) })
+    }
+    atlas.graph.build("chain", "/chain", atlas.scan.Tree { sources: move sources }, atlas.notes.Notes {})
+}
+
+test "a link shown only on pointing passes between the tiles, not through them" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let sc = atlas.scene.build([chain()], [], .Repo { repo: "chain" })
+        let g = atlas.motion.Sight { k: 1.0, x: 0.0, y: 0.0 }
+        let hidden: u64 = 0
+        for i in 0..sc.wires.len() {
+            let e = sc.wires[i]
+            if e.drawn { continue }
+            hidden += 1
+            for p in points(bows(sc, i, g)) {
+                for k in 0..sc.tiles.len() {
+                    if k == e.from || k == e.to { continue }
+                    // The tile's face and the two lines under it.
+                    assert !((p.0 - sc.tiles[k].x).abs() < 40.0 && p.1 > sc.tiles[k].y - 50.0 && p.1 < sc.tiles[k].y + 80.0)
+                }
+            }
+        }
+        assert hidden > 0
+    }
+}
+
+/// The sizes of a tile's two lines while its screen is `grow` times its settled size.
+priv fn sized(grow: f32) -> (f32, f32) { sizes(atlas.motion.Sight { k: 2.0 * grow, x: 0.0, y: 0.0, grow }) }
+
+test "letters stop following a screen that zooms far, and are the map's own at rest" {
+    assert sized(1.0) == (letters(36.0), letters(27.0))
+    assert sized(1.3) == sized(1.7)
+    assert sized(0.5) == sized(0.8)
+}
+
+/// Points so close along a run that none can step over a line of text.
+priv fn close(run: [Bow]) -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = []
+    for b in run {
+        for i in 0..200u64 {
+            let t = i.to_f32() / 199.0
+            let n = 1.0 - t
+            out.push((n * n * b.a.x + 2.0 * n * t * b.b.x + t * t * b.c.x, n * n * b.a.y + 2.0 * n * t * b.b.y + t * t * b.c.y))
+        }
+    }
+    out
+}
+
+/// One box that uses seventeen others, which also use each other, so that they stand in several columns.
+priv fn hub() -> atlas.graph.Repo needs { std.tasks.Tasks } {
+    let all = ""
+    let lines = ""
+    let sources: Vec<atlas.scan.Source> = []
+    for i in 0..17u64 {
+        all.push("import { b } from '../m$i/a'\n")
+        lines.push("box m$i | Shop part $i | Pages and components\n")
+        let text = ""
+        if i + 4 < 17 { text.push("import { c } from '../m${i + 4}/a'\n") }
+        if i + 5 < 17 && i % 3 == 0 { text.push("import { d } from '../m${i + 5}/a'\n") }
+        sources.push(atlas.scan.Source { path: "src/m$i/a.ts", bytes: std.bytes.of_str(text) })
+    }
+    sources.push(atlas.scan.Source { path: "src/hub/a.ts", bytes: std.bytes.of_str(all) })
+    atlas.graph.build("hub", "/hub", atlas.scan.Tree { sources: move sources }, atlas.notes.read(lines))
+}
+
+test "no run of a pointed box crosses the text of a tile it does not link" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let sc = atlas.scene.build([hub()], [], .Repo { repo: "hub" })
+        let g = atlas.motion.Sight { k: 1.0, x: 0.0, y: 0.0 }
+        let mine: u64 = 0
+        for i in 0..sc.wires.len() {
+            let e = sc.wires[i]
+            if sc.tiles[e.from].id != "hub" { continue }
+            mine += 1
+            for p in close(bows(sc, i, g)) {
+                for k in 0..sc.tiles.len() {
+                    if k == e.from || k == e.to { continue }
+                    // The name and the line under it, twenty letters long, on a map at half size as in a laptop window.
+                    assert !((p.0 - sc.tiles[k].x).abs() < 86.0 && p.1 > sc.tiles[k].y + 46.0 && p.1 < sc.tiles[k].y + 100.0)
+                }
+            }
+        }
+        assert mine == 17
     }
 }

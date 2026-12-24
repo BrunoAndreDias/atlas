@@ -22,3 +22,38 @@ test "notifications get no answer and bad input gets an error" {
         assert write("/h", "", "repo relative/path").is_err()
     }
 }
+test "an agent says what a file does, and it shows on the ways out" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/r/shop/src/db")?
+        std.sys.write_text("/r/shop/src/db/db.ts", "import pg from 'pg'\nexport const db = pg()")?
+        assert write("/h", "", "repo /r/shop") == .Ok("added shop\n")
+        std.sys.write_text("/h/shop.map", "link db > @Postgres | saves\n")?
+        assert write("/h", "shop", "file src/db.ts | opens it") == .Ok("nothing saved\nnot saved: file src/db.ts | opens it: no source file src/db.ts, did you mean src/db/db.ts?\n")
+        assert write("/h", "shop", "file src/db/db.ts") == .Ok("nothing saved\nnot saved: file src/db/db.ts: write it as file PATH | what it does\n")
+        assert write("/h", "shop", "file src/db/db.ts | opens it\nfile src/db/db.ts | opens the database") == .Ok("saved\n")
+        assert std.sys.Fs.read_text("/h/shop.map")? == "link db > @Postgres | saves\nfile src/db/db.ts | opens the database\n"
+        let r = atlas.work.load("/h", atlas.work.places("/h")[0])
+        assert atlas.report.ways(r).contains("src/db/db.ts:2 \"opens the database\" [door]")
+        assert atlas.report.repo(r).contains("file PATH | what it does)\nsrc/db/db.ts \"opens the database\"\n")
+        assert atlas.report.detail(r, "db").contains("\"opens the database\"")
+        assert TOOLS.contains("file PATH |")
+        let cut = atlas.cut.build([move r], 0)
+        assert cut.tiles[0].sub == "opens the database"
+    }
+}
+test "saving keeps the lines Atlas does not read, and a note on a file can be taken back" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/r/shop/src/db")?
+        std.sys.write_text("/r/shop/src/db/db.ts", "export const db = 1")?
+        assert write("/h", "", "repo /r/shop") == .Ok("added shop\n")
+        let old = "flow Pay\n  step cart > db | It saves.\n\nstep db > @Postgres | Kept.\n# by hand"
+        std.sys.write_text("/h/shop.map", "$old\nfile src/db/db.ts | opens it\nfile src/gone.ts | was here\n")?
+        assert atlas.report.repo(atlas.work.load("/h", atlas.work.places("/h")[0])).contains("remove with: file PATH |)\nsrc/gone.ts\n")
+        assert write("/h", "shop", "box db | Store\nflow new") == .Ok("saved\nnot understood: flow new\n")
+        let first = std.sys.Fs.read_text("/h/shop.map")?
+        assert first.ends_with("file src/gone.ts | was here\n$old\n")
+        assert write("/h", "shop", "file src/db/db.ts |\nfile src/gone.ts |") == .Ok("saved\n")
+        assert std.sys.Fs.read_text("/h/shop.map")? == first.replace("file src/db/db.ts | opens it\n", "").replace("file src/gone.ts | was here\n", "")
+        assert write("/h", "shop", "file src/never.ts |") != .Ok("saved\n")
+    }
+}

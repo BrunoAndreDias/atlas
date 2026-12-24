@@ -65,6 +65,17 @@ pub fn repo(r: atlas.graph.Repo) -> str {
         if !to.is_empty() { out.push("${b.id} >$to\n") }
     }
     for l in r.links { if !l.label.is_empty() || !(l.kind == .Import || l.uses.is_empty()) { out.push(link_line(l, if l.kind == .Import { 0 } else { 3 })) } }
+    // These are the files a note is shown for, so an agent learns here that it can write one.
+    let steps: Vec<u64> = []
+    for w in r.ways { for s in w.steps { if s.file is .Some(f) { if !steps.contains(f) { steps.push(f) } } } }
+    if !steps.is_empty() { out.push("files on the ways out (atlas_write: file PATH | what it does)\n") }
+    for f in steps {
+        out.push(r.files[f].path)
+        if !r.files[f].does.is_empty() { out.push(" \"${r.files[f].does}\"") }
+        out.push("\n")
+    }
+    if !r.orphans.is_empty() { out.push("notes on files that are gone (remove with: file PATH |)\n") }
+    for p in r.orphans { out.push("$p\n") }
     out
 }
 
@@ -141,6 +152,7 @@ priv fn listing(r: atlas.graph.Repo, files: [u64], base: str, most: u64) -> str 
             for s in file.facts.symbols { if s.exported { names.push("${s.name}:${s.line}") } }
             out.push("${file.path} ${file.facts.lines}")
             if !names.is_empty() { out.push(" | ${some(names, most)}") }
+            if !file.does.is_empty() { out.push(" \"${file.does}\"") }
         }
         out.push("\n")
         out.push(edges(r, g.1))
@@ -172,6 +184,7 @@ pub fn detail(r: atlas.graph.Repo, id: str) -> str {
 priv fn changes(r: atlas.graph.Repo, f: u64) -> str {
     let x = atlas.reach.walk(r, f)
     let out = "${r.files[f].path}: ${x.total} dependents, ${x.direct} direct\n"
+    if !r.files[f].does.is_empty() { out.push("\"${r.files[f].does}\"\n") }
     for i in 0..r.files.len() { if x.steps[i] == 1 && !r.files[i].hidden { out.push("${r.files[i].path}\n") } }
     let hidden: u64 = 0
     for i in 0..r.boxes.len() {
@@ -194,6 +207,7 @@ pub fn ways(r: atlas.graph.Repo) -> str {
             if s.file is .Some(f) { out.push(" ${r.files[f].path}") }
             if s.line > 0 { out.push(":${s.line}") }
             if !s.note.is_empty() { out.push(" | ${s.note}") }
+            if s.file is .Some(f) { if !r.files[f].does.is_empty() { out.push(" \"${r.files[f].does}\"") } }
             if s.door { out.push(" [door]") }
             out.push("\n")
         }

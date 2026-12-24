@@ -18,7 +18,7 @@ The first screen: every repository on the map, the services they reach and the c
 
 Preconditions: none. Flow: `overview`.
 
-- **Point.** `point shop-api` shows `To SQLite` and `save.ts:1` in the notes. `key escape` lets go.
+- **Point.** `point shop-api` shows `To SQLite` and `save.ts:2` in the notes. `key escape` lets go.
 - **Service.** `tile SQLite` picks it.
 - **Tabs.** `click shop-web #1`, then `click Overview`.
 - **Calls.** Look at the picture: a dashed line from `shop-web` to `shop-api` with `/api/orders`.

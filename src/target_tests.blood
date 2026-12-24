@@ -151,3 +151,12 @@ test "which route wins: words spelled the same, then no guessed word, then lengt
         assert winner([c.2.clone(), c.1.clone()], c.0) == c.3
     }
 }
+test "a way out through a package points at where it is first used, or else at the import" {
+    for c in [
+        ("import { DatabaseSync } from 'node:sqlite'\n\nconst db = new DatabaseSync('x')", 3u64),
+        ("import type { DatabaseSync } from 'node:sqlite'\nimport { backup } from 'node:sqlite'\n\nbackup()", 4u64),
+        ("// a note\nimport { DatabaseSync } from 'node:sqlite'\nexport { DatabaseSync }", 2u64),
+    ] {
+        assert line_of("a.ts", atlas.facts.read(.Script, std.bytes.of_str(c.0)), "@SQLite") == c.1
+    }
+}

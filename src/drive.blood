@@ -239,7 +239,7 @@ pub fn run(home: str) -> u8 needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.
     if std.sys.Env.var("ATLAS_HOME") is .None || home == "${std.sys.Env.var("HOME") ?? ""}/.atlas" { std.sys.Stdio.eprintln("Set ATLAS_HOME to a folder made for this run."); return 2 }
     let input = std.bytes.Bytes.new()
     let steps = try { while std.sys.Stdio.read_in(mut input)? > 0 {}; input.to_str()? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
-    let d = Driver { s: atlas.window.begin(home), r: ui.app.Runner.open_headless<ui.app.Main, atlas.app.Msg>() }
+    let d = Driver { s: atlas.window.begin(home, false), r: ui.app.Runner.open_headless<ui.app.Main, atlas.app.Msg>() }
     defer d.r.close()
     d.r.set_idle_wait_ms(4)
     let _ = d.turn()

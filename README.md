@@ -48,12 +48,14 @@ The window is dark. The button at the top right switches to light, and Atlas rem
 claude mcp add atlas -- "$PWD/atlas" mcp
 ```
 
-Boxes and links come from the code, so an agent only writes names, grouping and link labels. It has two tools:
+Boxes and links come from the code, so an agent only writes names, grouping, link labels and short notes. It has two tools:
 
 - `atlas_map` returns the map as short text. A box with more than 24 files lists its folders, and a folder path opens one.
-- `atlas_write` saves names, subtitles, icons, notes and link labels. It refuses a line about a box that does not exist and answers with the nearest name.
+- `atlas_write` saves names, subtitles, icons, notes, link labels and what a file does. It refuses a line about a box that does not exist and answers with the nearest name.
 
-An open window shows the changes within a second. Notes are saved in `~/.atlas`, never in your repositories.
+A line such as `file server/db.ts | opens the database` says what a file does. Each step of a way out through that file then shows it, and `file server/db.ts |` takes it back. `atlas_map` lists the files on the ways out, so an agent knows which to describe.
+
+An open window shows the changes within a second. Notes are saved in `~/.atlas`, never in your repositories. A saved line Atlas does not read is kept as it is, after the ones it does.
 
 ## What it finds
 

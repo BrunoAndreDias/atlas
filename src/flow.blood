@@ -49,7 +49,9 @@ pub fn cut_solids(c: atlas.cut.Cut, sc: atlas.scene.Scene, g: atlas.motion.Sight
         let k = if t.small { g.k * 0.5 } else { g.k }
         let (x, y) = g.to(t.x, t.y)
         out.push(atlas.labels.Area { x: x - 50.0 * k, y: y - 58.0 * k, w: 100.0 * k, h: 90.0 * k })
-        out.push(atlas.labels.Area { x: x - 50.0 * k, y: y + 46.0 * k, w: 100.0 * k, h: 34.0 * k })
+        // What an agent wrote under a file is wider than a name.
+        let half: f32 = if t.file.is_some() && !t.sub.is_empty() { 85.0 } else { 50.0 }
+        out.push(atlas.labels.Area { x: x - half * k, y: y + 46.0 * k, w: half * 2.0 * k, h: 34.0 * k })
     }
     let z = head_reach(g.k)
     for e in sc.wires {

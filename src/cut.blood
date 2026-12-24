@@ -93,7 +93,7 @@ pub fn build(repos: [atlas.graph.Repo], at: u64) -> atlas.scene.Scene {
                 }
                 cut.ways[j] = cut.ways[j] | bit(i)
                 let word = if k == w.steps.len() { w.verb.clone() } else { said.clone() }
-                if word.starts_with("/") || k == w.steps.len() { cut.words[j] = move word }
+                if (word.starts_with("/") && word != "/") || k == w.steps.len() { cut.words[j] = move word }
                 run.push(j)
             }
             last = .Some(to)
@@ -155,7 +155,7 @@ pub fn build(repos: [atlas.graph.Repo], at: u64) -> atlas.scene.Scene {
             let b = r.boxes[n.box_ix]
             let t = if n.file is .Some(f) {
                 let name = atlas.work.name_of(r.files[f].path)
-                let t = atlas.scene.tile(r.files[f].path, name, "", "doc.text", .Main)
+                let t = atlas.scene.tile(r.files[f].path, name, r.files[f].does, "doc.text", .Main)
                 t.file = .Some(f)
                 t.tint = atlas.scene.tint_for(name)
                 t
@@ -179,12 +179,15 @@ pub fn build(repos: [atlas.graph.Repo], at: u64) -> atlas.scene.Scene {
     for b in 0..r.boxes.len() {
         if !open.contains(b) { continue }
         let (left, right, top, low): (f32, f32, f32, f32) = (100_000.0, 0.0, 100_000.0, 0.0)
+        // What is written under the lowest files needs a little more room.
+        let said: f32 = 0.0
         for i in 0..nodes.len() {
             if nodes[i].file.is_none() || nodes[i].box_ix != b { continue }
             left = std.num.min(left, s.tiles[i].x); right = std.num.max(right, s.tiles[i].x)
             top = std.num.min(top, s.tiles[i].y); low = std.num.max(low, s.tiles[i].y)
         }
-        if right > 0.0 { cut.groups.push(Group { name: r.boxes[b].name.clone(), tint: atlas.scene.tint_for(r.boxes[b].id), x: left - 88.0, y: top - 92.0, w: right - left + 176.0, h: low - top + 176.0 }) }
+        for t in s.tiles { if t.file.is_some() && t.y == low && !t.sub.is_empty() && t.x >= left && t.x <= right { said = 14.0 } }
+        if right > 0.0 { cut.groups.push(Group { name: r.boxes[b].name.clone(), tint: atlas.scene.tint_for(r.boxes[b].id), x: left - 88.0, y: top - 92.0, w: right - left + 176.0, h: low - top + 176.0 + said }) }
     }
 
     others(repos, at, mut s, mut cut)

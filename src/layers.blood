@@ -4,11 +4,10 @@ namespace atlas.layers
 const WIDE: f32 = 232.0
 /// Between columns when there are many of them.
 const TIGHT: f32 = 216.0
-const ROW: f32 = 168.0
+/// Room for a tile and its name, with a gap under it that a link can pass through.
+const ROW: f32 = 184.0
 /// Room for a link that passes a column without stopping.
 const LANE: f32 = 44.0
-/// Half the width over which a passing link stays level, so it does not cut through the name of the tile above it.
-const LEVEL: f32 = 58.0
 /// Height of the strip below.
 pub const BAND: f32 = 178.0
 
@@ -205,6 +204,47 @@ priv fn Grid.settle(mut g: Grid, c: u64) {
     g.cols[c] = move list
 }
 
+/// How far above and below its middle a tile with its name reaches. In a laptop window a map is about half size,
+/// where letters stop shrinking, so the words under a tile reach furthest there.
+const ABOVE: f32 = 70.0
+const UNDER: f32 = 104.0
+
+priv fn blocked(s: atlas.scene.Scene, col: [u64], y: f32) -> bool {
+    for i in col { if i < s.tiles.len() && y > s.tiles[i].y - ABOVE && y < s.tiles[i].y + UNDER { return true } }
+    false
+}
+
+/// The height nearest `want` at which a level line passes the column `col` between its tiles.
+priv fn gap_at(s: atlas.scene.Scene, col: [u64], want: f32) -> f32 {
+    if !blocked(s, col, want) { return want }
+    let best = want
+    let near: f32 = 1.0e9
+    for i in col {
+        if i >= s.tiles.len() { continue }
+        for y in [s.tiles[i].y - ABOVE - 4.0, s.tiles[i].y + UNDER + 4.0] {
+            if (y - want).abs() < near && !blocked(s, col, y) { near = (y - want).abs(); best = y }
+        }
+    }
+    best
+}
+
+/// Half the width of each column's widest words, about. A run stays level that far to each side of the middle, and
+/// climbs or falls only in the gutter that is left, so it never cuts through a name or the line under it.
+priv fn clearance(s: atlas.scene.Scene, cols: [Vec<u64>], step: f32) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for col in cols {
+        let half: f32 = 58.0
+        for i in col {
+            if i >= s.tiles.len() { continue }
+            half = std.num.max(half, s.tiles[i].name.len().to_f32() * 6.0 + 4.0)
+            half = std.num.max(half, s.tiles[i].sub.len().to_f32() * 4.8 + 4.0)
+        }
+        // Some gutter has to be left to turn in.
+        out.push(std.num.min(half, step / 2.0 - 20.0))
+    }
+    out
+}
+
 priv fn lay(mut s: atlas.scene.Scene, order: [u64], rank: [u64], shared: [bool]) {
     let n = s.tiles.len()
     let last: u64 = 0
@@ -266,6 +306,7 @@ priv fn lay(mut s: atlas.scene.Scene, order: [u64], rank: [u64], shared: [bool])
         s.band = .Some(tall + 24.0)
         s.h = tall + BAND + 28.0
     }
+    let clear = clearance(s, g.cols, step)
     for k in 0..s.wires.len() {
         let w = s.wires[k]
         let bends: Vec<(f32, f32)> = []
@@ -274,12 +315,50 @@ priv fn lay(mut s: atlas.scene.Scene, order: [u64], rank: [u64], shared: [bool])
             let b = s.tiles[w.to]
             if w.back { bends.push((a.x, a.y - 62.0)); bends.push((b.x, b.y - 62.0)) } else {
                 bends.push((a.x + 52.0, a.y))
+                bends.push((a.x + clear[rank[w.from]], a.y))
                 for i in lanes[k] {
                     let x = side + (column[i].to_f32() + 0.5) * step
-                    bends.push((x - LEVEL, g.y[i] + tall / 2.0))
-                    bends.push((x + LEVEL, g.y[i] + tall / 2.0))
+                    bends.push((x - clear[column[i]], g.y[i] + tall / 2.0))
+                    bends.push((x + clear[column[i]], g.y[i] + tall / 2.0))
                 }
+                bends.push((b.x - clear[rank[w.to]], b.y))
                 bends.push((b.x - 52.0, b.y))
+            }
+        } else {
+            // Only pointing at a box shows this one. It takes the gaps between the tiles, a little apart from its neighbours.
+            let a = s.tiles[w.from]
+            let b = s.tiles[w.to]
+            let nudge = (k % 3).to_f32() * 3.0 - 3.0
+            if shared[w.to] {
+                // Down the gutter beside its column, then along the empty strip above the band.
+                // The gutter on the target's side, so the line never turns back on itself.
+                let to: f32 = if b.x < a.x { -1.0 } else { 1.0 }
+                bends.push((a.x + 52.0 * to, a.y))
+                bends.push((a.x + clear[rank[w.from]] * to, a.y))
+                bends.push((a.x + step / 2.0 * to + nudge, tall + 10.0 + nudge))
+                bends.push((b.x, b.y - 62.0))
+            } else if rank[w.to] == rank[w.from] {
+                bends.push((a.x + 52.0, a.y))
+                bends.push((a.x + clear[rank[w.from]], a.y))
+                bends.push((a.x + step / 2.0 + nudge, (a.y + b.y) / 2.0))
+                bends.push((b.x + clear[rank[w.to]], b.y))
+                bends.push((b.x + 52.0, b.y))
+            } else {
+                let right = rank[w.to] > rank[w.from]
+                let side_of: f32 = if right { 1.0 } else { -1.0 }
+                let far = if right { rank[w.to] - rank[w.from] } else { rank[w.from] - rank[w.to] }
+                bends.push((a.x + 52.0 * side_of, a.y))
+                bends.push((a.x + clear[rank[w.from]] * side_of, a.y))
+                for j in 1..far {
+                    let c = if right { rank[w.from] + j } else { rank[w.from] - j }
+                    let x = side + (c.to_f32() + 0.5) * step
+                    let want = a.y + (b.y - a.y) * j.to_f32() / far.to_f32()
+                    let y = gap_at(s, g.cols[c], want) + nudge
+                    bends.push((x - clear[c] * side_of, y))
+                    bends.push((x + clear[c] * side_of, y))
+                }
+                bends.push((b.x - clear[rank[w.to]] * side_of, b.y))
+                bends.push((b.x - 52.0 * side_of, b.y))
             }
         }
         s.bends.push(move bends)
