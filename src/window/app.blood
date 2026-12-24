@@ -1,12 +1,12 @@
 /// What the window shows and how it reacts to each message: search, the chosen file, notes and reading the code again. Moving around is in `map/nav.blood`.
 namespace atlas.window
 
-pub struct Hit { repo: str, box_id: str, name: str, sub: str }
+priv struct Hit { repo: str, box_id: str, name: str, sub: str }
 
 /// The file the reader chose. `lit` when the map shows what depends on it.
-pub struct Choice { repo: str, path: str, reach: atlas.map.Reach, lit: bool }
+priv struct Choice { repo: str, path: str, reach: atlas.map.Reach, lit: bool }
 
-pub struct State {
+priv struct State {
     home: str = ""
     stamp: str = ""
     nav: atlas.map.Nav = atlas.map.Nav.new()
@@ -75,20 +75,20 @@ pub enum Msg {
 }
 
 /// Moving dots redraw the window all the time, so they rest when nobody is using it.
-pub fn lively(s: State) -> bool { s.idle < 15 }
+priv fn lively(s: State) -> bool { s.idle < 15 }
 
 /// Whether the chosen file belongs to the open repository.
-pub fn chose(s: State) -> bool { if s.chosen is .Some(c) { c.repo == repo_of(s) } else { false } }
+priv fn chose(s: State) -> bool { if s.chosen is .Some(c) { c.repo == repo_of(s) } else { false } }
 
 /// Whether the map shows what depends on a file.
-pub fn lit(s: State) -> bool { chose(s) && held(s) && !cut_open(s) }
+priv fn lit(s: State) -> bool { chose(s) && held(s) && !cut_open(s) }
 
 /// A repository cut open shows its ways out and nothing of a chosen file, which waits for the whole map or a box.
 priv fn cut_open(s: State) -> bool { s.nav.place() is .Out { .. } }
 
 /// The tile the overview keeps lit while the pointer is elsewhere, the one its notes are about:
 /// a clicked service, or else the repository last pointed at.
-pub fn held_tile(s: State) -> Option<u64> {
+priv fn held_tile(s: State) -> Option<u64> {
     if !(s.nav.place() is .World) { return .None }
     if s.picked is .Some(i) { return .Some(i) }
     if !atlas.map.any_way_out(s.nav.repos) { return .None }
@@ -101,7 +101,7 @@ priv fn held(s: State) -> bool { if s.chosen is .Some(c) { c.lit } else { false 
 /// Whether the notes open by themselves on a screen.
 priv fn noted(s: State, on: atlas.map.Screen) -> bool { on.inside || on.routed || (!on.repo.is_empty() && if s.chosen is .Some(c) { c.lit && c.repo == on.repo } else { false }) }
 
-pub fn repo_of(s: State) -> str {
+priv fn repo_of(s: State) -> str {
     match s.nav.place() { .World => "", .Out { repo } => repo.clone(), .Repo { repo } => repo.clone(), .Inside { repo, .. } => repo.clone() }
 }
 
@@ -192,13 +192,13 @@ priv fn follow(mut s: State) {
 priv fn came_to(mut s: State, on: atlas.map.Screen) { if !on.repo.is_empty() { s.pointed = on.repo.clone() } }
 
 /// Opens a screen. See `Nav.show`.
-pub fn show(mut s: State, move place: atlas.map.Place, via: Option<u64>) {
+priv fn show(mut s: State, move place: atlas.map.Place, via: Option<u64>) {
     s.nav.show(move place, via)
     follow(mut s)
 }
 
 /// Ends what has arrived.
-pub fn land(mut s: State) {
+priv fn land(mut s: State) {
     s.nav.land()
     follow(mut s)
 }
@@ -213,7 +213,7 @@ priv fn point(mut s: State, move repo: str) {
 }
 
 /// Boxes and repositories whose name or id holds every word of the query.
-pub fn search(s: State) -> Vec<Hit> {
+priv fn search(s: State) -> Vec<Hit> {
     let out: Vec<Hit> = []
     let q = std.text.ascii_lower_str(s.query.trim())
     if q.is_empty() { return out }
@@ -224,7 +224,7 @@ pub fn search(s: State) -> Vec<Hit> {
             let found = std.text.ascii_lower_str("${b.id} ${b.name} ${b.sub}").contains(q)
             let sub = r.name.clone()
             if !found {
-                for f in b.files { if !found && std.text.ascii_lower_str(r.files[f].path).contains(q) { found = true; sub = "${r.name} · ${atlas.store.name_of(r.files[f].path)}" } }
+                for f in b.files { if !found && std.text.ascii_lower_str(r.files[f].path).contains(q) { found = true; sub = "${r.name} · ${atlas.code.name_of(r.files[f].path)}" } }
             }
             if found { out.push(Hit { repo: r.name.clone(), box_id: b.id.clone(), name: b.name.clone(), sub: move sub }) }
             if out.len() >= 8 { return out }
@@ -233,7 +233,7 @@ pub fn search(s: State) -> Vec<Hit> {
     out
 }
 
-pub fn load(mut s: State) needs { std.sys.Fs, std.tasks.Tasks } { s.nav.load(atlas.store.load_all(s.home)) }
+priv fn load(mut s: State) needs { std.sys.Fs, std.tasks.Tasks } { s.nav.load(atlas.store.load_all(s.home)) }
 
 /// Reads the code again and keeps the reader where they are.
 priv fn refresh(mut s: State) needs { std.sys.Fs, std.tasks.Tasks } {
@@ -252,7 +252,7 @@ priv fn refresh(mut s: State) needs { std.sys.Fs, std.tasks.Tasks } {
     if was && !lit(s) { s.notes_open = noted(s, s.nav.screen()) }
 }
 
-pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, std.tasks.Tasks } {
+priv fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, std.tasks.Tasks } {
     let moves = s.nav.moves()
     land(mut s)
     match move m {

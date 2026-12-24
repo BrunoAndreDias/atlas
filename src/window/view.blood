@@ -1,13 +1,13 @@
 /// Draws the window. Everything on the map is placed by hand, so moving the camera needs no layout work.
 namespace atlas.window
 
-const HEAD: f32 = 60.0
-const FOOT: f32 = 66.0
-const SIDE: f32 = 320.0
+priv const HEAD: f32 = 60.0
+priv const FOOT: f32 = 66.0
+priv const SIDE: f32 = 320.0
 /// Room the window's close, minimise and zoom buttons take from the top left.
-const BUTTONS: f32 = 84.0
+priv const BUTTONS: f32 = 84.0
 /// Redraws every frame for as long as the longest movement takes.
-const PUMP: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 2.2, bounce: 0.0 }, exit: ui.motion.Spring { duration: 2.2, bounce: 0.0 } }
+priv const PUMP: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 2.2, bounce: 0.0 }, exit: ui.motion.Spring { duration: 2.2, bounce: 0.0 } }
 
 priv fn look_of(s: State) -> Look { if s.light { light() } else { dark() } }
 
@@ -15,7 +15,7 @@ priv fn type_of<M>(mut v: ui.View<M>, size: f32, face: u8, color: ui.Color) -> u
     v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(color) })
 }
 
-pub fn draw(s: State, mut v: ui.View<Msg>) {
+priv fn draw(s: State, mut v: ui.View<Msg>) {
     let w = v.width()
     let h = v.height()
     let l = look_of(s)
@@ -669,7 +669,7 @@ priv fn letters(size: f32) -> f32 {
     std.num.max(fine, std.f32.exp(std.f32.floor(std.f32.ln(size) * 8.0 + 0.5) / 8.0))
 }
 /// Names on the map grow no larger than this. The window keeps a bigger letter apart, in a small store it never empties.
-const LARGEST: f32 = 32.0
+priv const LARGEST: f32 = 32.0
 /// How much names show: not while they are too small to read, nor once they would outgrow the window.
 priv fn called(g: atlas.map.Sight) -> f32 { atlas.map.ramp(g.grow, 0.5, 0.7) * (1.0 - atlas.map.ramp(g.grow, 1.2, 1.7)) }
 
@@ -804,7 +804,7 @@ priv fn tabs(mut v: ui.View<Msg>, l: Look, s: State, w: f32) {
     if s.nav.place() is .Inside { box_id, prefix, .. } {
         name = atlas.code.title(box_id)
         if atlas.map.repo_at(s.nav.repos, here) is .Some(r) { for b in s.nav.repos[r].boxes { if b.id == box_id { name = b.name.clone() } } }
-        if !prefix.is_empty() { name = "$name / ${atlas.store.name_of(prefix.clone())}" }
+        if !prefix.is_empty() { name = "$name / ${atlas.code.name_of(prefix.clone())}" }
     }
     // The button stays on the tabs' row, clear of the map under it, so the tabs give up room for it.
     let out = if name.is_empty() { 0.0f32 } else { v.measure_text(name, font) + 58.0 }
@@ -966,8 +966,8 @@ priv fn notes(mut v: ui.View<Msg>, l: Look, s: State, w: f32, h: f32) {
 }
 
 /// Height of one stop on a way out, and of each line of words under it.
-const STOP: f32 = 20.0
-const SAID: f32 = 17.0
+priv const STOP: f32 = 20.0
+priv const SAID: f32 = 17.0
 
 /// One way out: its stops on a line, with the one that reaches the service filled in.
 priv fn way(mut v: ui.View<Msg>, l: Look, s: State, lines: [Line], w: f32) {

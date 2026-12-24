@@ -2,11 +2,11 @@
 namespace atlas.window
 
 @derive(Copy, Eq)
-pub enum Kind { Title, Sub, Note, Head, Row, Code, Switch, Total, Bar, Way, Step }
+priv enum Kind { Title, Sub, Note, Head, Row, Code, Switch, Total, Bar, Way, Step }
 
 /// A `Bar` is a row with a line below it, coloured by `tint` and filled up to `part`.
 /// A `Way` heads way out number `route`, and each `Step` under it is a stop: `side` is its file `does` what an agent wrote about it and `note` what it asks for there.
-pub struct Line { kind: Kind, text: str, side: str = "", tint: u64 = 0, part: f32 = 0.0, route: u64 = 0, does: str = "", note: str = "", door: bool = false, last: bool = false }
+priv struct Line { kind: Kind, text: str, side: str = "", tint: u64 = 0, part: f32 = 0.0, route: u64 = 0, does: str = "", note: str = "", door: bool = false, last: bool = false }
 
 priv fn put(mut out: Vec<Line>, kind: Kind, text: str, side: str) { out.push(Line { kind, text: text.clone(), side: side.clone() }) }
 
@@ -22,7 +22,7 @@ priv fn list(mut out: Vec<Line>, head: str, rows: [(str, str)], kind: Kind, max:
 
 priv fn once(mut rows: Vec<(str, str)>, mut seen: Set<str>, a: str, b: str) { if seen.insert(a.clone()) { rows.push((a.clone(), b.clone())) } }
 
-pub fn build(s: State) -> Vec<Line> {
+priv fn build(s: State) -> Vec<Line> {
     let out: Vec<Line> = []
     let repo = repo_of(s)
     if s.chosen is .Some(c) && chose(s) && !(s.nav.place() is .Out { .. }) {
@@ -86,9 +86,9 @@ priv fn overview(mut out: Vec<Line>, s: State) {
 }
 
 /// A way out longer than this shows its start and its end.
-const STEPS: u64 = 7
+priv const STEPS: u64 = 7
 
-pub fn ways(mut out: Vec<Line>, r: atlas.code.Repo) {
+priv fn ways(mut out: Vec<Line>, r: atlas.code.Repo) {
     put(mut out, .Title, r.name, "")
     if r.ways.is_empty() {
         put(mut out, .Sub, "No way out", "")
@@ -109,7 +109,7 @@ pub fn ways(mut out: Vec<Line>, r: atlas.code.Repo) {
             }
             let step = w.steps[k]
             let file = if step.file is .Some(f) {
-                let name = atlas.store.name_of(r.files[f].path)
+                let name = atlas.code.name_of(r.files[f].path)
                 if step.line > 0 { "$name:${step.line}" } else { name }
             } else { "" }
             let note = step.note.clone()
@@ -188,8 +188,8 @@ priv fn file(mut out: Vec<Line>, r: atlas.code.Repo, f: u64) {
     let uses: Vec<(str, str)> = []
     let used: Vec<(str, str)> = []
     for w in r.wires {
-        if w.from == f { uses.push((atlas.store.name_of(r.files[w.to].path), std.text.join(w.uses, " "))) }
-        if w.to == f { used.push((atlas.store.name_of(r.files[w.from].path), std.text.join(w.uses, " "))) }
+        if w.from == f { uses.push((atlas.code.name_of(r.files[w.to].path), std.text.join(w.uses, " "))) }
+        if w.to == f { used.push((atlas.code.name_of(r.files[w.from].path), std.text.join(w.uses, " "))) }
     }
     list(mut out, "Exports", made, .Code, 12)
     list(mut out, "Serves", serves, .Code, 8)

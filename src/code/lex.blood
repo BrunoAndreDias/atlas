@@ -2,18 +2,18 @@
 namespace atlas.code
 
 @derive(Copy, Eq)
-pub enum Kind { Ident, Str, Template, Regex, Punct }
+priv enum Kind { Ident, Str, Template, Regex, Punct }
 
 @derive(Copy)
-pub struct Token { kind: Kind, start: u64, end: u64, line: u64 }
+priv struct Token { kind: Kind, start: u64, end: u64, line: u64 }
 
 @inline
-pub fn is_ident_start(b: u8) -> bool {
+priv fn is_ident_start(b: u8) -> bool {
     (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b == '$' || b >= 128
 }
 
 @inline
-pub fn is_ident(b: u8) -> bool { is_ident_start(b) || (b >= '0' && b <= '9') }
+priv fn is_ident(b: u8) -> bool { is_ident_start(b) || (b >= '0' && b <= '9') }
 
 /// End of a quoted string that starts at `at`, or `.None` when the line ends first (an apostrophe in JSX text).
 priv fn quoted_end(d: [u8], at: u64, to: u64) -> Option<u64> {
@@ -84,7 +84,7 @@ priv fn regex_may_start(d: [u8], toks: [Token]) -> bool {
     }
 }
 
-pub fn js(d: [u8]) -> Vec<Token> {
+priv fn js(d: [u8]) -> Vec<Token> {
     let out: Vec<Token> = Vec.with_capacity(d.len() / 5 + 8)
     js_range(d, 0, d.len(), 1, mut out)
     out
@@ -149,7 +149,7 @@ priv fn js_range(d: [u8], from: u64, to: u64, first_line: u64, mut out: Vec<Toke
     }
 }
 
-pub fn python(d: [u8]) -> Vec<Token> {
+priv fn python(d: [u8]) -> Vec<Token> {
     let out: Vec<Token> = Vec.with_capacity(d.len() / 5 + 8)
     let i: u64 = 0
     let to = d.len()

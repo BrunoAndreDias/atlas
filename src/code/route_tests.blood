@@ -9,7 +9,7 @@ priv fn told(r: Repo, service: str) -> str {
     let out: Vec<str> = []
     for w in r.ways {
         if w.service != service { continue }
-        for s in w.steps { out.push(if s.file is .Some(f) { "${atlas.store.name_of(r.files[f].path)}:${s.line}" } else { r.boxes[s.box_ix].id.clone() }) }
+        for s in w.steps { out.push(if s.file is .Some(f) { "${name_of(r.files[f].path)}:${s.line}" } else { r.boxes[s.box_ix].id.clone() }) }
     }
     std.text.join(out, " ")
 }

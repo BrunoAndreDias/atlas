@@ -113,7 +113,7 @@ pub fn Nav.moves(n: Nav) -> u64 { n.moves }
 pub fn Nav.frame(n: Nav, now: u64, w: f32, h: f32) -> Frame from { n } {
     let camera = if n.glide is .Some(g) { g.at(now) } else { n.cam }
     let boards: Vec<Board> = []
-    let sight = atlas.map.sight(n.scene, camera, w, h)
+    let sight = sight_of(n.scene, camera, w, h)
     let left: Option<Sight> = .None
     let depth: Option<f32> = .None
     if n.trip is .Some(t) {

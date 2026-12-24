@@ -1,13 +1,13 @@
 /// Places the boxes of one repository so that its links run left to right, and decides which links are worth a line.
 namespace atlas.map
 
-const WIDE: f32 = 232.0
+priv const WIDE: f32 = 232.0
 /// Between columns when there are many of them.
-const TIGHT: f32 = 216.0
+priv const TIGHT: f32 = 216.0
 /// Room for a tile and its name, with a gap under it that a link can pass through.
-const ROW: f32 = 200.0
+priv const ROW: f32 = 200.0
 /// Room for a link that passes a column without stopping.
-const LANE: f32 = 44.0
+priv const LANE: f32 = 44.0
 /// Height of the strip below.
 pub const BAND: f32 = 178.0
 
@@ -21,7 +21,7 @@ priv fn Ties.price(t: Ties, a: u64, b: u64) -> i64 {
     t.of(a, b)
 }
 
-pub fn arrange(mut s: Scene) {
+priv fn arrange(mut s: Scene) {
     let n = s.tiles.len()
     if n == 0 { return }
     let shared = popular(s)
@@ -206,10 +206,10 @@ priv fn Grid.settle(mut g: Grid, c: u64) {
 
 /// How far above and below its middle a tile with its name reaches. In a laptop window a map is about half size,
 /// where letters stop shrinking, so the words under a tile reach furthest there. It leaves room for the halo of a moving light.
-const ABOVE: f32 = 70.0
-const UNDER: f32 = 116.0
+priv const ABOVE: f32 = 70.0
+priv const UNDER: f32 = 116.0
 /// A tile stands this much above the middle of its row, because the words under it reach further than its icon does.
-const LIFT: f32 = 8.0
+priv const LIFT: f32 = 8.0
 
 priv fn blocked(s: Scene, col: [u64], y: f32) -> bool {
     for i in col { if i < s.tiles.len() && y > s.tiles[i].y - ABOVE && y < s.tiles[i].y + UNDER { return true } }

@@ -19,12 +19,9 @@ pub fn main() -> u8 {
             }
             if verb == "map" {
                 if args.len() == 1 { std.sys.Stdio.write_out(atlas.agent.repos_text(atlas.store.load_all(home)))?; return 0 }
-                for p in atlas.store.places(home) {
-                    if p.name == args[1] {
-                        let r = atlas.store.load(home, p)
-                        std.sys.Stdio.write_out(if args.len() > 2 && args[2] == "ways" { atlas.agent.ways_text(r) } else if args.len() > 2 { atlas.agent.detail_text(r, args[2]) } else { atlas.agent.repo_text(r) })?
-                        return 0
-                    }
+                if atlas.store.load_named(home, args[1]) is .Some(r) {
+                    std.sys.Stdio.write_out(if args.len() > 2 && args[2] == "ways" { atlas.agent.ways_text(r) } else if args.len() > 2 { atlas.agent.detail_text(r, args[2]) } else { atlas.agent.repo_text(r) })?
+                    return 0
                 }
                 std.sys.Stdio.eprintln("No repo ${args[1]} on the map.")
                 return 1
@@ -32,9 +29,8 @@ pub fn main() -> u8 {
             // A box that is hidden or gone has no page, for a picture as for the text.
             let from: u64 = if verb == "picture" { 2 } else { 1 }
             if (verb == "picture" || verb == "open") && args.len() > from + 1 && !args[from + 1].starts_with("changes:") {
-                for p in atlas.store.places(home) {
-                    if p.name != args[from] { continue }
-                    if atlas.agent.no_page(atlas.store.load(home, p), args[from + 1]) is .Some(why) { std.sys.Stdio.eprintln(why.trim()); return 1 }
+                if atlas.store.load_named(home, args[from]) is .Some(r) {
+                    if atlas.agent.no_page(r, args[from + 1]) is .Some(why) { std.sys.Stdio.eprintln(why.trim()); return 1 }
                 }
             }
             if verb == "" || verb == "open" { return atlas.window.open(home, place_of(args, 1), "", []) }
@@ -44,8 +40,7 @@ pub fn main() -> u8 {
                 let changes = args.len() > 3 && last.starts_with("changes:")
                 if changes {
                     let path = last[8..last.len()].clone()
-                    let found = false
-                    for p in atlas.store.places(home) { if p.name == args[2] { found = atlas.store.load(home, p).file_at(path).is_some() } }
+                    let found = if atlas.store.load_named(home, args[2]) is .Some(r) { r.file_at(path).is_some() } else { false }
                     if !found { std.sys.Stdio.eprintln("No file $path in ${args[2]} on the map."); return 1 }
                 }
                 let first: Vec<atlas.window.Msg> = []

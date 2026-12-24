@@ -1,29 +1,29 @@
 /// Drives the real window without showing it, for `.claude/skills/verify-atlas`. Clicks, keys and the wheel go through the queue the Mac fills, and what is on screen is read from the drawn frame.
 namespace atlas.window
 
-const HELP: str = "one step per line:\n  tile NAME | click LABEL | icon SYMBOL | at X Y    click it, NAME #2 for the second of that name\n  point NAME                move the pointer to a tile\n  key NAME                  escape enter up down left right, shift+left, or one character\n  type TEXT                 type into the focused field\n  wheel DY [TIMES]          scroll at the pointer, negative zooms in\n  drag DX DY                press at the pointer and pull\n  see TEXT | gone TEXT      fail unless TEXT is, or is not, on screen\n  shot FILE                 save a PNG\n  text                      print what is on screen\n  size W H | wait MS\n"
+priv const HELP: str = "one step per line:\n  tile NAME | click LABEL | icon SYMBOL | at X Y    click it, NAME #2 for the second of that name\n  point NAME                move the pointer to a tile\n  key NAME                  escape enter up down left right, shift+left, or one character\n  type TEXT                 type into the focused field\n  wheel DY [TIMES]          scroll at the pointer, negative zooms in\n  drag DX DY                press at the pointer and pull\n  see TEXT | gone TEXT      fail unless TEXT is, or is not, on screen\n  shot FILE                 save a PNG\n  text                      print what is on screen\n  size W H | wait MS\n"
 
-const MS: u64 = 1_000_000
+priv const MS: u64 = 1_000_000
 /// Fainter than what the map fades, which can still be read and clicked.
-const FAINT: f32 = 0.1
-const LONGEST: u64 = 10_000
+priv const FAINT: f32 = 0.1
+priv const LONGEST: u64 = 10_000
 
 /// A piece of text on screen. `drawn` when it is painted on the map, as the names under tiles are.
-struct Word { text: str, x: f32, y: f32, drawn: bool }
+priv struct Word { text: str, x: f32, y: f32, drawn: bool }
 
-struct Sign { icon: str, x: f32, y: f32 }
+priv struct Sign { icon: str, x: f32, y: f32 }
 
-struct Screen { words: Vec<Word> = [], signs: Vec<Sign> = [] }
+priv struct Screen { words: Vec<Word> = [], signs: Vec<Sign> = [] }
 
 /// The verb of a step and what follows it.
-fn split(line: str) -> (str, str) {
+priv fn split(line: str) -> (str, str) {
     let t = line.trim()
     for i in 0..t.len() { if t.byte(i) == 32u8 { return (t[0..i].clone(), t[i..t.len()].trim().clone()) } }
     (t.clone(), "")
 }
 
 /// The Mac's code for a key and its modifier bits.
-fn key_of(name: str) -> Option<(i32, u32)> {
+priv fn key_of(name: str) -> Option<(i32, u32)> {
     if name.starts_with("shift+") && name.len() > 6 {
         let .Some((code, _)) = key_of(name[6..name.len()].clone()) else { return .None }
         return .Some((code, 2u32))
@@ -41,18 +41,18 @@ fn key_of(name: str) -> Option<(i32, u32)> {
 }
 
 /// A name cut short on screen ends in an ellipsis and still stands for the whole.
-fn same(shown: str, want: str) -> bool {
+priv fn same(shown: str, want: str) -> bool {
     if shown == want { return true }
     shown.ends_with("…") && shown.len() > 5 && want.starts_with(shown[0..shown.len() - 3])
 }
 
-fn numbers(text: str) -> Option<(f32, f32)> {
+priv fn numbers(text: str) -> Option<(f32, f32)> {
     let parts = text.split(" ")
     if parts.len() != 2 { return .None }
     try { .Some((std.num.parse_f64(parts[0])?.to_f32(), std.num.parse_f64(parts[1])?.to_f32())) } catch { std.Malformed { .. } => .None }
 }
 
-struct Driver {
+priv struct Driver {
     s: State
     r: ui.app.Runner<ui.app.Main, Msg>
     x: f32 = 0.0
@@ -60,7 +60,7 @@ struct Driver {
     ticked: u64 = 0
 }
 
-fn Driver.turn(mut d: Driver) -> bool needs { ui.WindowHost, std.sys.Fs, std.tasks.Tasks } {
+priv fn Driver.turn(mut d: Driver) -> bool needs { ui.WindowHost, std.sys.Fs, std.tasks.Tasks } {
     d.ticked = post_frame(mut d.r, d.ticked)
     d.r.next(mut d.s,
         |s, mut sh| sh.window_with(ui.app.MAIN, "Atlas", spec(s.light)),
@@ -68,12 +68,12 @@ fn Driver.turn(mut d: Driver) -> bool needs { ui.WindowHost, std.sys.Fs, std.tas
         |mut s, move m, mut c| { s.nav.now = std.perf.now_ns(); on(mut s, move m, mut c) })
 }
 
-fn Driver.tell(mut d: Driver, move m: Msg) needs { ui.WindowHost, std.sys.Fs, std.tasks.Tasks } {
+priv fn Driver.tell(mut d: Driver, move m: Msg) needs { ui.WindowHost, std.sys.Fs, std.tasks.Tasks } {
     let _ = d.r.send(mut d.s, ui.app.MAIN, move m, |mut s, move m, mut c| { s.nav.now = std.perf.now_ns(); on(mut s, move m, mut c) })
 }
 
 /// Lets the window run until the map has stood still, or for `least` milliseconds if that is longer.
-fn Driver.settle(mut d: Driver, least: u64) -> Result<(), str> needs { ui.WindowHost, std.sys.Fs, std.tasks.Tasks } {
+priv fn Driver.settle(mut d: Driver, least: u64) -> Result<(), str> needs { ui.WindowHost, std.sys.Fs, std.tasks.Tasks } {
     let start = std.perf.now_ns()
     let quiet = start
     loop {
@@ -85,20 +85,20 @@ fn Driver.settle(mut d: Driver, least: u64) -> Result<(), str> needs { ui.Window
     }
 }
 
-fn Driver.post(mut d: Driver, kind: u32, mods: u32, a: i32, b: i32) -> Result<(), str> needs { ui.WindowHost, std.sys.Fs, std.tasks.Tasks } {
+priv fn Driver.post(mut d: Driver, kind: u32, mods: u32, a: i32, b: i32) -> Result<(), str> needs { ui.WindowHost, std.sys.Fs, std.tasks.Tasks } {
     let ok = false
     let _ = d.r.with_window(ui.app.MAIN) { mut sh => ok = sh.post_event(kind, mods, a, b) }
     if !ok { return .Err("the window did not take the event") }
     if d.turn() { .Ok(()) } else { .Err("the window closed") }
 }
 
-fn Driver.move_to(mut d: Driver, x: f32, y: f32) -> Result<(), str> needs { ui.WindowHost, std.sys.Fs, std.tasks.Tasks } {
+priv fn Driver.move_to(mut d: Driver, x: f32, y: f32) -> Result<(), str> needs { ui.WindowHost, std.sys.Fs, std.tasks.Tasks } {
     d.x = x
     d.y = y
     d.post(ui.engine.EV_MOVE, 0u32, (x * 16.0).to_i32(), (y * 16.0).to_i32())
 }
 
-fn Driver.click(mut d: Driver, x: f32, y: f32) -> Result<(), str> needs { ui.WindowHost, std.sys.Fs, std.tasks.Tasks } {
+priv fn Driver.click(mut d: Driver, x: f32, y: f32) -> Result<(), str> needs { ui.WindowHost, std.sys.Fs, std.tasks.Tasks } {
     d.move_to(x, y)?
     d.post(ui.engine.EV_DOWN, 0u32, (x * 16.0).to_i32(), (y * 16.0).to_i32())?
     d.post(ui.engine.EV_UP, 0u32, (x * 16.0).to_i32(), (y * 16.0).to_i32())?
@@ -106,7 +106,7 @@ fn Driver.click(mut d: Driver, x: f32, y: f32) -> Result<(), str> needs { ui.Win
 }
 
 /// What the last frame drew inside the window.
-fn Driver.screen(mut d: Driver) -> Screen {
+priv fn Driver.screen(mut d: Driver) -> Screen {
     let out = Screen {}
     let .Some(at) = d.r.find_slot(ui.app.MAIN) else { return out }
     let taken = d.r.take_slot(at)
@@ -147,14 +147,14 @@ priv fn decoded(bytes: Vec<u8>, at: u32, len: u32) -> str {
 }
 
 /// Splits the `#2` off a name that is on screen more than once.
-fn pick(name: str) -> (str, u64) {
+priv fn pick(name: str) -> (str, u64) {
     let parts = name.split(" #")
     if parts.len() != 2 { return (name.clone(), 0) }
     (parts[0].clone(), try { std.num.parse_u64(parts[1])? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 })
 }
 
 /// The match at place `nth`, from 1, or the only one when `nth` is 0.
-fn only(spots: Vec<(f32, f32)>, name: str, nth: u64) -> Result<(f32, f32), str> {
+priv fn only(spots: Vec<(f32, f32)>, name: str, nth: u64) -> Result<(f32, f32), str> {
     if spots.is_empty() { return .Err("nothing on screen is called \"$name\"") }
     if nth > spots.len() { return .Err("only ${spots.len()} on screen are called \"$name\"") }
     if nth == 0 && spots.len() > 1 {
@@ -165,14 +165,14 @@ fn only(spots: Vec<(f32, f32)>, name: str, nth: u64) -> Result<(f32, f32), str> 
     .Ok(spots[if nth == 0 { 0 } else { nth - 1 }])
 }
 
-fn Driver.word(mut d: Driver, given: str, drawn: bool) -> Result<(f32, f32), str> {
+priv fn Driver.word(mut d: Driver, given: str, drawn: bool) -> Result<(f32, f32), str> {
     let (name, nth) = pick(given)
     let spots: Vec<(f32, f32)> = []
     for w in d.screen().words { if w.drawn == drawn && same(w.text, name) { spots.push((w.x, w.y)) } }
     only(spots, name, nth)
 }
 
-fn Driver.step(mut d: Driver, line: str) -> Result<str, str> needs { ui.WindowHost, std.sys.Fs, std.tasks.Tasks } {
+priv fn Driver.step(mut d: Driver, line: str) -> Result<str, str> needs { ui.WindowHost, std.sys.Fs, std.tasks.Tasks } {
     let (verb, rest) = split(line)
     match verb {
         "tile" => { let (x, y) = d.word(rest, true)?; d.click(x, y)? }

@@ -47,7 +47,7 @@ pub fn walk(r: atlas.code.Repo, file: u64) -> Reach {
 /// The file with its folder in front, as in `lib/save.ts`, because many files share a name.
 pub fn short(path: str) -> str {
     let up = atlas.code.parent(path)
-    if up.is_empty() { path.clone() } else { "${atlas.store.name_of(up)}/${atlas.store.name_of(path)}" }
+    if up.is_empty() { path.clone() } else { "${atlas.code.name_of(up)}/${atlas.code.name_of(path)}" }
 }
 
 /// The tile that stands for file `f`. Inside a box, a box without a tile gets one.
@@ -65,7 +65,7 @@ priv fn tile_of(mut s: Scene, r: atlas.code.Repo, at: Place, f: u64) -> Option<u
 }
 
 /// Marks the tiles and links of a screen that lead to the chosen file, and adds the ones the screen leaves out.
-pub fn light(mut s: Scene, r: atlas.code.Repo, at: Place, x: Reach) {
+priv fn light(mut s: Scene, r: atlas.code.Repo, at: Place, x: Reach) {
     let before = s.tiles.len()
     let tiles: Vec<Option<u64>> = []
     for f in 0..r.files.len() { tiles.push(if (f == x.file || x.holds(f)) && !r.files[f].hidden { tile_of(mut s, r, at, f) } else { .None }) }
@@ -82,7 +82,7 @@ pub fn light(mut s: Scene, r: atlas.code.Repo, at: Place, x: Reach) {
     }
     if tiles[x.file] is .Some(i) {
         s.tiles[i].glow = .Near
-        s.tiles[i].say = if s.tiles[i].file.is_some() { "you change this" } else { "you change ${atlas.store.name_of(r.files[x.file].path)}" }
+        s.tiles[i].say = if s.tiles[i].file.is_some() { "you change this" } else { "you change ${atlas.code.name_of(r.files[x.file].path)}" }
     }
     // With nothing to light, the rest of the map stays as it was.
     if x.total == 0 { return }
@@ -148,7 +148,7 @@ priv fn size(r: atlas.code.Repo, id: str) -> u64 {
 }
 
 /// Takes the marks off a screen. Added tiles stay, because a change of screen may be running through one.
-pub fn dim(mut s: Scene) {
+priv fn dim(mut s: Scene) {
     s.traced = false
     for i in 0..s.tiles.len() { s.tiles[i].glow = .Off; s.tiles[i].say = "" }
     for i in 0..s.wires.len() { s.wires[i].glow = .Off }

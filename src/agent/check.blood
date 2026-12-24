@@ -2,13 +2,13 @@
 namespace atlas.agent
 
 /// Another repository and the packages it publishes.
-pub struct Other { name: str, packages: Vec<str> = [] }
+priv struct Other { name: str, packages: Vec<str> = [] }
 /// Ends outside this repository. `boxes` is every `repo:box` there is, and `repos` the other repositories.
-pub struct Far { boxes: Vec<str> = [], repos: Vec<Other> = [] }
+priv struct Far { boxes: Vec<str> = [], repos: Vec<Other> = [] }
 /// Each stage judges its own lines against a map built without the lines refused before it.
 @derive(Copy, Eq)
-pub enum Stage { Paths, Boxes, Links }
-pub struct Sifted { keep: str = "", bad: Vec<str> = [] }
+priv enum Stage { Paths, Boxes, Links }
+priv struct Sifted { keep: str = "", bad: Vec<str> = [] }
 
 /// Changes needed to turn one word into the other, ignoring case.
 priv fn distance(left: str, right: str) -> u64 {
@@ -29,7 +29,7 @@ priv fn distance(left: str, right: str) -> u64 {
     row[b.len()]
 }
 
-pub fn nearest(word: str, options: [str]) -> Option<str> {
+priv fn nearest(word: str, options: [str]) -> Option<str> {
     let best: Option<str> = .None
     let least = std.num.max(1u64, word.len() / 3) + 1
     for o in options {
@@ -122,7 +122,7 @@ priv fn file_problem(r: atlas.code.Repo, saved: atlas.notes.Notes, rest: str) ->
     }
     // A wrong folder is further off than a typing slip, so the same file name elsewhere counts too.
     let near = nearest(path, all)
-    if near.is_none() { for p in all { if near.is_none() && atlas.store.name_of(p) == atlas.store.name_of(path) { near = .Some(p.clone()) } } }
+    if near.is_none() { for p in all { if near.is_none() && atlas.code.name_of(p) == atlas.code.name_of(path) { near = .Some(p.clone()) } } }
     .Some(if near is .Some(p) { "no source file $path, did you mean $p?" } else { "no source file $path" })
 }
 
@@ -157,7 +157,7 @@ priv fn problem(r: atlas.code.Repo, far: Far, saved: atlas.notes.Notes, linked: 
 }
 
 /// True when a line names something in another repository, which costs reading them all.
-pub fn looks_far(text: str, places: [str]) -> bool {
+priv fn looks_far(text: str, places: [str]) -> bool {
     for raw in text.lines() {
         let line = raw.trim()
         if !line.starts_with("link ") { continue }
@@ -170,7 +170,7 @@ pub fn looks_far(text: str, places: [str]) -> bool {
 
 /// Takes out the lines of one stage that do not fit, and leaves the others in their order.
 /// `r` is the repository as `text` would leave it, and `saved` the notes from before.
-pub fn sift(text: str, r: atlas.code.Repo, far: Far, saved: atlas.notes.Notes, stage: Stage) -> Sifted {
+priv fn sift(text: str, r: atlas.code.Repo, far: Far, saved: atlas.notes.Notes, stage: Stage) -> Sifted {
     let out = Sifted {}
     let linked: Vec<str> = []
     for l in saved.links { if l.to.starts_with("@") { linked.push(l.to.clone()) } }
@@ -187,7 +187,7 @@ pub fn sift(text: str, r: atlas.code.Repo, far: Far, saved: atlas.notes.Notes, s
 }
 
 /// Saved links that lost a box between `before` and `after`. A link to a hidden box is meant to go, so it is not reported.
-pub fn lost(before: atlas.code.Repo, after: atlas.code.Repo, n: atlas.notes.Notes) -> Vec<str> {
+priv fn lost(before: atlas.code.Repo, after: atlas.code.Repo, n: atlas.notes.Notes) -> Vec<str> {
     let out: Vec<str> = []
     for l in n.links {
         for id in [l.from.clone(), l.to.clone()] {

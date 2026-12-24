@@ -55,10 +55,10 @@ pub struct Scene {
     cut: Option<Cut> = .None
 }
 
-const CELL_W: f32 = 236.0
-const CELL_H: f32 = 178.0
+priv const CELL_W: f32 = 236.0
+priv const CELL_H: f32 = 178.0
 
-const ICONS: [(str, str); 63] = [
+priv const ICONS: [(str, str); 63] = [
     ("nutrition", "fork.knife"),
     ("sqlite", "cylinder"), ("postgres", "cylinder"), ("redis", "bolt"), ("mongo", "cylinder"), ("mysql", "cylinder"), ("supabase", "cylinder"),
     ("github", "chevron.left.forwardslash.chevron.right"), ("discord", "bubble.left.and.bubble.right"), ("slack", "number"), ("youtube", "play.rectangle"),
@@ -136,7 +136,7 @@ pub fn any_way_out(repos: [atlas.code.Repo]) -> bool {
 }
 
 /// Whether a repository opens cut open: it has a way out that the code or an agent shows.
-pub fn leads_out(repos: [atlas.code.Repo], name: str) -> bool {
+priv fn leads_out(repos: [atlas.code.Repo], name: str) -> bool {
     if blank(repos, name) { return false }
     if repo_at(repos, name) is .Some(i) { for w in repos[i].ways { if !w.steps.is_empty() { return true } } }
     false
@@ -154,7 +154,7 @@ pub fn blank(repos: [atlas.code.Repo], name: str) -> bool {
 }
 
 /// `at`, or the overview when its repository has nothing left to show.
-pub fn landing(repos: [atlas.code.Repo], move at: Place) -> Place {
+priv fn landing(repos: [atlas.code.Repo], move at: Place) -> Place {
     let empty = match at {
         .World => false
         .Out { repo } => blank(repos, repo)
@@ -165,7 +165,7 @@ pub fn landing(repos: [atlas.code.Repo], move at: Place) -> Place {
 }
 
 /// Where a reader has to go instead of `at`, when what it shows is no longer shown.
-pub fn way_out(repos: [atlas.code.Repo], at: Place) -> Option<Place> {
+priv fn way_out(repos: [atlas.code.Repo], at: Place) -> Option<Place> {
     if at is .Repo { repo } { if blank(repos, repo) { return .Some(.World) } }
     if at is .Out { repo } {
         if blank(repos, repo) || repo_at(repos, repo).is_none() { return .Some(.World) }
@@ -256,7 +256,7 @@ priv fn boxes(r: atlas.code.Repo, cross: [atlas.code.Link]) -> Scene {
     s
 }
 
-const MAX_FILES: u64 = 24
+priv const MAX_FILES: u64 = 24
 
 /// Tile of a file inside a box: the file itself, or its folder when the box holds too many files.
 priv fn cell_of(path: str, base: str, folders: bool) -> str {
@@ -290,12 +290,12 @@ priv fn inside(r: atlas.code.Repo, box_id: str, prefix: str) -> Scene {
         let path = r.files[f].path.clone()
         let id = cell_of(path, base, folders)
         let t = if index_of(s, id) is .Some(i) { i } else {
-            let name = atlas.store.name_of(id)
+            let name = atlas.code.name_of(id)
             // Two files called the same get their folder in front, as in `lib/save.ts`.
             for g in mine {
-                if name == atlas.store.name_of(id) && r.files[g].path != id && atlas.store.name_of(r.files[g].path) == name && id == path {
+                if name == atlas.code.name_of(id) && r.files[g].path != id && atlas.code.name_of(r.files[g].path) == name && id == path {
                     let up = atlas.code.parent(id)
-                    if !up.is_empty() { name = "${atlas.store.name_of(up)}/$name" }
+                    if !up.is_empty() { name = "${atlas.code.name_of(up)}/$name" }
                 }
             }
             let t = tile(id, name, "", "", .Main)
@@ -336,7 +336,7 @@ priv fn inside(r: atlas.code.Repo, box_id: str, prefix: str) -> Scene {
 }
 
 /// The tile of the neighbouring box that holds file `f`.
-pub fn near(mut s: Scene, r: atlas.code.Repo, f: u64) -> u64 {
+priv fn near(mut s: Scene, r: atlas.code.Repo, f: u64) -> u64 {
     let b = r.boxes[r.files[f].box_ix]
     if index_of(s, b.id) is .Some(i) { return i }
     s.tiles.push(tile(b.id, b.name, "nearby box", b.icon, .Neighbour))
@@ -344,7 +344,7 @@ pub fn near(mut s: Scene, r: atlas.code.Repo, f: u64) -> u64 {
 }
 
 /// Gives the tiles from `first` on a free place on the grid, so the others stay where they are.
-pub fn seat(mut s: Scene, first: u64) {
+priv fn seat(mut s: Scene, first: u64) {
     let cols = (s.w / CELL_W + 0.5).to_u64()
     let rows = (s.h / CELL_H + 0.5).to_u64()
     for i in first..s.tiles.len() {

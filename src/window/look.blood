@@ -1,8 +1,8 @@
 /// The colours of the window, light or dark.
 namespace atlas.window
 
-const LIGHT_TINTS: [u32; 8] = [0x2f5fc4u32, 0x0b7285u32, 0x6d3fc0u32, 0xb8440cu32, 0x0b7a5cu32, 0xb8196bu32, 0x9a5b05u32, 0x0a67a3u32]
-const DARK_TINTS: [u32; 8] = [0x6f9bffu32, 0x35c3dau32, 0xa98bffu32, 0xff8f5cu32, 0x3ddba4u32, 0xff72b1u32, 0xf2b84bu32, 0x4fb8f5u32]
+priv const LIGHT_TINTS: [u32; 8] = [0x2f5fc4u32, 0x0b7285u32, 0x6d3fc0u32, 0xb8440cu32, 0x0b7a5cu32, 0xb8196bu32, 0x9a5b05u32, 0x0a67a3u32]
+priv const DARK_TINTS: [u32; 8] = [0x6f9bffu32, 0x35c3dau32, 0xa98bffu32, 0xff8f5cu32, 0x3ddba4u32, 0xff72b1u32, 0xf2b84bu32, 0x4fb8f5u32]
 
 @derive(Copy)
 pub struct Look {
@@ -28,18 +28,18 @@ pub struct Look {
 }
 
 /// Ordinary links are blue. Amber is kept for two boxes that call each other.
-pub const LINK: u64 = 0
-pub const MUTUAL: u64 = 6
+priv const LINK: u64 = 0
+priv const MUTUAL: u64 = 6
 
 priv fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
 
-pub fn light() -> Look {
+priv fn light() -> Look {
     Look {
         dark: false, ink: rgb(0x14213du32), soft: rgb(0x4a5b78u32), paper: rgb(0xffffffu32), ground: rgb(0xf3f7feu32), line: rgb(0xd3deebu32), hover: rgb(0xeef3fau32),
         dot: ui.Color.from_rgb(0xb9c9deu32, 0.75), mint: rgb(0xc9f2e1u32), deep: rgb(0x0b5c46u32), on_tint: rgb(0xffffffu32), base: 0xffffffu32, glow: 0.13, shade: 1.0
     }
 }
-pub fn dark() -> Look {
+priv fn dark() -> Look {
     Look {
         dark: true, ink: rgb(0xf1f1f2u32), soft: rgb(0xa3a5aau32), paper: rgb(0x1b1c1fu32), ground: rgb(0x111214u32), line: rgb(0x303236u32), hover: rgb(0x292b2fu32),
         dot: ui.Color.from_rgb(0x5a5d64u32, 0.5), mint: rgb(0x35373cu32), deep: rgb(0xffffffu32), on_tint: rgb(0x111214u32), base: 0x17181bu32, glow: 0.07, shade: 4.0

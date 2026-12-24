@@ -544,7 +544,7 @@ priv fn Names.offered(n: Names, d: [u8], t: [Token]) -> Vec<Named> {
 }
 
 /// Those of `from` that are `name` or a member of it, under the name `here` instead.
-pub fn renamed(from: [Named], name: str, here: str) -> Vec<Named> {
+priv fn renamed(from: [Named], name: str, here: str) -> Vec<Named> {
     let out: Vec<Named> = []
     for n in from {
         if n.name == name || n.name.starts_with("$name.") { out.push(Named { name: "$here${n.name[name.len()..n.name.len()]}", to: n.to.clone() }) }

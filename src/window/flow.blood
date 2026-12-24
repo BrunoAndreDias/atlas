@@ -28,14 +28,14 @@ priv fn link_of(sc: atlas.map.Scene, e: atlas.map.Wire, g: atlas.map.Sight) -> V
 }
 
 /// Links on one canvas of the cutaway, which holds 256 strokes and each link takes 6 at most.
-const LINKS: u64 = 40
+priv const LINKS: u64 = 40
 
 /// How far an arrow head reaches back from its end.
 priv fn head_reach(k: f32) -> f32 { 8.0 * (if k < 0.6 { 0.6 } else { k }) }
 
 /// The widest the word of link `i` may be. A service's word has the gap between the frame's ring and the arrow head,
 /// and a path the gap between two columns, less the arrow head.
-pub fn word_room(c: atlas.map.Cut, sc: atlas.map.Scene, g: atlas.map.Sight, i: u64) -> f32 {
+priv fn word_room(c: atlas.map.Cut, sc: atlas.map.Scene, g: atlas.map.Sight, i: u64) -> f32 {
     let b = sc.tiles[sc.wires[i].to]
     let k = g.k
     let room = if b.role == .Outside { (b.x - 56.0 - c.edge - 15.0) * k - head_reach(k) - 4.0 } else { (sc.step - 112.0) * k - head_reach(k) }
@@ -43,7 +43,7 @@ pub fn word_room(c: atlas.map.Cut, sc: atlas.map.Scene, g: atlas.map.Sight, i: u
 }
 
 /// What a word must leave free: every tile with its name, every arrow head and every exit ring.
-pub fn cut_solids(c: atlas.map.Cut, sc: atlas.map.Scene, g: atlas.map.Sight) -> Vec<atlas.map.Area> {
+priv fn cut_solids(c: atlas.map.Cut, sc: atlas.map.Scene, g: atlas.map.Sight) -> Vec<atlas.map.Area> {
     let out: Vec<atlas.map.Area> = []
     for t in sc.tiles {
         let k = if t.small { g.k * 0.5 } else { g.k }
@@ -71,7 +71,7 @@ pub fn cut_solids(c: atlas.map.Cut, sc: atlas.map.Scene, g: atlas.map.Sight) -> 
 
 /// Where each word goes. `wides` holds the width of each link's word, 0 for a link with none, and `size` the letter size.
 /// A service's word sits between the ring and the arrow head. A path takes the clearest point of its line.
-pub fn cut_places(c: atlas.map.Cut, sc: atlas.map.Scene, g: atlas.map.Sight, wides: [f32], size: f32) -> Vec<atlas.map.Area> {
+priv fn cut_places(c: atlas.map.Cut, sc: atlas.map.Scene, g: atlas.map.Sight, wides: [f32], size: f32) -> Vec<atlas.map.Area> {
     let out: Vec<atlas.map.Area> = []
     let runs: Vec<Vec<(f32, f32)>> = []
     let paths: Vec<atlas.map.Words> = []
@@ -153,9 +153,9 @@ priv fn cut_wires(mut v: ui.View<Msg>, l: Look, c: atlas.map.Cut, sc: atlas.map.
 }
 
 /// How fast light runs, in points of the window a second.
-const SPEED: f32 = 105.0
+priv const SPEED: f32 = 105.0
 /// Comets on one canvas, which holds 256 strokes and each takes 8.
-const COMETS: u64 = 30
+priv const COMETS: u64 = 30
 
 /// A link as points with the distance to each, so light can run along it at one speed.
 priv struct Track { at: Vec<ui.canvas.Pt>, far: Vec<f32> }

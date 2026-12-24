@@ -1,24 +1,24 @@
 /// Opens the window and keeps it running.
 namespace atlas.window
 
-fn spec(light: bool) -> ui.app.WindowSpec {
+priv fn spec(light: bool) -> ui.app.WindowSpec {
     ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size { w: 1440.0, h: 900.0 }, min: .Some(ui.app.Size { w: 820.0, h: 560.0 }) }, theme: if light { .Light } else { .Dark }, capacity: 2048 }
 }
 
 /// `shown` is false when no window appears, so nothing has to leave room for its buttons.
-fn begin(home: str, shown: bool) -> State needs { std.sys.Fs, std.tasks.Tasks } {
+priv fn begin(home: str, shown: bool) -> State needs { std.sys.Fs, std.tasks.Tasks } {
     let s = State { home: home.clone(), stamp: atlas.store.stamp(home), light: atlas.store.light_theme(home), buttons: shown }
     s.nav.now = std.perf.now_ns()
     load(mut s)
     s
 }
 
-const FRAME: u64 = 16_666_667
+priv const FRAME: u64 = 16_666_667
 /// Longer than any movement outside the map, such as the notes sliding in.
-const STILL: u64 = 700_000_000
+priv const STILL: u64 = 700_000_000
 
 /// Stands in for the screen's refresh, which moves every animation and which a window that is not shown never gets. Returns when it last did.
-fn post_frame(mut r: ui.app.Runner<ui.app.Main, Msg>, last: u64) -> u64 needs { ui.WindowHost } {
+priv fn post_frame(mut r: ui.app.Runner<ui.app.Main, Msg>, last: u64) -> u64 needs { ui.WindowHost } {
     let now = std.perf.now_ns()
     if now - last < FRAME { return last }
     let _ = r.with_window(ui.app.MAIN) { mut sh => { let _ = sh.post_event(ui.engine.EV_TICK, 0u32, 0, 0) } }

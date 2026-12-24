@@ -88,7 +88,7 @@ pub fn repo_text(r: atlas.code.Repo) -> str {
 }
 
 /// A box or folder with more files than this lists its folders instead of every file in them.
-const BIG: u64 = 24
+priv const BIG: u64 = 24
 
 /// Folder right under `base` that holds `path`, or `.None` for a file directly in `base`.
 priv fn folder_of(path: str, base: str) -> Option<str> {

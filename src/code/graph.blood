@@ -62,7 +62,7 @@ pub struct Repo {
 }
 
 /// Folders that only hold other folders, so the box is one level further in.
-const HOLDERS: [str; 11] = ["src", "apps", "packages", "services", "libs", "modules", "features", "crates", "functions", "workers", "plugins"]
+priv const HOLDERS: [str; 11] = ["src", "apps", "packages", "services", "libs", "modules", "features", "crates", "functions", "workers", "plugins"]
 
 /// Folder that decides which box a file starts in. A folder in `deep` is too big for one box, so its subfolders get their own.
 priv fn group_of(path: str, deep: Set<str>) -> str {
@@ -180,6 +180,11 @@ priv fn group(mut repo: Repo, over: atlas.notes.Notes) {
         repo.files[f].box_ix = ix
         repo.boxes[ix].files.push(f)
     }
+}
+
+pub fn name_of(root: str) -> str {
+    let parts = root.split("/")
+    parts[parts.len() - 1].clone()
 }
 
 pub fn parent(path: str) -> str {
@@ -450,7 +455,7 @@ pub fn across(repos: [Repo]) -> Vec<Link> {
 }
 
 /// The end of a link that stands for a whole repository. No box id has a colon, so a box of the same name is never meant.
-pub fn whole(name: str) -> str { "$name:" }
+priv fn whole(name: str) -> str { "$name:" }
 
 /// The repository that `id` stands for the whole of.
 pub fn whole_of(id: str) -> Option<str> { if id.ends_with(":") { .Some(id[0..id.len() - 1].clone()) } else { .None } }

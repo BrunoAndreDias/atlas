@@ -3,7 +3,7 @@ namespace atlas.code
 
 /// `at` is an index in the files of the repository. `id` is `@name`, as in a link.
 /// `Hidden` is a request that only a hidden file serves: nothing draws it, but it is still this repository's own.
-pub enum Target { File { at: u64 }, Hidden { at: u64 }, Service { id: str }, Unknown }
+priv enum Target { File { at: u64 }, Hidden { at: u64 }, Service { id: str }, Unknown }
 
 /// How imports find files in one repository. `index` gives each path its place in the list of files.
 pub struct Layout {
@@ -34,7 +34,7 @@ pub fn Layout.of_import(l: Layout, from: str, m: Import) -> Vec<(Target, Vec<str
 }
 
 /// What a request reaches from inside the repository that holds `files`.
-pub fn of_call(files: [File], c: Endpoint) -> Target {
+priv fn of_call(files: [File], c: Endpoint) -> Target {
     let host = bare_host(c.host)
     if !is_private(host) { return .Service { id: "@${host_name(host)}" } }
     if answer(files, c.path, false) is .Some(at) { return .File { at } }
@@ -43,7 +43,7 @@ pub fn of_call(files: [File], c: Endpoint) -> Target {
 }
 
 /// The one other repository that answers a request from repository `home`, and its file. `.None` when `home` answers it, or when several others do.
-pub fn abroad(repos: [Repo], home: u64, c: Endpoint) -> Option<(u64, u64)> {
+priv fn abroad(repos: [Repo], home: u64, c: Endpoint) -> Option<(u64, u64)> {
     // A front end behind a proxy asks for `/api/x` without a host. One word, such as `/settings`, is likelier its own page.
     if c.host.is_empty() && c.path.split("/").len() < 3 { return .None }
     if !(of_call(repos[home].files, c) is .Unknown) { return .None }
@@ -215,7 +215,7 @@ priv fn is_private_ip(bare: str) -> bool {
 }
 
 /// True when the host of an address, also with a port, is one only your own machines can reach.
-pub fn is_own(host: str) -> bool { is_private(bare_host(host)) }
+priv fn is_own(host: str) -> bool { is_private(bare_host(host)) }
 
 /// True for a host only your own machines can reach.
 priv fn is_private(bare: str) -> bool {
@@ -265,7 +265,7 @@ priv fn answer(files: [File], call: str, hidden: bool) -> Option<u64> {
 
 /// The line where a file reaches the outside service `id`: the first use of what it imported from the library,
 /// or its import when nothing here uses it, or else its first call there, before an address that is only kept.
-pub fn line_of(from: str, facts: Facts, id: str) -> u64 {
+priv fn line_of(from: str, facts: Facts, id: str) -> u64 {
     let used: u64 = 0
     let imported: u64 = 0
     for m in facts.imports {

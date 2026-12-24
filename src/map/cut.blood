@@ -3,10 +3,10 @@
 namespace atlas.map
 
 /// Between columns, and between the lanes that the ways run in.
-const STEP: f32 = 190.0
-const CUT_LANE: f32 = 180.0
+priv const STEP: f32 = 190.0
+priv const CUT_LANE: f32 = 180.0
 /// Room above the first lane for the name of the repository.
-const HEADROOM: f32 = 180.0
+priv const HEADROOM: f32 = 180.0
 
 /// A box that is opened, drawn around the tiles of its files.
 pub struct Group { name: str, tint: u64, x: f32, y: f32, w: f32, h: f32 }
@@ -154,7 +154,7 @@ pub fn lay_out_cut(repos: [atlas.code.Repo], at: u64) -> Scene {
         } else {
             let b = r.boxes[n.box_ix]
             let t = if n.file is .Some(f) {
-                let name = atlas.store.name_of(r.files[f].path)
+                let name = atlas.code.name_of(r.files[f].path)
                 let t = tile(r.files[f].path, name, r.files[f].does, "doc.text", .Main)
                 t.file = .Some(f)
                 t.tint = tint_for(name)

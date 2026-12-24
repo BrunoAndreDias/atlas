@@ -2,7 +2,7 @@
 namespace atlas.code
 
 @derive(Copy, Eq)
-pub enum Lang { Script, Python }
+priv enum Lang { Script, Python }
 
 /// `used` is the first line that builds or calls what was imported, 0 when none is sure to.
 /// `passes` when it only hands on what it names, as `export { a } from "x"` does.
@@ -35,10 +35,10 @@ pub struct Facts {
     lines: u64 = 0
 }
 
-pub fn facts_of(lang: Lang, src: [u8]) -> Facts { facts_with(lang, src, []) }
+priv fn facts_of(lang: Lang, src: [u8]) -> Facts { facts_with(lang, src, []) }
 
 /// Reads a file that imports the addresses `given`, under the names it uses for them.
-pub fn facts_with(lang: Lang, src: [u8], given: [Named]) -> Facts {
+priv fn facts_with(lang: Lang, src: [u8], given: [Named]) -> Facts {
     let f = Facts {}
     match lang {
         .Script => { let toks = js(src); script(src, toks, mut f); follow(src, toks, false, given, mut f) }
@@ -80,7 +80,7 @@ priv fn literal(d: [u8], t: Token) -> str {
 }
 
 /// Splits an address into host and path. `.None` when the text is not an address or an absolute path.
-pub fn address(text: str) -> Option<Endpoint> {
+priv fn address(text: str) -> Option<Endpoint> {
     let rest = text.clone()
     let host = ""
     let has_scheme = false

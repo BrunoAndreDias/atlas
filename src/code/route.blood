@@ -17,7 +17,7 @@ pub struct Step {
 pub struct Way { service: str, verb: str = "", steps: Vec<Step> = [], others: u64 = 0 }
 
 /// How many requests one way out may pass through.
-const HOPS: u64 = 3
+priv const HOPS: u64 = 3
 
 /// The wires of a repository, by the file they lead to.
 priv struct Graph { into: Vec<Vec<u64>>, busy: Vec<bool> }
@@ -33,7 +33,7 @@ priv fn graph(repo: Repo) -> Graph {
     g
 }
 
-pub fn ways(repo: Repo) -> Vec<Way> {
+priv fn ways(repo: Repo) -> Vec<Way> {
     let g = graph(repo)
     let out: Vec<Way> = []
     // A plain website is a detail of one repository, as on the overview, so it is no way out.
@@ -47,7 +47,7 @@ pub fn ways(repo: Repo) -> Vec<Way> {
 }
 
 priv fn test_like(path: str) -> bool {
-    let low = std.text.ascii_lower_str(atlas.store.name_of(path))
+    let low = std.text.ascii_lower_str(name_of(path))
     for word in ["test", "mock", "fixture", "fake", "stub", ".stories."] { if low.contains(word) { return true } }
     false
 }
