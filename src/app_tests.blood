@@ -850,3 +850,19 @@ test "a service clicked in the cutaway shows who uses it, and Escape first close
         assert s.nav.place() is .Out { .. } && words(s).starts_with("shop | 1 way out")
     }
 }
+test "a lit file leaves the cutaway as it is and is still lit on the whole map" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = spread()
+        show(mut s, .Inside { repo: "shop", box_id: "db", prefix: "" }, .None)
+        settle(mut s)
+        tell(mut s, .Changes { repo: "shop", path: "src/db/db.ts" })
+        tell(mut s, .Open { repo: "shop", box_id: "" })
+        settle(mut s)
+        let sc = s.nav.scene()
+        let .Some(c) = sc.cut else { assert false; return }
+        assert !sc.traced && sc.wires.len() == c.ways.len() && !lit(s)
+        tell(mut s, .Full)
+        settle(mut s)
+        assert lit(s) && s.nav.scene().traced
+    }
+}

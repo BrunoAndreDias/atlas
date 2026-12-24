@@ -308,8 +308,10 @@ pub fn Nav.screen(n: Nav) -> Screen {
     Screen { repo: n.repo(), inside: n.place is .Inside { .. }, cut: n.place is .Out { .. }, routed: n.place is .Out { .. } || (n.place is .World && atlas.scene.any_way_out(n.repos)), files: move files }
 }
 
-/// Lights the open screen, when it belongs to the repository of the light.
+/// Lights the open screen, when it belongs to the repository of the light. A cutaway is never lit:
+/// its links are the ways out, so one added for the light would have no way to belong to.
 priv fn Nav.trace(mut n: Nav) {
+    if n.place is .Out { .. } { return }
     let .Some(l) = n.light else { return }
     if l.repo != n.repo() { return }
     if atlas.scene.repo_at(n.repos, l.repo) is .Some(r) { atlas.reach.light(mut n.scene, n.repos[r], n.place, l.reach) }
