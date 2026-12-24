@@ -5,7 +5,7 @@ An agent names boxes and links over MCP, and an open window follows within a sec
 ## Sub-features
 
 - `agent-map` returns the map as text.
-- `agent-write` saves names and notes in the map folder.
+- `agent-write` saves names and notes in the map folder. A write that fails after adding a repository still says it added it.
 - `agent-live` shows them in a window that is already open.
 
 ## How to get to it (user POV)
