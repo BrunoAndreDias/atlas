@@ -30,6 +30,8 @@ priv struct State {
     px: f32 = 0.0
     py: f32 = 0.0
     searching: bool = false
+    /// The screen a zoom is taking an open search away from, while the map is on its way.
+    leaving: Option<atlas.map.Place> = .None
     query: str = ""
     /// Seconds since the code was read.
     age: u64 = 0
@@ -186,6 +188,14 @@ priv fn follow(mut s: State) {
             }
         }
     }
+    close_if_gone(mut s)
+}
+
+/// A search closes once a zoom has really arrived on another screen. A slight roll springs back and keeps it.
+priv fn close_if_gone(mut s: State) {
+    if s.nav.changing() { return }
+    if s.leaving is .Some(from) && s.nav.place() != from { close_search(mut s) }
+    s.leaving = .None
 }
 
 /// The repository that is open is the one the overview shows afterwards.
@@ -286,10 +296,10 @@ priv fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, s
 }
 
 /// Closes the search and forgets its text.
-priv fn close_search(mut s: State) { s.searching = false; s.query = "" }
+priv fn close_search(mut s: State) { s.searching = false; s.query = ""; s.leaving = .None }
 
-/// A zoom or a turn of the wheel that left screen `was` takes the search with it.
-priv fn close_on_leaving(mut s: State, move was: atlas.map.Place) { if s.nav.place() != was { close_search(mut s) } }
+/// Notes that a zoom or a turn of the wheel has begun to leave screen `was` with the search open.
+priv fn note_leaving(mut s: State, move was: atlas.map.Place) { if s.searching && s.leaving.is_none() && s.nav.place() != was { s.leaving = .Some(move was) } }
 
 priv fn act(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, std.tasks.Tasks } {
     match move m {
@@ -328,8 +338,8 @@ priv fn act(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, 
             } else if s.nav.frame(s.nav.now, w, h).depth.is_none() { unchoose(mut s) }
         }
         .Leave => { if !s.down { s.hover = .None } }
-        .Wheel { x, y, dx, dy, zoom: _, w, h } => { let was = s.nav.place().to_owned(); s.nav.wheel(dx, dy, x, y, w, h); close_on_leaving(mut s, move was) }
-        .Zoom { by } => { let was = s.nav.place().to_owned(); s.nav.zoom(by); close_on_leaving(mut s, move was) }
+        .Wheel { x, y, dx, dy, zoom: _, w, h } => { let was = s.nav.place().to_owned(); s.nav.wheel(dx, dy, x, y, w, h); note_leaving(mut s, move was) }
+        .Zoom { by } => { let was = s.nav.place().to_owned(); s.nav.zoom(by); note_leaving(mut s, move was) }
         .Pan { dx, dy } => s.nav.pan(dx, dy)
         .Fit => s.nav.fit()
         .PointRoute { at } => s.route = at
@@ -349,10 +359,8 @@ priv fn act(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, 
                 .Moved => {}
             }
         }
-        .Out => {
-            close_search(mut s)
-            if lit(s) { s.nav.up() } else { act(mut s, .Back, mut c) }
-        }
+        // The button with the box's name. With the search open it leaves at once, as the tabs do.
+        .Out => if s.searching || lit(s) { close_search(mut s); s.nav.up() } else { act(mut s, .Back, mut c) }
         .Open { repo, box_id } => {
             close_search(mut s)
             if box_id.is_empty() { let front = atlas.map.front(s.nav.repos, repo); s.nav.show(move front, .None) } else { s.nav.show(.Inside { repo: move repo, box_id: move box_id, prefix: "" }, .None) }
@@ -364,7 +372,7 @@ priv fn act(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, 
         .Rescan => { if s.nav.wait_ms().is_some() { s.stamp = "" } else { refresh(mut s) } }
         .About => { if s.chosen is .Some(file) && chose(s) { let path = file.path.clone(); choose(mut s, repo_of(s), path, false) } }
         .Changes { repo, path } => { if repo == repo_of(s) { choose(mut s, repo, path, true) } }
-        .Find => { s.searching = true; s.query = ""; c.focus(ui.key("root").child("find-layer").child("find-box").child("find")) }
+        .Find => { s.searching = true; s.query = ""; s.leaving = .None; c.focus(ui.key("root").child("find-layer").child("find-box").child("find")) }
         .Query { text } => s.query = move text
         .First => {
             let hits = search(s)

@@ -1037,3 +1037,62 @@ test "a zoom that leaves the screen closes the search, and so does the box's nam
         assert s.nav.place() is .World && s.searching
     }
 }
+
+test "a slight roll that springs back keeps the search, which closes when the map arrives elsewhere" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = opened_shop()
+        let slight = Msg.Wheel { x: 600.0, y: 350.0, dx: 0.0, dy: 5.0, zoom: false, w: 1200.0, h: 700.0 }
+        let out = Msg.Wheel { x: 600.0, y: 350.0, dx: 0.0, dy: 60.0, zoom: false, w: 1200.0, h: 700.0 }
+        show(mut s, .Inside { repo: "shop", box_id: "cart", prefix: "" }, .None)
+        settle(mut s)
+        tell(mut s, .Find)
+        tell(mut s, .Query { text: "bask" })
+        tell(mut s, slight.clone())
+        assert s.searching
+        settle(mut s)
+        assert s.nav.place() is .Inside { .. } && s.searching && s.query == "bask"
+        // Part of the way out and back in again.
+        tell(mut s, out.clone())
+        s.nav.now += 16_000_000
+        tell(mut s, .Wheel { x: 600.0, y: 350.0, dx: 0.0, dy: -120.0, zoom: false, w: 1200.0, h: 700.0 })
+        settle(mut s)
+        assert s.nav.place() is .Inside { .. } && s.searching && s.query == "bask"
+        // While the map is still moving the search stays.
+        for way in [out.clone(), Msg.Zoom { by: 0.74 }] {
+            show(mut s, .Inside { repo: "shop", box_id: "cart", prefix: "" }, .None)
+            settle(mut s)
+            tell(mut s, .Find)
+            tell(mut s, .Query { text: "bask" })
+            tell(mut s, way.clone())
+            assert s.searching && s.query == "bask"
+            settle(mut s)
+            assert s.nav.place() is .Repo { .. } && !s.searching && s.query == ""
+        }
+        // A search opened on the way belongs to the screen it is going to.
+        show(mut s, .Inside { repo: "shop", box_id: "cart", prefix: "" }, .None)
+        settle(mut s)
+        tell(mut s, .Find)
+        tell(mut s, .Zoom { by: 0.74 })
+        tell(mut s, .Back)
+        tell(mut s, .Find)
+        settle(mut s)
+        assert s.nav.place() is .Repo { .. } && s.searching
+    }
+}
+test "with the search open the box's name button goes up in one click also with something picked" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let s = opened_shop()
+        for searching in [true, false] {
+            show(mut s, .Inside { repo: "shop", box_id: "cart", prefix: "" }, .None)
+            settle(mut s)
+            press(mut s, "src/cart/cart.ts")
+            assert s.picked.is_some()
+            if searching { tell(mut s, .Find) }
+            tell(mut s, .Out)
+            settle(mut s)
+            assert !s.searching
+            // With the search closed the first click lets go of the pick.
+            if searching { assert s.nav.place() is .Repo { .. } } else { assert s.nav.place() is .Inside { .. } && s.picked.is_none() }
+        }
+    }
+}

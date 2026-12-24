@@ -108,6 +108,8 @@ pub fn Nav.new() -> Nav { Nav {} }
 pub fn Nav.place(n: Nav) -> view Place from { n } { n.place }
 pub fn Nav.scene(n: Nav) -> view Scene from { n } { n.scene }
 pub fn Nav.moves(n: Nav) -> u64 { n.moves }
+/// True from the start of a change of screen until it ends, also when it turns back.
+pub fn Nav.changing(n: Nav) -> bool { n.trip.is_some() }
 
 /// What to draw at `now` in a window of this size.
 pub fn Nav.frame(n: Nav, now: u64, w: f32, h: f32) -> Frame from { n } {

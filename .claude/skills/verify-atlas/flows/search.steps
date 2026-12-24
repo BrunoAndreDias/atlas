@@ -60,3 +60,22 @@ type price
 icon minus
 gone shop-web · price.ts
 gone cart.ts
+# A slight roll springs back to the box, and the search stays.
+click Search
+type price
+key enter
+see cart.ts
+key /
+type price
+point price.ts
+wheel 5
+see cart.ts
+see shop-web · price.ts
+key escape
+# With a file picked, the box's name button still leaves in one click.
+tile price.ts
+key /
+type price
+icon arrow.up.left
+gone shop-web · price.ts
+gone price.ts
