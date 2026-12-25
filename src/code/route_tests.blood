@@ -197,3 +197,78 @@ test "module.exports hands on only what it takes of another module" {
         }
     }
 }
+test "an address is followed from a require in another function, further down or in a branch" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let urls = "module.exports = { API: 'https://api.github.com' }"
+        let r = "require('../config/urls')"
+        for c in [
+            // Required in one function and used in another, in either order.
+            ("let urls\nfunction init() { urls = $r }\nfunction go() { fetch(urls.API) }", "client.js:3"),
+            ("let urls\nfunction go() { fetch(urls.API) }\nfunction init() { urls = $r }", "client.js:2"),
+            ("let config, urls\nconst init = () => { urls = $r }\nconst go = x => fetch(urls.API + x)", "client.js:3"),
+            ("class C {\n go() { fetch(this.urls.API) }\n init() { this.urls = $r }\n}", "client.js:2"),
+            // The function is above the require.
+            ("function go() { fetch(API) }\nconst { API } = $r", "client.js:1"),
+            ("const go = x => fetch(API + x)\nconst { API } = $r", "client.js:1"),
+            ("function go() { list.map((x) => { fetch(urls.API) }) }\nvar urls = $r", "client.js:1"),
+            // In a `try`, and in a branch.
+            ("try { var urls = $r } catch {}\nfetch(urls.API)", "client.js:2"),
+            ("try { var { API } = $r } catch {}\nfetch(API)", "client.js:2"),
+            ("let API\ntry { ({ API } = $r) } catch {}\nfetch(API)", "client.js:3"),
+            ("try { var urls = $r } catch { urls = {} }\nfetch(urls.API)", "client.js:2"),
+            ("let urls = $r\nif (off) urls = null\nfetch(urls.API)", "client.js:3"),
+            ("let urls = $r\nif (mock) urls = (await import('./mock')).default\nfetch(urls.API)", "client.js:3"),
+            // A member that a class or its constructor makes, and a client that is sent there.
+            ("class C {\n go() { fetch(this.urls.API) }\n urls = $r\n}", "client.js:2"),
+            ("class C {\n constructor(private urls = $r) {}\n go() { fetch(this.urls.API) }\n}", "client.js:3"),
+            ("const api = axios.create({ baseURL: 'http://localhost:3000' })\nfunction go() { api.get('/user') }\napi.defaults.baseURL = $r.API", "client.js:2"),
+            // Another address takes its place for good.
+            ("let API = 'https://gitlab.com'\n;({ API } = $r)\nfetch(API)", "client.js:3"),
+            // The name is another one where it is asked.
+            ("function go({ url: API }) { fetch(API) }\nconst { API } = $r", "link.ts:1"),
+            ("let urls = $r\nif (off) { urls = null; fetch(urls.API) }", "link.ts:1"),
+            ("function go(API) { fetch(API) }\nconst { API } = $r", "link.ts:1"),
+            ("function go() { const API = next(); fetch(API) }\nconst { API } = $r", "link.ts:1"),
+            ("function a(API) { return () => fetch(API) }\nconst { API } = $r", "link.ts:1"),
+            ("{ let API = next(); function go() { fetch(API) } }\nconst { API } = $r", "link.ts:1"),
+            ("function go() { fetch(API) }\nfunction b() { const { API } = $r }", "link.ts:1"),
+            ("function init(urls) { urls = $r }\nfunction go() { fetch(urls.API) }", "link.ts:1"),
+            ("try { const urls = $r } catch {}\nfetch(urls.API)", "link.ts:1"),
+            ("class A { init() { this.urls = $r } }\nclass B { go() { fetch(this.urls.API) } }", "link.ts:1"),
+            ("class B { go() { fetch(this.urls.API) } }\nclass A { init() { this.urls = $r } }", "link.ts:1"),
+        ] {
+            assert door([("config/urls.js", urls.clone()), ("gh/client.js", c.0.clone())]) == c.1
+        }
+    }
+}
+test "a mock or a localhost file does not take the place of the real address" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let real = "module.exports = { API: 'https://api.github.com' }"
+        for mock in ["module.exports = { API: 'http://localhost:3000' }", "module.exports = { API: process.env.API }"] {
+            for client in [
+                "let urls = require('./real')\nif (process.env.MOCK) urls = require('./mock')\nfetch(urls.API)",
+                "let urls = require('./real')\nif (process.env.MOCK) { urls = require('./mock') }\nfetch(urls.API)",
+                "let urls; if (process.env.MOCK) urls = require('./mock')\nelse urls = require('./real')\nfetch(urls.API)",
+                "let urls; if (a) { urls = require('./real') }\nelse { urls = require('./mock') }\nfetch(urls.API)",
+            ] {
+                assert door([("gh/real.js", real.clone()), ("gh/mock.js", mock.clone()), ("gh/client.js", client.clone())]) == "client.js:3"
+            }
+            // Inside the branch it is the mock, and so it is once it was swapped for good.
+            for client in [
+                "let urls = require('./real')\nif (process.env.MOCK) { urls = require('./mock'); fetch(urls.API) }",
+                "let urls = require('./real')\nurls = require('./mock')\nfetch(urls.API)",
+            ] {
+                assert door([("gh/real.js", real.clone()), ("gh/mock.js", mock.clone()), ("gh/client.js", client.clone())]) == "link.ts:1"
+            }
+            // The file that picks one hands the real one on.
+            for index in [
+                "if (prod) module.exports = require('./real')\nelse module.exports = require('./mock')",
+                "if (dev()) module.exports = require('./mock')\nelse module.exports = require('./real')",
+                "if (prod) { module.exports = require('./real') } else { module.exports = require('./mock') }",
+                "if (prod) exports.API = require('./real').API\nelse exports.API = require('./mock').API",
+            ] {
+                assert door([("gh/real.js", real.clone()), ("gh/mock.js", mock.clone()), ("gh/index.js", index.clone()), ("app/client.js", "const { API } = require('../gh/index')\nfetch(API)")]) == "client.js:2"
+            }
+        }
+    }
+}
