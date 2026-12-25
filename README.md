@@ -65,6 +65,23 @@ An open window shows the changes within a second. Notes are saved in `~/.atlas`,
 
 A link between two repositories needs a route or package name written in the code. An address built at run time or read from a setting is missed. Add those with `link web > api:orders | calls`. A link to a whole repository, such as `link web > ui | buttons`, is saved only when the box imports a package of it.
 
+## Use it in another Blood project
+
+The code that reads repositories is a package of its own, in `lib/`. It brings no window and needs only to read files and run tasks. Add it to your `package.blood` with the commit you want, then run `blood pkg lock`:
+
+```blood
+deps: [
+    Dep { name: "atlas", source: .Git { url: "https://github.com/BrunoAndreDias/atlas.git", rev: "COMMIT", path: "lib" }, caps: [.Fs, .Scheduler] }
+]
+```
+
+This prints how many files depend on one file, directly or through other files:
+
+```blood
+let repo = atlas.code.build("shop", folder, atlas.code.read(folder)?, atlas.notes.read(""))
+if repo.file_at("src/cart/price.ts") is .Some(f) { std.sys.Stdio.eprintln("${atlas.map.walk(repo, f).total}") }
+```
+
 ## Test
 
 ```sh

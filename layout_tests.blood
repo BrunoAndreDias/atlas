@@ -1,5 +1,6 @@
-/// Holds the folders to their shape: one folder under `src` is one namespace, uses only the folders
-/// listed in `may`, and shows the others only what one of them needs.
+/// Holds the folders to their shape: one folder under `src` or `lib` is one namespace, uses only the folders
+/// listed in `may`, and shows the others only what one of them needs. `lib` is the package other projects
+/// depend on, and `blood check` accepts code here that it rejects there, so that is held here too.
 namespace atlas
 
 /// The folders each folder may use. `.None` for a folder that is not listed.
@@ -13,6 +14,15 @@ priv fn may(folder: str) -> Option<str> {
         "agent" => .Some("notes code store map"),
         "main" => .Some("notes code store map window agent"),
         _ => .None,
+    }
+}
+
+/// Where a folder lives: `lib` when it is part of the package other projects depend on.
+priv fn root_of(folder: str) -> str {
+    match folder {
+        "notes" | "code" | "map" => "lib",
+        "main" => "main.blood",
+        _ => "src",
     }
 }
 
@@ -106,6 +116,21 @@ priv fn refs(text: str) -> Vec<(str, str)> {
     out
 }
 
+/// Every service in a `needs { .. }` row of the code.
+priv fn needs_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    loop {
+        let at = try { text.find_from("needs {", from)? } catch { std.NotFound => text.len() }
+        if at >= text.len() { break }
+        from = at + 7
+        let end = try { text.find_from("}", from)? } catch { std.NotFound => text.len() }
+        let row = text[from..end].clone()
+        for s in row.split(",") { if !s.trim().is_empty() { out.push(s.trim().clone()) } }
+    }
+    out
+}
+
 priv fn names(text: str, word: str) -> bool {
     let d = std.bytes.of_str(text)
     let from: u64 = 0
@@ -182,6 +207,7 @@ priv fn problems(files: [(str, str)]) -> Vec<str> {
         let parts = f.0.split("/")
         let folder = if f.0 == "main.blood" { "main" } else if parts.len() > 2 { parts[1].clone() } else { "" }
         if may(folder).is_none() { out.push("${f.0}: not in a folder that `may` lists"); continue }
+        if parts[0] != root_of(folder) { out.push("${f.0}: $folder belongs in ${root_of(folder)}") }
         code.push(Code { path: f.0.clone(), folder: move folder, text: code_only(f.1) })
     }
     let all: Vec<Item> = []
@@ -202,6 +228,12 @@ priv fn problems(files: [(str, str)]) -> Vec<str> {
             if r.0 == c.folder { continue }
             let _ = used.insert("${r.0}.${r.1}")
             if !allowed.contains(r.0) { out.push("${c.path}: ${c.folder} may not use atlas.${r.0}.${r.1}") }
+        }
+        if root_of(c.folder) == "lib" && !c.path.ends_with("_tests.blood") {
+            for s in needs_of(c.text) {
+                if s != "std.sys.Fs" && s != "std.tasks.Tasks" { out.push("${c.path}: needs $s, which `lib/package.blood` does not ask for") }
+            }
+            if names(c.text, "ui") { out.push("${c.path}: lib may not use ui") }
         }
         for i in items(c) { all.push(i.clone()) }
     }
@@ -225,7 +257,7 @@ priv fn problems(files: [(str, str)]) -> Vec<str> {
 priv fn read_all(dir: str, mut out: Vec<(str, str)>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     for e in std.sys.Fs.list(dir)? {
         let path = "$dir/${e.name}"
-        if e.kind is .Dir { read_all(path, mut out)? } else if e.name.ends_with(".blood") { out.push((path.clone(), std.sys.Fs.read_text(path)?)) }
+        if e.kind is .Dir { read_all(path, mut out)? } else if e.name.ends_with(".blood") && path != "lib/package.blood" { out.push((path.clone(), std.sys.Fs.read_text(path)?)) }
     }
 }
 
@@ -233,6 +265,7 @@ test "each folder is one namespace that uses what it may and shows only what is 
     provide { std.sys.Host } {
         let files: Vec<(str, str)> = [("main.blood", std.sys.Fs.read_text("main.blood")?)]
         read_all("src", mut files)?
+        read_all("lib", mut files)?
         assert files.len() > 40
         let found = problems(files)
         for p in found { std.sys.Stdio.eprintln(p) }
@@ -241,8 +274,16 @@ test "each folder is one namespace that uses what it may and shows only what is 
 }
 test "the folder check names the file and the item, and reads no comment or string" {
     let files = [
-        ("src/notes/a.blood", "namespace atlas.notes\n// atlas.map.build\npriv fn a() -> str { \"atlas.map.build $$ { '\\'' }\" }\nfn bare() {}\npub fn alone() {}\n"),
-        ("src/code/b.blood", "namespace atlas.map\npriv fn b() -> str { \"$${atlas.window.open()}\" }\n"),
+        ("lib/notes/a.blood", "namespace atlas.notes\n// atlas.map.build\npriv fn a() -> str { \"atlas.map.build $$ { '\\'' }\" }\nfn bare() {}\npub fn alone() {}\n"),
+        ("lib/code/b.blood", "namespace atlas.map\npriv fn b() -> str { \"$${atlas.window.open()}\" }\n"),
     ]
-    std.test.assert_eq("found", std.text.join(problems(files), "\n"), "src/code/b.blood: namespace atlas.map, its folder is atlas.code\nsrc/code/b.blood: code may not use atlas.window.open\nsrc/notes/a.blood: bare is neither pub nor priv\nsrc/notes/a.blood: alone is pub and no other folder needs it, make it priv")
+    std.test.assert_eq("found", std.text.join(problems(files), "\n"), "lib/code/b.blood: namespace atlas.map, its folder is atlas.code\nlib/code/b.blood: code may not use atlas.window.open\nlib/notes/a.blood: bare is neither pub nor priv\nlib/notes/a.blood: alone is pub and no other folder needs it, make it priv")
+}
+test "the package other projects depend on stays in lib and needs only files and tasks" {
+    let files = [
+        ("lib/code/a.blood", "namespace atlas.code\npriv fn a() -> bool needs { std.sys.Fs, std.sys.Env } { true }\npriv fn b() -> ui.StyleId needs { std.tasks.Tasks } { ui.StyleId.none() }\n"),
+        ("lib/code/a_tests.blood", "namespace atlas.code\npriv fn c() needs { std.sys.Env } {}\n"),
+        ("src/map/b.blood", "namespace atlas.map\n"),
+    ]
+    std.test.assert_eq("found", std.text.join(problems(files), "\n"), "src/map/b.blood: map belongs in lib\nlib/code/a.blood: needs std.sys.Env, which `lib/package.blood` does not ask for\nlib/code/a.blood: lib may not use ui")
 }
