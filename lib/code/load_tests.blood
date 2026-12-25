@@ -75,13 +75,15 @@ test "a name that could stand for something else is not followed" {
         "const p = './a'\n{ const { p } = q; import(p) }",
         "function g() { const p = './a' }\nimport(p)",
         "let p = './a'\nimport(p)",
+        "const p = './a'\nfunction f(n) { let i = 0, p = pick(n); return import(p) }",
+        "const p = './a'\nfunction f(n) { const i = [1, 2], { p } = n; return import(p) }",
         "import(p)\nconst p = './a'",
         "const p = './a' || q\nimport(p)",
         "const a = b\nconst b = a\nimport(a)",
     ] { std.test.assert_eq(code, path_in(code), "*") }
 }
 test "a sentence, a declaration and a looked up package are no load" {
-    for code in ["const x = <p>You can import (or export) songs</p>", "function require(name) { return 1 }", "class A { require(name) { return 1 } }", "interface R { require(id: string): any }", "require.resolve('pg')", "loader.import(name)", "// import(name)", "'import(name)'"] {
+    for code in ["const x = <p>You can import (or export) songs</p>", "const x = <p>\n  import(path) is lazy\n</p>", "function require(name) { return 1 }", "class A { require(name) { return 1 } }", "interface R { require(id: string): any }", "require.resolve('pg')", "loader.import(name)", "// import(name)", "'import(name)'"] {
         std.test.assert_eq(code, path_in(code), "nothing")
     }
 }
@@ -122,6 +124,8 @@ test "a glob links the files it matches" {
             ("import.meta.glob('/src/songs/[w-x].ts')", "= src/songs/x.ts"),
             ("import.meta.glob('@/songs/?.js')", "= src/songs/y.js"),
             ("import.meta.glob('./songs/*.md')", ""),
+            ("const all = { ...import.meta.glob('./songs/*.ts'), ...import.meta.glob('./*.ts') }", "= src/songs/x.ts src/other.ts"),
+            ("const all = [...require(name)]", "any"),
             ("import.meta.glob('./*.ts', { base: './songs' })", "any"),
         ] {
             let sorted = all.to_vec()
@@ -143,6 +147,7 @@ test "python loads by name" {
         ("import_module('app.plugins')", "= app.plugins"),
         ("def import_module(name): pass", "nothing"),
     ] { std.test.assert_eq(c.0, py_path_in(c.0), c.1) }
+    assert facts_of(.Python, std.bytes.of_str("import_module(f'plugins.{n}')")).loads[0].text == "import_module(f'plugins.{n}')"
     provide { std.tasks.PoolTasks } {
         let all = ["app/plugins/__init__.py", "app/plugins/a.py", "app/util.py", "app/x.ts"]
         assert reach_of("app/main.py", "import_module('app.plugins.' + n)", all) == "app/plugins/a.py"

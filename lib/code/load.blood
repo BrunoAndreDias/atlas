@@ -15,6 +15,9 @@ priv const HERE: str = "<here>"
 /// How much of a call is kept.
 priv const LONGEST: u64 = 70
 
+/// How many constants and calls inside each other are followed.
+priv const DEEPEST: u64 = 6
+
 /// The parts of a path, and the token after the code that gives them.
 priv struct Path { parts: Vec<str>, next: u64 }
 
@@ -233,14 +236,14 @@ priv fn constant_at(d: [u8], t: [Token], at: u64) -> Option<u64> {
             home = open.clone()
             continue
         }
-        if one_of(before, ["let", "var", "function", "class"]) { return .None }
+        if one_of(before, ["let", "var", "function", "class"]) || (before == b"," && in_declaration(d, t, i - 1)) { return .None }
         if word(d, t, i + 1) == b"=" && word(d, t, i + 2) == b">" { return .None }
         for o in open {
             // A list of parameters, or a pattern that gives names.
             if word(d, t, o) == b"(" {
                 let after = past(d, t, o, "(", ")")
                 if one_of(word(d, t, after), ["{", ":"]) || (word(d, t, after) == b"=" && word(d, t, after + 1) == b">") { return .None }
-            } else if o > 0 && one_of(word(d, t, o - 1), ["const", "let", "var"]) { return .None }
+            } else if o > 0 && (one_of(word(d, t, o - 1), ["const", "let", "var"]) || (word(d, t, o - 1) == b"," && in_declaration(d, t, o - 1))) { return .None }
         }
         if i == at {
             if value.is_none() || home.len() > open.len() { return .None }
@@ -248,6 +251,21 @@ priv fn constant_at(d: [u8], t: [Token], at: u64) -> Option<u64> {
         }
     }
     value
+}
+
+/// True when the comma at token `at` may separate the names of one `let`, `var` or `const`.
+priv fn in_declaration(d: [u8], t: [Token], at: u64) -> bool {
+    let depth: u64 = 0
+    let i = at
+    while i > 0 {
+        i -= 1
+        let w = word(d, t, i)
+        if one_of(w, [")", "]", "}"]) { depth += 1 } else if one_of(w, ["(", "[", "{"]) {
+            if depth == 0 { return false }
+            depth -= 1
+        } else if depth == 0 && w == b";" { return false } else if depth == 0 && one_of(w, ["let", "var", "const"]) { return true }
+    }
+    false
 }
 
 /// A Python string, also with `f`, `%` or `.format`.
@@ -289,8 +307,11 @@ priv fn as_written(d: [u8], t: [Token], from: u64, to: u64) -> str {
         // The holes of a template are tokens of their own, and are already in it.
         if t[i].start < end { continue }
         if word(d, t, i) == b"," && word(d, t, i + 1) == b")" { end = t[i].end; continue }
-        if t[i].start > end && word(d, t, i - 1) != b"(" && word(d, t, i) != b")" { out.push(" ") }
-        out.push(own(word(d, t, i)))
+        // The `f` of a Python string is not in its token.
+        let start = t[i].start
+        while start > end && is_ident(d[start - 1]) { start -= 1 }
+        if start > end && word(d, t, i - 1) != b"(" && word(d, t, i) != b")" { out.push(" ") }
+        out.push(own(d[start..t[i].end]))
         end = t[i].end
     }
     out = out.replace("\n", " ")
@@ -305,6 +326,7 @@ priv fn not_a_call(d: [u8], t: [Token], at: u64, open: u64, close: u64) -> bool 
     if at > 0 && is_kind(t, at - 1, .Ident) && t[at - 1].line == t[at].line
         && !one_of(word(d, t, at - 1), ["await", "return", "yield", "of", "in", "else", "do", "case", "typeof", "void", "new", "default", "delete", "instanceof", "throw", "extends"]) { return true }
     if word(d, t, close) != b")" || close == open + 1 || word(d, t, close + 1) == b"{" { return true }
+    if is_kind(t, close + 1, .Ident) && t[close + 1].line == t[close].line && !one_of(word(d, t, close + 1), ["as", "satisfies", "in", "of", "instanceof", "else", "while"]) { return true }
     is_kind(t, open + 1, .Ident) && (word(d, t, open + 2) == b":" || (word(d, t, open + 2) == b"?" && word(d, t, open + 3) == b":"))
 }
 
@@ -325,7 +347,7 @@ priv fn script_load(d: [u8], t: [Token], at: u64) -> Option<(Load, u64)> {
         out.globs = patterns(d, t, open, close)
         if out.globs.is_empty() { out.known = unknown() }
     } else {
-        out.known = tidy(argument(d, t, open + 1, false, 8))
+        out.known = tidy(argument(d, t, open + 1, false, DEEPEST))
         // Looking for a package loads nothing, and a file of this repository is named to be loaded.
         if out.known.len() == 1 && (out.known[0].is_empty() || (resolve && !out.known[0].starts_with("."))) { return .None }
     }
@@ -338,7 +360,7 @@ priv fn patterns(d: [u8], t: [Token], open: u64, close: u64) -> Vec<str> {
     let list = word(d, t, open + 1) == b"["
     let i = open + (if list { 2u64 } else { 1u64 })
     while i < close && word(d, t, i) != b"]" {
-        let parts = argument(d, t, i, false, 8)
+        let parts = argument(d, t, i, false, DEEPEST)
         if parts.len() != 1 || parts[0].contains("(") { return [] }
         out.push(parts[0].clone())
         i = arg_end(d, t, i)
@@ -356,7 +378,7 @@ priv fn python_load(d: [u8], t: [Token], at: u64) -> Option<Load> {
     if word(d, t, open) != b"(" || (at > 0 && word(d, t, at - 1) == b"def") { return .None }
     let close = past(d, t, open, "(", ")") - 1
     if word(d, t, close) != b")" || close == open + 1 { return .None }
-    let known = joined_holes(argument(d, t, open + 1, true, 8))
+    let known = joined_holes(argument(d, t, open + 1, true, DEEPEST))
     if known.len() == 1 && known[0].is_empty() { return .None }
     if known[0].starts_with(".") {
         // The dots count from the package given, which is only sure to be this one as `__package__`.

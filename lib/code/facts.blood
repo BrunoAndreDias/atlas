@@ -434,7 +434,8 @@ priv fn script(d: [u8], t: [Token], mut f: Facts) {
             }
             .Str | .Template | .Regex => endpoint(d, t, i, mut f)
             .Ident => {
-                let member = i > 0 && word(d, t, i - 1) == b"."
+                // `...import.meta.glob(x)` spreads it, where `x.import` is something else's.
+                let member = i > 0 && word(d, t, i - 1) == b"." && !(i > 1 && word(d, t, i - 2) == b".")
                 if !member && (w == b"import" || w == b"require") && word(d, t, i + 1) == b"(" && is_kind(t, i + 2, .Str) && one_of(word(d, t, i + 3), [")", ","]) {
                     let k = f.imports.len()
                     for n in required(d, t, i) { binds.push(Bind { name: n.clone(), import: k, from: i }) }
