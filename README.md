@@ -40,7 +40,7 @@ The window is dark. The button at the top right switches to light, and Atlas rem
 | Shift + arrows | Pan |
 | `r` | Read the code again |
 
-`./atlas map [REPO [BOX]]` prints the map as text, and `./atlas map REPO ways` prints the ways out. `./atlas picture FILE [REPO [BOX]]` saves an image of the map, with `point:REPO` for the overview pointing at a repository and `ways:REPO` for one cut open. `./atlas map REPO PATH` lists what depends on one file, and `changes:PATH` at the end of `picture` draws it.
+`./atlas map [REPO [BOX]]` prints the map as text, and `./atlas map REPO ways` prints the ways out. `./atlas picture FILE [REPO [BOX]]` saves an image of the map, with `point:REPO` for the overview pointing at a repository and `ways:REPO` for one cut open. `./atlas map REPO unsure` lists the calls that pick a file while they run. `./atlas map REPO PATH` lists what depends on one file, and `changes:PATH` at the end of `picture` draws it.
 
 ## Let an agent improve the map
 
@@ -60,8 +60,17 @@ An open window shows the changes within a second. Notes are saved in `~/.atlas`,
 ## What it finds
 
 - Imports between files, including `tsconfig` paths and workspace packages.
+- Files matched by Vite's `import.meta.glob`, as imports, because Vite turns the pattern into one import for each file.
 - Requests, matched to the route that answers them in the same repository or another one.
 - Known services such as SQLite, GitHub or Discord, from packages and web addresses.
+
+Some code picks the file to load while it runs, as in `` import(`./songs/${name}.ts`) ``. Atlas cannot follow that, so it draws no link and counts no dependent. `atlas map` and `atlas_map` say it instead:
+
+- `atlas map REPO PATH` adds a `maybe:` line for each call that could load the file, or a file that depends on it. A call counts when the known parts of its path fit.
+- A call with nothing known, such as `import(url)`, could load any file. Two or more are given as a number.
+- `atlas map REPO unsure` lists every such call.
+
+It reads `import()`, `require()`, `require.resolve()`, and `import_module()` and `__import__()` in Python. In JavaScript and TypeScript, a path made only from constants of the same file is a normal link. The window does not show unsure calls.
 
 A link between two repositories needs a route or package name written in the code. An address built at run time or read from a setting is missed. Add those with `link web > api:orders | calls`. A link to a whole repository, such as `link web > ui | buttons`, is saved only when the box imports a package of it.
 

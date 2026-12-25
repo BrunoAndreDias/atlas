@@ -57,6 +57,8 @@ pub struct Repo {
     orphans: Vec<str> = []
     /// How the code reaches each outside service, worked out once when it is read.
     ways: Vec<Way> = []
+    /// The loads that Atlas could not settle, in the order of the files.
+    unsure: Vec<Unsure> = []
     tests: u64 = 0
     lines: u64 = 0
 }
@@ -135,6 +137,7 @@ pub fn build(name: str, root: str, move tree: Tree, over: atlas.notes.Notes) -> 
     let layout = Layout { index: move index, aliases: move aliases, packages: move packages, others: move others }
     hand_on(mut repo, layout, sources)
     serve_compared(mut repo, layout)
+    settle(mut repo, layout)
     link(mut repo, layout)
     dress(mut repo, over)
     repo.ways = ways(repo)

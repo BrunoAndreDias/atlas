@@ -1,0 +1,152 @@
+namespace atlas.code
+
+/// The parts of the path that the first load of a script takes, with `*` for what is not known, or the plain import it became.
+priv fn path_in(code: str) -> str { shape(facts_of(.Script, std.bytes.of_str(code))) }
+priv fn py_path_in(code: str) -> str { shape(facts_of(.Python, std.bytes.of_str(code))) }
+priv fn shape(f: Facts) -> str {
+    if !f.loads.is_empty() { return if f.loads[0].globs.is_empty() { std.text.join(f.loads[0].known, "*") } else { "glob ${std.text.join(f.loads[0].globs, " ")}" } }
+    if f.imports.is_empty() { "nothing" } else { "= ${f.imports[f.imports.len() - 1].spec}" }
+}
+
+priv fn repo(files: [(str, str)]) -> Repo needs { std.tasks.Tasks } {
+    build("a", "/a", Tree {
+        sources: files.to_vec().map() { f => Source { path: f.0.clone(), bytes: std.bytes.of_str(f.1) } }
+        aliases: [Alias { from: "@/*", to: "src/*" }]
+        packages: [Alias { from: "@me/kit", to: "packages/kit" }]
+    }, atlas.notes.Notes {})
+}
+
+/// The files that the code in the file `from` may load, or `any`, and after `=` those it is linked to.
+priv fn reach_of(from: str, code: str, others: [str]) -> str needs { std.tasks.Tasks } {
+    let files: Vec<(str, str)> = [(from.clone(), code.clone())]
+    for o in others { files.push((o.clone(), "")) }
+    let r = repo(files)
+    let out: Vec<str> = []
+    for u in r.unsure { if u.any { out.push("any") }; for m in u.may { out.push(r.files[m].path.clone()) } }
+    let linked: Vec<str> = []
+    for w in r.wires { linked.push(r.files[w.to].path.clone()) }
+    if !linked.is_empty() { out.push("= ${std.text.join(linked, " ")}") }
+    std.text.join(out, " ")
+}
+
+test "what is known of a path worked out in the code" {
+    for c in [
+        (r"import(`./songs/${n}.ts`)", "./songs/*.ts"),
+        ("import('./songs/' + n)", "./songs/*"),
+        ("import('./songs/' + n + '/' + m + '.ts')", "./songs/*/*.ts"),
+        (r"import(`./${a}${b}.ts`)", "./*.ts"),
+        (r"import(`./a/${on ? `x` : 'y'}.ts`)", "./a/*.ts"),
+        ("import(url)", "*"),
+        ("require(process.env.CORE || './core')", "*"),
+        ("import(on ? './a' : './b')", "*"),
+        ("import('./a/' + names[i].toLowerCase())", "./a/*"),
+        ("import('.' + x)", "*"),
+        (r"import(`./a/${x}/../b/${y}`)", "./a/*/b/*"),
+        ("require(path.join(__dirname, 'plugins', name))", "./plugins/*"),
+        ("require(__dirname + '/plugins/' + name)", "./plugins/*"),
+        ("require(path.resolve('plugins', name + '.js'))", "*/plugins/*.js"),
+        ("require(join(root, '../plugins', name))", "*/plugins/*"),
+        ("import(pathToFileURL(join(here, 'x', n)).href)\nconst here = 1", "*/x/*"),
+        ("const here = dirname(fileURLToPath(import.meta.url))\nimport(join(here, 'x', n))", "./x/*"),
+        (r"import(new URL(`src/${area}.ts`, `file://${root}`))", "*/src/*.ts"),
+        ("import(new URL('./x/' + n, import.meta.url).href)", "./x/*"),
+        (r"import(`file://${root}/x.js`)", "*/x.js"),
+        ("require.resolve(name)", "*"),
+    ] { std.test.assert_eq(c.0, path_in(c.0), c.1) }
+}
+test "a path that is fully known is a plain import" {
+    for c in [
+        ("const p = '../a/' + 'x'\nimport(p)", "= ../a/x"),
+        ("const dir = '../a'\nfunction f() { return import(`$${dir}/x.ts`) }", "= ../a/x.ts"),
+        ("export const p: string = './x';\nconst f = async () => { await import(p) }", "= ./x"),
+        ("import(`./x`)", "= ./x"),
+        (r"import(`./x.js?t=${Date.now()}`)", "= ./x.js"),
+        ("require(path.join(__dirname, 'x.js'))", "= ./x.js"),
+        ("require(require.resolve('vite', { paths: [ROOT] }))", "= vite"),
+        ("require.resolve('./worker.js')", "= ./worker.js"),
+    ] { std.test.assert_eq(c.0, path_in(c.0), c.1) }
+}
+test "a name that could stand for something else is not followed" {
+    for code in [
+        "const p = './a'\nfunction f(p) { return import(p) }",
+        "const p = './a'\nconst f = p => import(p)",
+        "const p = './a'\nconst f = ({ p }) => import(p)",
+        "const p = './a'\nconst f = (p: string): Promise<x> => { return import(p) }",
+        "const p = './a'\n{ const { p } = q; import(p) }",
+        "function g() { const p = './a' }\nimport(p)",
+        "let p = './a'\nimport(p)",
+        "import(p)\nconst p = './a'",
+        "const p = './a' || q\nimport(p)",
+        "const a = b\nconst b = a\nimport(a)",
+    ] { std.test.assert_eq(code, path_in(code), "*") }
+}
+test "a sentence, a declaration and a looked up package are no load" {
+    for code in ["const x = <p>You can import (or export) songs</p>", "function require(name) { return 1 }", "class A { require(name) { return 1 } }", "interface R { require(id: string): any }", "require.resolve('pg')", "loader.import(name)", "// import(name)", "'import(name)'"] {
+        std.test.assert_eq(code, path_in(code), "nothing")
+    }
+}
+test "a string that only starts the path is not the path" {
+    provide { std.tasks.PoolTasks } { assert reach_of("a.ts", "import('./songs/' + n)", ["songs/index.ts", "songs/x.ts", "other/x.ts"]) == "songs/index.ts songs/x.ts" }
+}
+test "a call is kept on one line, without comments, and cut when long" {
+    let f = facts_of(.Script, std.bytes.of_str("import(\n  /* @vite-ignore */\n  './songs/' + name,\n)\nimport(`./é/$${aVeryLongNameForSomething}/$${anotherVeryLongNameForSomething}/$${more}.ts`)"))
+    assert f.loads[0].text == "import('./songs/' + name)" && f.loads[0].line == 1
+    assert f.loads[1].text.starts_with("import(`./é/") && f.loads[1].text.ends_with("…") && f.loads[1].text.len() < 75
+}
+test "only the files that fit the known parts may be loaded" {
+    provide { std.tasks.PoolTasks } {
+        let all = ["src/songs/x.ts", "src/songs/y.js", "src/songs/deep/index.ts", "src/other.ts", "packages/kit/src/a.ts", "songs.py"]
+        for c in [
+            (r"import(`./songs/${n}.ts`)", "src/songs/x.ts src/songs/deep/index.ts"),
+            (r"import(`./songs/${n}.js`)", "src/songs/x.ts src/songs/y.js src/songs/deep/index.ts"),
+            ("import('./songs/' + n)", "src/songs/x.ts src/songs/y.js src/songs/deep/index.ts"),
+            ("import('./songs/x' + n)", "src/songs/x.ts"),
+            ("import('@/songs/' + n + '/index')", "src/songs/deep/index.ts"),
+            ("import('@me/kit/' + n)", "packages/kit/src/a.ts"),
+            ("import('/src/songs/' + n)", "src/songs/x.ts src/songs/y.js src/songs/deep/index.ts"),
+            (r"import(`${dir}/x.ts`)", "src/songs/x.ts"),
+            ("import('lodash/' + n)", ""),
+            ("import('https://cdn.example.com/' + n)", ""),
+            (r"import(`./words/${n}.json`)", ""),
+            (r"import(`${a}/${b}`)", "any"),
+        ] { std.test.assert_eq(c.0, reach_of("src/main.ts", c.0, all), c.1) }
+    }
+}
+test "a glob links the files it matches" {
+    provide { std.tasks.PoolTasks } {
+        let all = ["src/songs/x.ts", "src/songs/deep/z.ts", "src/songs/y.js", "src/other.ts"]
+        for c in [
+            ("const s = import.meta.glob('./songs/*.ts')", "= src/songs/x.ts"),
+            ("import.meta.glob<() => Promise<Song>>('./songs/**/*.{ts,js}', { eager: true })", "= src/songs/deep/z.ts src/songs/x.ts src/songs/y.js"),
+            ("import.meta.glob(['./**/*.ts', '!**/deep/**'])", "= src/other.ts src/songs/x.ts"),
+            ("import.meta.glob('/src/songs/[w-x].ts')", "= src/songs/x.ts"),
+            ("import.meta.glob('@/songs/?.js')", "= src/songs/y.js"),
+            ("import.meta.glob('./songs/*.md')", ""),
+            ("import.meta.glob('./*.ts', { base: './songs' })", "any"),
+        ] {
+            let sorted = all.to_vec()
+            sorted.sort()
+            std.test.assert_eq(c.0, reach_of("src/main.ts", c.0, sorted), c.1)
+        }
+        assert reach_of("app/[id]/page.ts", "import.meta.glob('./*.ts')", ["app/[id]/a.ts", "app/i/b.ts"]) == "= app/[id]/a.ts"
+    }
+}
+test "python loads by name" {
+    for c in [
+        ("importlib.import_module('plugins.' + name)", "plugins.*"),
+        ("import_module(f'plugins.{name}.main')", "plugins.*.main"),
+        ("import_module('plugins.%s' % name)", "plugins.*"),
+        ("__import__('plugins.{}'.format(name))", "plugins.*"),
+        ("import_module(name)", "*"),
+        ("import_module('.' + name, package=__package__)", ".*"),
+        ("import_module('.' + name, 'app')", "*.*"),
+        ("import_module('app.plugins')", "= app.plugins"),
+        ("def import_module(name): pass", "nothing"),
+    ] { std.test.assert_eq(c.0, py_path_in(c.0), c.1) }
+    provide { std.tasks.PoolTasks } {
+        let all = ["app/plugins/__init__.py", "app/plugins/a.py", "app/util.py", "app/x.ts"]
+        assert reach_of("app/main.py", "import_module('app.plugins.' + n)", all) == "app/plugins/a.py"
+        assert reach_of("app/main.py", "import_module('.' + n, __package__)", all) == "app/plugins/__init__.py app/plugins/a.py app/util.py"
+        assert reach_of("app/main.py", "import_module('app.plugins')", all) == "= app/plugins/__init__.py"
+    }
+}
