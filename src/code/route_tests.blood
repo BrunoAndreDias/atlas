@@ -215,7 +215,18 @@ test "an address is followed from a require in another function, further down or
             ("try { var urls = $r } catch {}\nfetch(urls.API)", "client.js:2"),
             ("try { var { API } = $r } catch {}\nfetch(API)", "client.js:2"),
             ("let API\ntry { ({ API } = $r) } catch {}\nfetch(API)", "client.js:3"),
+            ("try { var urls = $r } catch { urls = {} }\nfetch(urls.API)", "client.js:2"),
+            ("let urls = $r\nif (off) urls = null\nfetch(urls.API)", "client.js:3"),
+            ("let urls = $r\nif (mock) urls = (await import('./mock')).default\nfetch(urls.API)", "client.js:3"),
+            // A member that a class or its constructor makes, and a client that is sent there.
+            ("class C {\n go() { fetch(this.urls.API) }\n urls = $r\n}", "client.js:2"),
+            ("class C {\n constructor(private urls = $r) {}\n go() { fetch(this.urls.API) }\n}", "client.js:3"),
+            ("const api = axios.create({ baseURL: 'http://localhost:3000' })\nfunction go() { api.get('/user') }\napi.defaults.baseURL = $r.API", "client.js:2"),
+            // Another address takes its place for good.
+            ("let API = 'https://gitlab.com'\n;({ API } = $r)\nfetch(API)", "client.js:3"),
             // The name is another one where it is asked.
+            ("function go({ url: API }) { fetch(API) }\nconst { API } = $r", "link.ts:1"),
+            ("let urls = $r\nif (off) { urls = null; fetch(urls.API) }", "link.ts:1"),
             ("function go(API) { fetch(API) }\nconst { API } = $r", "link.ts:1"),
             ("function go() { const API = next(); fetch(API) }\nconst { API } = $r", "link.ts:1"),
             ("function a(API) { return () => fetch(API) }\nconst { API } = $r", "link.ts:1"),
