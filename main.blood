@@ -1,4 +1,4 @@
-/// `atlas` opens the map. `atlas mcp` serves agents, `atlas add DIR` puts a repository on the map, `atlas map [REPO [BOX | PATH | ways]]` prints it, `atlas drive` tests the window without showing it.
+/// `atlas` opens the map. `atlas mcp` serves agents, `atlas add DIR` puts a repository on the map, `atlas map [REPO [BOX | PATH | ways | unsure]]` prints it, `atlas drive` tests the window without showing it.
 namespace atlas
 
 pub fn main() -> u8 {
@@ -55,7 +55,7 @@ pub fn main() -> u8 {
                 if changes { first.push(.Changes { repo: args[2].clone(), path: last[8..last.len()].clone() }) }
                 return atlas.window.open(home, place_of(args.slice(0, if changes { args.len() - 1 } else { args.len() }), 2), args[1], move first)
             }
-            std.sys.Stdio.eprintln("usage: atlas [open [REPO [BOX]]] | picture FILE [point:REPO | ways:REPO | REPO [BOX] [changes:PATH]] | drive < STEPS | mcp | add DIR... | map [REPO [BOX | PATH | ways]]")
+            std.sys.Stdio.eprintln("usage: atlas [open [REPO [BOX]]] | picture FILE [point:REPO | ways:REPO | REPO [BOX] [changes:PATH]] | drive < STEPS | mcp | add DIR... | map [REPO [BOX | PATH | ways | unsure]]")
             2
         } catch { std.sys.IoError { .. } => 1 }
     }

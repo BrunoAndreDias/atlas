@@ -34,3 +34,53 @@ test "a dependent in a hidden box is counted, and neither listed nor lit" {
         for w in all[0].wires { assert !all[0].files[w.from].hidden && !all[0].files[w.to].hidden }
     }
 }
+priv fn unsure_repo(notes: str, extra: str) -> atlas.code.Repo needs { std.tasks.Tasks } {
+    let n = atlas.notes.Notes {}
+    let _ = atlas.notes.apply(mut n, notes)
+    atlas.code.build("shop", "/shop", atlas.code.Tree { sources: [
+        src("lib/low.ts", ""),
+        src("log/log.ts", extra),
+        src("songs/x.ts", "import '../lib/low'"),
+        src("songs/y.ts", ""),
+        src("tpl/tpl.ts", r"export const d = (n: string) => import(`../songs/${n}.ts`)"),
+    ] }, n)
+}
+test "a file that a call may load says so, and is no dependent" {
+    provide { std.tasks.PoolTasks } {
+        let r = unsure_repo("", "")
+        assert detail_text(r, "songs/x.ts") == r"songs/x.ts: 0 dependents, 0 direct
+maybe: tpl/tpl.ts:1 import(`../songs/${n}.ts`)
+"
+        assert detail_text(r, "lib/low.ts").ends_with(r"maybe: tpl/tpl.ts:1 import(`../songs/${n}.ts`) via songs/x.ts
+")
+        assert detail_text(r, "log/log.ts") == "log/log.ts: 0 dependents, 0 direct\n"
+        assert repo_text(r).ends_with(r"unsure: tpl/tpl.ts:1 import(`../songs/${n}.ts`)
+")
+        for w in r.wires { assert r.files[w.from].path != "tpl/tpl.ts" }
+    }
+}
+test "calls that may load any file are a number that says how to list them" {
+    provide { std.tasks.PoolTasks } {
+        let one = unsure_repo("", "import(url)")
+        assert detail_text(one, "lib/low.ts").ends_with("maybe any file: log/log.ts:1 import(url)\n")
+        let two = unsure_repo("", "import(url)\nrequire(name)")
+        assert detail_text(two, "songs/y.ts").ends_with("maybe any file: 2 calls (pass unsure as box to list)\n")
+        assert repo_text(two).contains("unsure: 3 calls may load files not linked here (pass unsure as box to list)\n")
+        assert detail_text(two, "unsure") == r"shop: 3 unsure calls
+log/log.ts:1 import(url) | any file
+log/log.ts:2 require(name) | any file
+tpl/tpl.ts:1 import(`../songs/${n}.ts`) | 2 files
+"
+    }
+}
+test "an unsure call in a hidden box is counted and not named" {
+    provide { std.tasks.PoolTasks } {
+        let r = unsure_repo("hide tpl", "")
+        assert detail_text(r, "songs/x.ts") == "songs/x.ts: 0 dependents, 0 direct\nmaybe: 1 in hidden boxes\n"
+        assert detail_text(r, "unsure") == "shop: 1 unsure call\n1 in hidden boxes\n"
+        assert !repo_text(r).contains("tpl.ts")
+    }
+}
+test "a map with nothing unsure has no word about it" {
+    provide { std.tasks.PoolTasks } { assert !repo_text(layered("")).contains("unsure") && !detail_text(layered(""), "cart/low.ts").contains("maybe") }
+}

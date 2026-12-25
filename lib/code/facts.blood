@@ -31,6 +31,8 @@ pub struct Facts {
     consts: Vec<Const> = []
     compares: Vec<Compare> = []
     envs: Vec<str> = []
+    /// What it loads by a path that is worked out in the code.
+    loads: Vec<Load> = []
     /// The outside addresses other files can import from this one.
     offers: Vec<Named> = []
     lines: u64 = 0
@@ -419,6 +421,8 @@ priv fn script(d: [u8], t: [Token], mut f: Facts) {
     let binds: Vec<Bind> = []
     let skip: Vec<(u64, u64)> = []
     let depth: u64 = 0
+    // Where the last load ends. One inside it, as in `require(require.resolve(x))`, is a part of it.
+    let loaded: u64 = 0
     let i: u64 = 0
     while i < t.len() {
         let tok = t[i]
@@ -430,14 +434,26 @@ priv fn script(d: [u8], t: [Token], mut f: Facts) {
             }
             .Str | .Template | .Regex => endpoint(d, t, i, mut f)
             .Ident => {
-                let member = i > 0 && word(d, t, i - 1) == b"."
-                if !member && (w == b"import" || w == b"require") && word(d, t, i + 1) == b"(" && is_kind(t, i + 2, .Str) {
+                // `...import.meta.glob(x)` spreads it, where `x.import` is something else's.
+                let member = i > 0 && word(d, t, i - 1) == b"." && !(i > 1 && word(d, t, i - 2) == b".")
+                if !member && (w == b"import" || w == b"require") && word(d, t, i + 1) == b"(" && is_kind(t, i + 2, .Str) && one_of(word(d, t, i + 3), [")", ","]) {
                     let k = f.imports.len()
                     for n in required(d, t, i) { binds.push(Bind { name: n.clone(), import: k, from: i }) }
                     let used = if used_in_place(d, t, i, i + 3) { tok.line } else { 0 }
                     f.imports.push(Import { spec: literal(d, t[i + 2]), names: [], line: tok.line, used, locals: call_takes(d, t, i, i + 3) })
                     i += 3
                     continue
+                }
+                if !member && i >= loaded && (w == b"import" || w == b"require") {
+                    if script_load(d, t, i) is .Some(found) {
+                        let (load, close) = found
+                        loaded = close
+                        if load.known.len() == 1 {
+                            for n in required(d, t, i) { binds.push(Bind { name: n.clone(), import: f.imports.len(), from: i }) }
+                            let used = if used_in_place(d, t, i, close) { tok.line } else { 0 }
+                            f.imports.push(Import { spec: load.known[0].clone(), names: [], line: tok.line, used, locals: call_takes(d, t, i, close) })
+                        } else { f.loads.push(load) }
+                    }
                 }
                 if !member && depth == 0 && (w == b"import" || w == b"export") {
                     let before = f.imports.len()
@@ -590,6 +606,11 @@ priv fn read_python(d: [u8], t: [Token], mut f: Facts) {
                 let name = own(word(d, t, k))
                 let hidden = name.starts_with("_")
                 f.symbols.push(Symbol { name, kind: if w == b"class" { "class" } else { "function" }, line: tok.line, exported: !hidden })
+            }
+            if w == b"import_module" || w == b"__import__" {
+                if python_load(d, t, i) is .Some(load) {
+                    if load.known.len() == 1 { f.imports.push(Import { spec: load.known[0].clone(), names: [], line: tok.line }) } else { f.loads.push(load) }
+                }
             }
             if (w == b"environ" || w == b"getenv") {
                 let k = i + 1

@@ -81,6 +81,8 @@ pub fn repo_text(r: atlas.code.Repo) -> str {
         if !r.files[f].does.is_empty() { out.push(" \"${r.files[f].does}\"") }
         out.push("\n")
     }
+    if r.unsure.len() == 1 && !r.files[r.unsure[0].file].hidden { out.push("unsure: ${call_at(r, r.unsure[0])}\n") }
+    else if !r.unsure.is_empty() { out.push("unsure: ${atlas.map.plural(r.unsure.len(), "call")} may load files not linked here ($TO_LIST)\n") }
     if !r.orphans.is_empty() { out.push("notes on files that are gone (remove with: file PATH |)\n") }
     for p in r.orphans { out.push("$p\n") }
     if !r.hid.is_empty() { out.push("hidden: ${std.text.join(r.hid, ", ")}\n") }
@@ -186,7 +188,61 @@ pub fn detail_text(r: atlas.code.Repo, id: str) -> str {
     let files: Vec<u64> = []
     for f in 0..r.files.len() { if !r.files[f].hidden && r.files[f].path.starts_with("$dir/") { files.push(f) } }
     if !files.is_empty() { return "$dir ${files.len()} files\n${listing(r, files, dir, 12)}" }
+    if id == "unsure" { return unsure_text(r) }
     "No box $id in ${r.name}.\n"
+}
+
+/// How to see every unsure call, over MCP and on the command line.
+priv const TO_LIST: str = "pass unsure as box to list"
+
+/// A file with more unsure calls than this gets the rest as a number.
+priv const MAYBES: u64 = 8
+
+priv fn call_at(r: atlas.code.Repo, u: atlas.code.Unsure) -> str { "${r.files[u.file].path}:${u.line} ${u.text}" }
+
+/// Every call that may load a file Atlas could not settle, and how many files fit it.
+priv fn unsure_text(r: atlas.code.Repo) -> str {
+    let out = "${r.name}: ${atlas.map.plural(r.unsure.len(), "unsure call")}\n"
+    let hidden: u64 = 0
+    for u in r.unsure {
+        if r.files[u.file].hidden { hidden += 1; continue }
+        out.push("${call_at(r, u)} | ${if u.any { "any file" } else { atlas.map.plural(u.may.len(), "file") }}\n")
+    }
+    if hidden > 0 { out.push("$hidden in hidden boxes\n") }
+    out
+}
+
+/// The calls that may load file `f`, or a file that depends on it, and are not among its dependents.
+priv fn maybes(r: atlas.code.Repo, f: u64, x: atlas.map.Reach) -> str {
+    let near: Vec<str> = []
+    let far: Vec<str> = []
+    let any: Vec<str> = []
+    let hidden: u64 = 0
+    let all: u64 = 0
+    for u in r.unsure {
+        let away = r.files[u.file].hidden
+        if u.any { all += 1; if !away { any.push(call_at(r, u)) }; continue }
+        if u.file == f || x.steps[u.file] == 1 { continue }
+        if u.may.contains(f) { if away { hidden += 1 } else { near.push(call_at(r, u)) }; continue }
+        if x.holds(u.file) { continue }
+        let via: Option<u64> = .None
+        for m in u.may {
+            if !x.holds(m) { continue }
+            if via is .Some(v) { if x.steps[v] <= x.steps[m] { continue } }
+            via = .Some(m)
+        }
+        if via is .Some(m) {
+            if away { hidden += 1 } else { far.push("${call_at(r, u)} via ${if r.files[m].hidden { "a hidden box" } else { r.files[m].path }}") }
+        }
+    }
+    let out = ""
+    let n: u64 = 0
+    for list in [near, far] { for line in list { if n < MAYBES { out.push("maybe: $line\n") }; n += 1 } }
+    if n > MAYBES { out.push("maybe: ${n - MAYBES} more ($TO_LIST)\n") }
+    if hidden > 0 { out.push("maybe: $hidden in hidden boxes\n") }
+    // One call is shorter than how to find it.
+    if all == 1 && any.len() == 1 { out.push("maybe any file: ${any[0]}\n") } else if all > 0 { out.push("maybe any file: ${atlas.map.plural(all, "call")} ($TO_LIST)\n") }
+    out
 }
 
 /// Why box `id` has no page. `.None` when it has one.
@@ -212,6 +268,7 @@ priv fn changes(r: atlas.code.Repo, f: u64) -> str {
     }
     let near = x.unseen(r)
     if hidden > 0 { out.push("$hidden in hidden boxes${if near > 0 { ", $near direct" } else { "" }}\n") }
+    out.push(maybes(r, f, x))
     out
 }
 
