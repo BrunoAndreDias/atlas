@@ -31,4 +31,4 @@ Preconditions: none. Flow: `view`.
 
 - `drag` starts where the pointer is, so `point` or `at` first.
 - `-` on a map that already fits goes up a level, as Esc does.
-- Atlas also reads the code by itself every 30 seconds, so a longer wait proves nothing about `r`.
+- Atlas also compares the files by itself every 30 seconds and reads the code when one changed, so a longer wait proves nothing about `r`.
