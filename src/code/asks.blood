@@ -396,13 +396,33 @@ priv fn ask(mut f: Facts, to: Endpoint, line: u64) {
 
 /// Where the names of a file hold.
 /// `latest` is the last name that got an address, and that address.
-priv struct Names { held: Vec<Held> = [], scopes: Vec<Scope> = [], last: u64 = 0, latest: Option<(Place, Endpoint)> = .None }
+/// `later` is what each `require` in the file gives, for the functions above it.
+priv struct Names { held: Vec<Held> = [], scopes: Vec<Scope> = [], last: u64 = 0, latest: Option<(Place, Endpoint)> = .None, declared: Vec<Declared> = [], later: Vec<Later> = [] }
+
+/// A name that `const`, `let`, `var` or a parameter makes at token `at`. It holds between tokens `open` and `end`,
+/// and the block it is written in ends at `block`, which for a `var` can be sooner.
+priv struct Declared { name: str, at: u64, open: u64, end: u64, block: u64 }
+
+/// How far the name at a token that takes a `require` holds: between tokens `open` and `end`. `known` when the file says where that is.
+/// Up to token `block` it is sure to be what was taken there. Further on it may still be what it was before, unless `sure`.
+@derive(Copy)
+priv struct Reach { open: u64, end: u64, block: u64, sure: bool, known: bool }
+
+/// What the `require` whose name is at token `at` gives under `name`.
+priv struct Later { name: str, to: Endpoint, at: u64, reach: Reach }
 
 /// The last token of the innermost scope around token `i` of kind `space`.
 priv fn Names.within(n: Names, i: u64, space: Space) -> u64 {
     let end = n.last
     for s in n.scopes { if s.open <= i && s.end >= i && s.space == space { end = s.end } }
     end
+}
+
+/// The innermost scope around token `i` of kind `space`, or the whole file.
+priv fn Names.innermost(n: Names, i: u64, space: Space) -> Scope {
+    let out = Scope { space: .Block, open: 0, close: 0, end: n.last }
+    for s in n.scopes { if s.open <= i && s.end >= i && s.space == space { out = s } }
+    out
 }
 
 /// The innermost scope at token `i` that gives names a place.
@@ -428,6 +448,17 @@ priv fn Names.put(mut n: Names, name: str, to: Option<Endpoint>, i: u64, end: u6
     n.held.push(Held { name: name.clone(), to: to.clone(), end })
 }
 
+/// Keeps `to` under `name`, a path of members.
+priv fn Names.put_member(mut n: Names, name: str, to: Endpoint, i: u64, end: u64) {
+    n.put(name, .Some(to.clone()), i, end)
+    // A client that is sent to another address.
+    for set in [".defaults.baseURL", ".base_url"] {
+        if !name.ends_with(set) { continue }
+        let made = "${name[0..name.len() - set.len()]}.()"
+        if held_as(n.held, made, i).is_some() { n.put(made, .Some(to.clone()), i, end) }
+    }
+}
+
 /// Lets `name` and its members stand for something else up to token `end`, when they stand for an address now.
 priv fn Names.hide(mut n: Names, name: str, i: u64, end: u64) {
     let gone: Vec<str> = []
@@ -451,13 +482,7 @@ priv fn Names.keep(mut n: Names, d: [u8], t: [Token], p: Place, to: Endpoint, py
     if from < k {
         let end = if name.starts_with("this.") { object } else { n.within(k, .Function) }
         if !name.starts_with("this.") { for h in n.held { if h.end >= k && h.name == name { end = h.end } } }
-        n.put(name, .Some(to.clone()), k, end)
-        // A client that is sent to another address.
-        for set in [".defaults.baseURL", ".base_url"] {
-            if !name.ends_with(set) { continue }
-            let made = "${name[0..name.len() - set.len()]}.()"
-            if held_as(n.held, made, k).is_some() { n.put(made, .Some(to.clone()), k, end) }
-        }
+        n.put_member(name, to, k, end)
         return
     }
     let function: Option<u64> = .None
@@ -596,24 +621,186 @@ priv fn Names.enter(mut n: Names, d: [u8], t: [Token], open: u64, close: u64, en
         for h in n.held { if h.end == home.end && !h.name.starts_with("this.") { bare.push(h.name.clone()) } }
         for name in bare { n.hide(name, open, end) }
     }
-    let k = open + 1
-    while k < close && k < t.len() {
-        if t[k].kind == .Ident && one_of(word(d, t, k - 1), ["(", ",", "{", ".", "*"]) && one_of(word(d, t, k + 1), [",", ")", ":", "=", "}", "?"]) {
-            n.hide(own(word(d, t, k)), k, end)
-        }
-        k += 1
-    }
+    n.foresee(open, end)
+    for k in open + 1..std.num.min(close, t.len()) { if is_param(d, t, k) { n.hide(own(word(d, t, k)), k, end) } }
 }
 
-/// Keeps what `require` gives under the name at token `i`.
-priv fn Names.take(mut n: Names, d: [u8], t: [Token], i: u64, given: [Named]) {
+/// True when token `k`, between the brackets of a function, names a parameter.
+priv fn is_param(d: [u8], t: [Token], k: u64) -> bool {
+    t[k].kind == .Ident && one_of(word(d, t, k - 1), ["(", ",", "{", ".", "*"]) && one_of(word(d, t, k + 1), [",", ")", ":", "=", "}", "?"])
+}
+
+/// Where the name that token `i` reads as `root` is declared, the innermost place first.
+priv fn Names.declared_at(n: Names, root: str, i: u64) -> Option<Declared> {
+    let out: Option<Declared> = .None
+    for x in n.declared {
+        if x.name != root || x.open > i || x.end < i { continue }
+        let closer = if out is .Some(o) { x.open > o.open || (x.open == o.open && x.end <= o.end) } else { true }
+        if closer { out = .Some(x.clone()) }
+    }
+    out
+}
+
+/// Lets the function that opens at token `open` see what is only required further down, as it runs after that.
+priv fn Names.foresee(mut n: Names, open: u64, end: u64) {
+    let seen: Vec<(str, Endpoint)> = []
+    for l in n.later {
+        if l.at <= end || !l.reach.known || l.reach.open >= open || l.reach.end < open { continue }
+        // The name is the same one here, and not one of a function or class in between.
+        let same = if l.name.starts_with("this.") { n.within(open, .Class) == l.reach.end } else {
+            if n.declared_at(root_of(l.name), open) is .Some(x) { x.open == l.reach.open && x.end == l.reach.end } else { false }
+        }
+        if same { seen.push((l.name.clone(), l.to.clone())) }
+    }
+    for s in seen { if yields(held_as(n.held, s.0, open), s.1) { n.put(s.0, .Some(s.1.clone()), open, end) } }
+}
+
+/// The name that a path of members starts at.
+priv fn root_of(name: str) -> str { name.split(".")[0].clone() }
+
+/// True when `to` takes the place of `old` where either may hold: the first one counts, unless it is only for your own machine.
+priv fn yields(old: Option<Endpoint>, to: Endpoint) -> bool {
+    if old is .Some(o) { is_own(o.host) && !is_own(to.host) } else { true }
+}
+
+/// The scope that token `i` of a script opens. `titles` has the token that names the class whose body opens at a token.
+priv fn opened(d: [u8], t: [Token], ends: [u64], i: u64, mut titles: Map<u64, u64>) -> Option<Scope> {
+    let w = word(d, t, i)
+    if t[i].kind == .Punct {
+        if w == b"(" { return if function_end(d, t, ends, i) is .Some(end) { .Some(Scope { space: .Function, open: i, close: ends[i], end }) } else { .None } }
+        let pattern = i > 0 && declares(word(d, t, i - 1))
+        if w != b"{" && !(w == b"[" && pattern) { return .None }
+        let title = titles.lookup(i)
+        let space: Space = if pattern { .Pattern } else if title.is_some() { .Class } else { .Block }
+        return .Some(Scope { space, open: i, close: 0, end: ends[i], title: title ?? 0 })
+    }
+    if t[i].kind != .Ident { return .None }
+    if w == b"class" && !(i > 0 && word(d, t, i - 1) == b".") {
+        if class_body(d, t, ends, i) is .Some(k) { titles.insert(k, if is_kind(t, i + 1, .Ident) && !one_of(word(d, t, i + 1), ["extends", "implements"]) { i + 1 } else { 0 }) }
+        return .None
+    }
+    // `url => fetch(url)`
+    if word(d, t, i + 1) == b"=" && word(d, t, i + 2) == b">" { return .Some(Scope { space: .Function, open: i, close: i, end: arrow_end(d, t, ends, i + 3) }) }
+    .None
+}
+
+/// The tokens of the names that the `const`, `let` or `var` at token `i` makes, as in `let a, { b, c: [d] } = e`.
+priv fn made_by(d: [u8], t: [Token], ends: [u64], i: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let j = i + 1
+    let first = true
+    while j < t.len() {
+        let w = word(d, t, j)
+        if one_of(w, ["(", "[", "{"]) {
+            if first && w != b"(" {
+                for k in j + 1..std.num.min(ends[j], t.len()) {
+                    if t[k].kind == .Ident && one_of(word(d, t, k - 1), ["{", "[", ",", ":", "."]) && one_of(word(d, t, k + 1), [",", "}", "]", "="]) { out.push(k) }
+                }
+            }
+            j = ends[j] + 1
+            first = false
+            continue
+        }
+        if one_of(w, [";", ")", "]", "}", "of", "in"]) || (!first && (declares(w) || starts_line(d, t, j))) { break }
+        if first && t[j].kind == .Ident { out.push(j) }
+        first = w == b","
+        j += 1
+    }
+    out
+}
+
+/// The last token of the `require` that gives the name at token `i` a value, when an `if` or `else` without braces decides on it.
+priv fn branch_end(d: [u8], t: [Token], ends: [u64], i: u64) -> Option<u64> {
+    let from = path_start(d, t, i) ?? i
+    if from == 0 { return .None }
+    let before = word(d, t, from - 1)
+    if before == b")" {
+        let k = from - 1
+        while k > 0 && !(word(d, t, k) == b"(" && ends[k] == from - 1) { k -= 1 }
+        if k == 0 || word(d, t, k - 1) != b"if" { return .None }
+    } else if before != b"else" { return .None }
+    let k = i
+    while k < t.len() && word(d, t, k) != b"(" { k += 1 }
+    .Some(if k < t.len() { ends[k] } else { k })
+}
+
+/// True when the value at token `i` is a `require(...)` or an `import(...)`.
+priv fn loads_module(d: [u8], t: [Token], i: u64) -> bool {
+    let k = if word(d, t, i) == b"await" { i + 1 } else { i }
+    one_of(word(d, t, k), ["require", "import"]) && word(d, t, k + 1) == b"("
+}
+
+/// Finds how far each name that takes a `require` holds, before the file is read for what it asks.
+/// Gives the reach by the token of the name.
+priv fn Names.look_ahead(mut n: Names, d: [u8], t: [Token], ends: [u64], given: [Named]) -> Map<u64, Reach> {
+    let out: Map<u64, Reach> = Map.new()
+    let taking: Set<u64> = Set.new()
+    let roots: Set<str> = Set.new()
+    for g in given { if g.at > 0 { taking.insert(g.at - 1); roots.insert(root_of(g.name)) } }
+    if taking.is_empty() { return out }
+    let titles: Map<u64, u64> = Map.new()
+    // The scopes around each of those tokens: the innermost, its function and its class.
+    let spots: Vec<(u64, Scope, u64, Scope)> = []
+    for i in 0..t.len() {
+        if opened(d, t, ends, i, mut titles) is .Some(s) {
+            n.scopes.retain() { x => x.end >= i }
+            n.scopes.push(s)
+            if s.space == .Function {
+                for k in s.open..std.num.min(s.close + 1, t.len()) {
+                    if s.open != s.close && !is_param(d, t, k) { continue }
+                    let name = own(word(d, t, k))
+                    if roots.contains(name) { n.declared.push(Declared { name, at: k, open: s.open, end: s.end, block: s.end }) }
+                }
+            }
+        }
+        if t[i].kind != .Ident { continue }
+        let w = word(d, t, i)
+        if declares(w) && !(i > 0 && word(d, t, i - 1) == b".") {
+            let home = n.home(i)
+            let whole = if w == b"var" { n.innermost(i, .Function) } else { home }
+            for k in made_by(d, t, ends, i) {
+                let name = own(word(d, t, k))
+                if roots.contains(name) { n.declared.push(Declared { name, at: k, open: whole.open, end: whole.end, block: home.end }) }
+            }
+        }
+        if taking.contains(i) { spots.push((i, n.home(i), n.within(i, .Function), n.innermost(i, .Class))) }
+    }
+    n.scopes = []
+    for s in spots {
+        let (i, home, function, class) = s
+        let name = path_name(d, t, path_start(d, t, i) ?? i, i)
+        let branch = branch_end(d, t, ends, i)
+        let block = branch ?? home.end
+        let reach = Reach { open: 0, end: function, block, sure: branch.is_none() && home.end == function, known: false }
+        if name.starts_with("this.") {
+            // Outside a class any function can be the one that makes the object.
+            reach = if class.end < n.last { Reach { open: class.open, end: class.end, block, sure: false, known: true } } else { Reach { end: n.last, ..reach } }
+        } else if n.declared_at(root_of(name), i) is .Some(x) {
+            let here = if x.at == i { x.block } else { block }
+            reach = Reach { open: x.open, end: x.end, block: here, sure: branch.is_none() && here >= x.end, known: true }
+        }
+        out.insert(i, reach)
+    }
+    for g in given { if g.at > 0 { if out.lookup(g.at - 1) is .Some(reach) { n.later.push(Later { name: g.name.clone(), to: g.to.clone(), at: g.at - 1, reach }) } } }
+    out
+}
+
+/// Keeps what `require` gives under the name at token `i`, as far as `reach` says.
+priv fn Names.take(mut n: Names, d: [u8], t: [Token], i: u64, given: [Named], reach: Reach) {
     let .Some(from) = path_start(d, t, i) else { return }
     let name = path_name(d, t, from, i)
-    n.hide(name, i, n.home(i).end)
+    // A field of a class is a member of its objects.
+    let field = from == i && n.home(i).space == .Class
+    let before = n.held.clone()
+    n.hide(name, i, if field { n.home(i).end } else { reach.block })
     for g in given {
         if g.at != i + 1 || !(g.name == name || g.name.starts_with("$name.")) { continue }
+        let p = Place { at: i, tail: g.name[name.len()..g.name.len()].clone() }
         n.latest = .None
-        n.keep(d, t, Place { at: i, tail: g.name[name.len()..g.name.len()].clone() }, g.to, false)
+        if field { n.keep(d, t, p, g.to, false); continue }
+        let far = reach.sure || yields(held_as(before, g.name, i), g.to)
+        n.put_member(g.name, g.to, i, if far { reach.end } else { reach.block })
+        n.latest = .Some((move p, g.to.clone()))
     }
 }
 
@@ -623,10 +810,8 @@ priv fn follow(d: [u8], t: [Token], python: bool, given: [Named], mut f: Facts) 
     // Past the end of any scope, so that only the names of the file itself reach it.
     let n = Names { last: t.len() + 1 }
     // What `require` gives holds from the token that names it, as far as that name does.
-    let taking: Set<u64> = Set.new()
-    for g in given {
-        if g.at == 0 { n.held.push(Held { name: g.name.clone(), to: .Some(g.to.clone()), end: n.last }) } else { taking.insert(g.at - 1) }
-    }
+    let taking = n.look_ahead(d, t, ends, given)
+    for g in given { if g.at == 0 { n.held.push(Held { name: g.name.clone(), to: .Some(g.to.clone()), end: n.last }) } }
     // The token that names the class whose body opens at a token.
     let titles: Map<u64, u64> = Map.new()
     for i in 0..t.len() {
@@ -634,12 +819,10 @@ priv fn follow(d: [u8], t: [Token], python: bool, given: [Named], mut f: Facts) 
         let w = word(d, t, i)
         if tok.kind == .Punct {
             if python { continue }
-            if w == b"(" {
-                if function_end(d, t, ends, i) is .Some(end) { n.enter(d, t, i, ends[i], end) }
-            } else if w == b"{" || (w == b"[" && i > 0 && declares(word(d, t, i - 1))) {
-                n.scopes.retain() { s => s.end >= i }
-                let space: Space = if i > 0 && declares(word(d, t, i - 1)) { .Pattern } else if titles.lookup(i).is_some() { .Class } else { .Block }
-                n.scopes.push(Scope { space, open: i, close: 0, end: ends[i], title: if space == .Class { titles.lookup(i) ?? 0 } else { 0 } })
+            if opened(d, t, ends, i, mut titles) is .Some(s) {
+                if s.space == .Function { n.enter(d, t, i, s.close, s.end); continue }
+                n.scopes.retain() { x => x.end >= i }
+                n.scopes.push(s)
             }
             continue
         }
@@ -658,19 +841,17 @@ priv fn follow(d: [u8], t: [Token], python: bool, given: [Named], mut f: Facts) 
             n.enter(d, t, i + 2, ends[i + 2], block_end(d, t, ends, i))
             continue
         }
-        if w == b"class" && !(i > 0 && word(d, t, i - 1) == b".") {
-            if class_body(d, t, ends, i) is .Some(k) { titles.insert(k, if is_kind(t, i + 1, .Ident) && !one_of(word(d, t, i + 1), ["extends", "implements"]) { i + 1 } else { 0 }) }
-            continue
+        if !python {
+            if opened(d, t, ends, i, mut titles) is .Some(s) {
+                n.scopes.push(s)
+                n.foresee(i, s.end)
+                n.hide(own(w), i, s.end)
+                continue
+            }
+            if w == b"class" && !(i > 0 && word(d, t, i - 1) == b".") { continue }
         }
         let next = word(d, t, i + 1)
-        if !python && next == b"=" && word(d, t, i + 2) == b">" {
-            // `url => fetch(url)`
-            let end = arrow_end(d, t, ends, i + 3)
-            n.scopes.push(Scope { space: .Function, open: i, close: i, end })
-            n.hide(own(w), i, end)
-            continue
-        }
-        if taking.contains(i) { n.take(d, t, i, given); continue }
+        if taking.lookup(i) is .Some(reach) { n.take(d, t, i, given, reach); continue }
         if n.held.is_empty() { continue }
         let .Some(at) = path_start(d, t, i) else { continue }
         let name = path_name(d, t, at, i)
@@ -693,6 +874,8 @@ priv fn follow(d: [u8], t: [Token], python: bool, given: [Named], mut f: Facts) 
             if !name.starts_with("this.") { end = std.num.min(end, n.within(i, .Function)) }
             let home = n.home(i)
             if declared || (python && plain) { end = home.end }
+            // Another module that a branch swaps in, where no address was found, is there only in that branch.
+            else if !python && loads_module(d, t, i + 2) { end = std.num.min(end, branch_end(d, t, ends, i) ?? home.end) }
             n.hide(name, i, end)
             if home.space == .Class && plain { n.hide("this.$name", i, home.end) }
             continue
