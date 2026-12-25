@@ -1,0 +1,38 @@
+namespace atlas.code
+
+test "the stamp changes with every file the scan reads or counts, and only then" {
+    provide { std.sys.MemFs } {
+        for d in ["/r/src/old", "/r/dist", "/r/node_modules/x"] { std.sys.Fs.make_dir_all(d)? }
+        std.sys.write_text("/r/src/a.ts", "export const a = 1")?
+        std.sys.write_text("/r/src/old/o.ts", "export const o = 1")?
+        std.sys.write_text("/r/package.json", "{\"name\":\"one\"}")?
+        std.sys.write_text("/r/README.md", "one")?
+        let last = stamp("/r")?
+        assert stamp("/r")? == last
+
+        // Nothing here reaches the map.
+        std.sys.write_text("/r/README.md", "two words")?
+        std.sys.write_text("/r/dist/a.js", "1")?
+        std.sys.write_text("/r/node_modules/x/i.js", "1")?
+        assert stamp("/r")? == last
+
+        for step in ["edit", "add", "rename", "delete", "test", "package", "tsconfig", "tsconfig edit", "other", "ignore"] {
+            match step {
+                // The same length, so only the time tells.
+                "edit" => std.sys.write_text("/r/src/a.ts", "export const b = 1")?
+                "add" => std.sys.write_text("/r/src/b.ts", "")?
+                "rename" => std.sys.Fs.rename("/r/src/b.ts", "/r/src/c.ts")?
+                "delete" => std.sys.Fs.remove("/r/src/c.ts")?
+                "test" => std.sys.write_text("/r/src/a.test.ts", "")?
+                "package" => std.sys.write_text("/r/package.json", "{\"name\":\"two\"}")?
+                "tsconfig" => std.sys.write_text("/r/tsconfig.json", "{}")?
+                "tsconfig edit" => std.sys.write_text("/r/tsconfig.json", "[]")?
+                "other" => std.sys.write_text("/r/src/data.json", "{}")?
+                _ => std.sys.write_text("/r/.gitignore", "src/old\n")?
+            }
+            let now = stamp("/r")?
+            if now == last { std.test.assert_eq("stamp after", step, "a new stamp") }
+            last = move now
+        }
+    }
+}

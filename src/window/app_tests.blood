@@ -1096,3 +1096,34 @@ test "with the search open the box's name button goes up in one click also with 
         }
     }
 }
+test "every 30 seconds the code is read again only when a file changed, and `r` always reads it" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/r/shop/src/app")?
+        std.sys.write_text("/r/shop/src/app/a.ts", "export const a = 1")?
+        assert atlas.store.add("/h", "/r/shop")?.is_some()
+        let s = State { home: "/h", stamp: atlas.store.stamp("/h") }
+        load(mut s)
+        settle(mut s)
+        // A number no read gives, so it stays only while nothing is read.
+        s.nav.repos[0].tests = 99
+        for _ in 0..61 { tell(mut s, .Watch) }
+        assert s.nav.repos[0].tests == 99
+
+        std.sys.write_text("/r/shop/src/app/b.ts", "export const b = 1")?
+        for _ in 0..30 { tell(mut s, .Watch) }
+        assert s.nav.repos[0].files.len() == 2
+        assert s.nav.repos[0].tests == 0
+
+        s.nav.repos[0].tests = 99
+        settle(mut s)
+        tell(mut s, .Rescan)
+        assert s.nav.repos[0].tests == 0
+
+        // A note is seen within a second, without waiting for the code.
+        s.nav.repos[0].tests = 99
+        settle(mut s)
+        edit("/h", "shop", "file src/app/a.ts | adds")?
+        tell(mut s, .Watch)
+        assert s.nav.repos[0].tests == 0
+    }
+}

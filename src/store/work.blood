@@ -79,6 +79,16 @@ pub fn stamp(home: str) -> str needs { std.sys.Fs } {
     out
 }
 
+/// Every repository's `atlas.code.stamp` as one text. It changes when a code file does. A folder that cannot be read counts as empty, as in `load`.
+pub fn code_stamp(home: str) -> str needs { std.sys.Fs } {
+    let out = ""
+    for p in places(home) {
+        out.push("${p.root}\n")
+        out.push(try { atlas.code.stamp(p.root)? } catch { std.sys.IoError { .. } => "" })
+    }
+    out
+}
+
 pub fn light_theme(home: str) -> bool needs { std.sys.Fs } {
     try { std.sys.Fs.read_text("$home/theme")?.trim() == "light" } catch { std.sys.IoError { .. } => false, std.Malformed { .. } => false }
 }

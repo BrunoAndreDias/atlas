@@ -9,6 +9,8 @@ priv struct Choice { repo: str, path: str, reach: atlas.map.Reach, lit: bool }
 priv struct State {
     home: str = ""
     stamp: str = ""
+    /// The code files as they were just before the code was read.
+    code: str = ""
     nav: atlas.map.Nav = atlas.map.Nav.new()
     light: bool = false
     /// The window has its own buttons over the top left corner, as a saved picture does not.
@@ -33,7 +35,7 @@ priv struct State {
     /// The screen a zoom is taking an open search away from, while the map is on its way.
     leaving: Option<atlas.map.Place> = .None
     query: str = ""
-    /// Seconds since the code was read.
+    /// Seconds since the code was read or found unchanged.
     age: u64 = 0
     /// Seconds since the reader did something.
     idle: u64 = 0
@@ -244,7 +246,11 @@ priv fn search(s: State) -> Vec<Hit> {
     out
 }
 
-priv fn load(mut s: State) needs { std.sys.Fs, std.tasks.Tasks } { s.nav.load(atlas.store.load_all(s.home)) }
+priv fn load(mut s: State) needs { std.sys.Fs, std.tasks.Tasks } {
+    // Taken first, so that a file saved during the read is noticed next time.
+    s.code = atlas.store.code_stamp(s.home)
+    s.nav.load(atlas.store.load_all(s.home))
+}
 
 /// Reads the code again and keeps the reader where they are.
 priv fn refresh(mut s: State) needs { std.sys.Fs, std.tasks.Tasks } {
@@ -286,8 +292,13 @@ priv fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, s
             s.age += 1
             if lively(s) { s.beat += 1 }
             let stamp = atlas.store.stamp(s.home)
-            // Reading the code takes longer than a frame, so it waits for the camera.
-            if s.nav.wait_ms().is_none() && (stamp != s.stamp || s.age >= 30) { s.stamp = move stamp; s.age = 0; refresh(mut s) }
+            // Reading the code takes longer than a frame, so it waits for the camera, and is left out when no file changed.
+            if s.nav.wait_ms().is_none() && (stamp != s.stamp || s.age >= 30) {
+                let edited = stamp != s.stamp
+                s.stamp = move stamp
+                s.age = 0
+                if edited || atlas.store.code_stamp(s.home) != s.code { refresh(mut s) }
+            }
         }
         other => { s.idle = 0; act(mut s, move other, mut c) }
     }
