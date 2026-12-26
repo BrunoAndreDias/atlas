@@ -65,9 +65,9 @@ test "a wildcard route or a public site never links two repositories" {
 test "a folder with most of the files is split by its subfolders" {
     let deep: Set<str> = Set.new()
     deep.insert("apps/web")
-    assert group_of("apps/web/src/map/a.ts", deep) == "apps/web/src/map"
-    assert group_of("apps/web/main.ts", deep) == "apps/web"
-    assert group_of("apps/api/src/a.ts", deep) == "apps/api"
+    assert group_of("apps/web/src/map/a.ts", deep, Set.new()) == "apps/web/src/map"
+    assert group_of("apps/web/main.ts", deep, Set.new()) == "apps/web"
+    assert group_of("apps/api/src/a.ts", deep, Set.new()) == "apps/api"
 }
 
 test "a front end behind a proxy links to the one repository that answers" {

@@ -1,6 +1,6 @@
 # Atlas
 
-A Mac app that draws how your repositories work and how they call each other. It reads TypeScript, JavaScript and Python. The scanner, the window and the MCP server are written in [Blood](https://blood-lang.org/).
+A Mac app that draws how your repositories work and how they call each other. It reads TypeScript, JavaScript, Python and Blood. The scanner, the window and the MCP server are written in [Blood](https://blood-lang.org/).
 
 ![Three sample repositories and the calls between them](docs/map.png)
 
@@ -60,6 +60,7 @@ An open window shows the changes within a second. Notes are saved in `~/.atlas`,
 ## What it finds
 
 - Imports between files, including `tsconfig` paths and workspace packages.
+- Names one Blood file uses from another. Blood has no imports, so Atlas matches each name to the namespace that declares it.
 - Files matched by Vite's `import.meta.glob`, as imports, because Vite turns the pattern into one import for each file.
 - Requests, matched to the route that answers them in the same repository or another one.
 - Known services such as SQLite, GitHub or Discord, from packages and web addresses.
@@ -71,6 +72,8 @@ Some code picks the file to load while it runs, as in `` import(`./songs/${name}
 - `atlas map REPO unsure` lists every such call.
 
 It reads `import()`, `require()`, `require.resolve()`, and `import_module()` and `__import__()` in Python. In JavaScript and TypeScript, a path made only from constants of the same file is a normal link. The window does not show unsure calls.
+
+In Blood, a method called on a value, as in `cart.total()`, does not say which type it belongs to, so it makes no link by itself. Atlas does not look for requests or services in Blood code. A Blood package taken from Git links to the repository that publishes it, when that is on the map too.
 
 A link between two repositories needs a route or package name written in the code. An address built at run time or read from a setting is missed. Add those with `link web > api:orders | calls`. A link to a whole repository, such as `link web > ui | buttons`, is saved only when the box imports a package of it.
 

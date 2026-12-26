@@ -10,6 +10,8 @@ pub struct Tree {
     packages: Vec<Alias> = []
     /// Files that are here but not read, such as JSON, and folders that are skipped.
     others: Set<str> = Set.new()
+    /// Blood packages that this repository takes from another one.
+    outside: Vec<str> = []
     tests: u64 = 0
 }
 
@@ -28,14 +30,15 @@ priv fn lang_of(path: str) -> Option<Lang> {
     for ext in [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"] {
         if path.ends_with(ext) { return if path.ends_with(".d.ts") { .None } else { .Some(.Script) } }
     }
-    if path.ends_with(".py") { .Some(.Python) } else { .None }
+    if path.ends_with(".py") { .Some(.Python) } else if path.ends_with(".blood") { .Some(.Blood) } else { .None }
 }
 
 priv fn is_test(name: str) -> bool {
+    if name.ends_with(".blood") { return name.ends_with("_tests.blood") || name.ends_with("_spec.blood") || name == "tests.blood" }
     name.contains(".test.") || name.contains(".spec.") || name.contains("_test.") || name.contains("_tests.") || name.starts_with("test_") || name == "conftest.py"
 }
 
-priv fn is_config(name: str) -> bool { name.contains(".config.") || name.ends_with("rc.js") || name.ends_with("rc.cjs") }
+priv fn is_config(name: str) -> bool { name.contains(".config.") && !name.ends_with(".blood") || name.ends_with("rc.js") || name.ends_with("rc.cjs") }
 
 /// Whole folders the root `.gitignore` leaves out. File patterns are not needed: they rarely match source code.
 priv fn ignored_dirs(root: str) -> Set<str> needs { std.sys.Fs } {
@@ -52,10 +55,12 @@ priv fn ignored_dirs(root: str) -> Set<str> needs { std.sys.Fs } {
 }
 
 /// What the scan does with a file.
-@derive(Eq) priv enum Use { Source, Test, Package, Aliases, Other }
+@derive(Eq) priv enum Use { Source, Test, Package, BloodPackage, Aliases, Other }
 
 priv fn use_of(name: str) -> Use {
     if name == "package.json" { return .Package }
+    if name == "package.blood" { return .BloodPackage }
+    if name == "workspace.blood" { return .Other }
     if name.starts_with("tsconfig") && name.ends_with(".json") { return .Aliases }
     if lang_of(name).is_none() || is_config(name) && !is_test(name) { return .Other }
     if is_test(name) { .Test } else { .Source }
@@ -90,6 +95,12 @@ pub fn read(root: str) -> Tree needs { std.sys.Fs } fails { std.sys.IoError } {
         if f.use != .Source { tree.others.insert(f.rel.clone()) }
         match f.use {
             .Package => package(root, f.dir, f.rel, mut tree)
+            .BloodPackage => {
+                let bytes = try { std.sys.Fs.read("$root/${f.rel}")? } catch { std.sys.IoError { .. } => continue }
+                let (name, outside) = blood_package(bytes)
+                if !name.is_empty() { tree.packages.push(Alias { from: "$BLOOD${name.replace(".", "/")}", to: f.dir.clone() }) }
+                for p in move outside { if !tree.outside.contains(p) { tree.outside.push(move p) } }
+            }
             .Aliases => aliases(root, f.dir, f.rel, mut tree)
             .Test => tree.tests += 1
             .Source => {
@@ -109,7 +120,7 @@ pub fn stamp(root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let out = ""
     for f in walk(root)? {
         out.push(f.rel)
-        if f.use == .Source || f.use == .Package || f.use == .Aliases {
+        if f.use == .Source || f.use == .Package || f.use == .BloodPackage || f.use == .Aliases {
             // The change time also moves when a file is replaced by one of the same size and age.
             let s = try { std.sys.Fs.stat("$root/${f.rel}")? } catch { std.sys.IoError { .. } => { out.push(" gone\n"); continue } }
             out.push(" ${s.len} ${s.modified.ns} ${s.changed.ns} ${s.inode}")

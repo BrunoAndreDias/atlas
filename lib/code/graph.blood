@@ -66,12 +66,25 @@ pub struct Repo {
 /// Folders that only hold other folders, so the box is one level further in.
 priv const HOLDERS: [str; 11] = ["src", "apps", "packages", "services", "libs", "modules", "features", "crates", "functions", "workers", "plugins"]
 
-/// Folder that decides which box a file starts in. A folder in `deep` is too big for one box, so its subfolders get their own.
-priv fn group_of(path: str, deep: Set<str>) -> str {
+/// The folders on the way to a Blood package that have no Blood file of their own, such as `pkg` or a `lib` with a folder for each namespace.
+priv fn blood_holders(repo: Repo, packages: [Alias]) -> Set<str> {
+    let direct: Set<str> = Set.new()
+    for f in repo.files { if f.path.ends_with(".blood") { direct.insert(parent(f.path)) } }
+    let out: Set<str> = Set.new()
+    for p in packages {
+        if !p.from.starts_with(BLOOD) { continue }
+        let dir = p.to.clone()
+        while !dir.is_empty() { if !direct.contains(dir) { out.insert(dir.clone()) }; dir = parent(dir) }
+    }
+    out
+}
+
+/// Folder that decides which box a file starts in. A folder in `holders` only holds others, for a Blood file. A folder in `deep` is too big for one box, so its subfolders get their own.
+priv fn group_of(path: str, deep: Set<str>, holders: Set<str>) -> str {
     let parts = path.split("/")
     let n: u64 = 0
     // Anything right under `modules` or `features` is a box, even when it is called `services`.
-    while n + 1 < parts.len() && has(HOLDERS, parts[n]) {
+    while n + 1 < parts.len() && (has(HOLDERS, parts[n]) || path.ends_with(".blood") && holders.contains(std.text.join(parts.slice(0, n + 1), "/"))) {
         n += 1
         if parts[n - 1] == "modules" || parts[n - 1] == "features" { break }
     }
@@ -87,11 +100,11 @@ priv fn group_of(path: str, deep: Set<str>) -> str {
 }
 
 /// Folders holding nearly half of a repository, or more.
-priv fn too_big(repo: Repo) -> Set<str> {
+priv fn too_big(repo: Repo, holders: Set<str>) -> Set<str> {
     let deep: Set<str> = Set.new()
     for _ in 0..3 {
         let count: Map<str, u64> = Map.new()
-        for f in repo.files { let key = group_of(f.path, deep); count.insert(key.clone(), (count.lookup(key) ?? 0) + 1) }
+        for f in repo.files { let key = group_of(f.path, deep, holders); count.insert(key.clone(), (count.lookup(key) ?? 0) + 1) }
         for key in count.keys_view() {
             let n = count.lookup(key) ?? 0
             if n > 24 && n * 100 > repo.files.len() * 45 && !key.is_empty() { deep.insert(key.clone()) }
@@ -119,7 +132,7 @@ pub fn title(id: str) -> str {
 }
 
 pub fn build(name: str, root: str, move tree: Tree, over: atlas.notes.Notes) -> Repo needs { std.tasks.Tasks } {
-    let Tree { sources, aliases, packages, others, tests } = move tree
+    let Tree { sources, aliases, packages, others, outside, tests } = move tree
     let read = std.tasks.par_map_dynamic(sources, 8) { s =>
         facts_of(lang_of(s.path) ?? .Script, s.bytes)
     }
@@ -132,7 +145,8 @@ pub fn build(name: str, root: str, move tree: Tree, over: atlas.notes.Notes) -> 
         repo.files.push(File { path: sources[i].path.clone(), box_ix: 0, facts: move facts })
         i += 1
     }
-    group(mut repo, over)
+    group(mut repo, over, blood_holders(repo, packages))
+    bind_names(mut repo, outside)
     veil(mut repo, over)
     let layout = Layout { index: move index, aliases: move aliases, packages: move packages, others: move others }
     hand_on(mut repo, layout, sources)
@@ -149,7 +163,7 @@ pub fn covers(pattern: str, path: str) -> bool {
     path == pattern || path.starts_with("$pattern/")
 }
 
-priv fn group(mut repo: Repo, over: atlas.notes.Notes) {
+priv fn group(mut repo: Repo, over: atlas.notes.Notes, holders: Set<str>) {
     let by_path: Map<str, u64> = Map.new()
     let ids: Set<str> = Set.new()
     for b in over.boxes {
@@ -157,7 +171,7 @@ priv fn group(mut repo: Repo, over: atlas.notes.Notes) {
         ids.insert(b.id.clone())
         repo.boxes.push(Component { id: b.id.clone(), path: b.paths[0].clone(), name: title(b.id) })
     }
-    let deep = too_big(repo)
+    let deep = too_big(repo, holders)
     for f in 0..repo.files.len() {
         let path = repo.files[f].path.clone()
         let best: u64 = 0
@@ -169,7 +183,7 @@ priv fn group(mut repo: Repo, over: atlas.notes.Notes) {
             n += 1
         }
         let ix = if at is .Some(found) { found } else {
-            let key = group_of(path, deep)
+            let key = group_of(path, deep, holders)
             if by_path.lookup(key) is .Some(known) { known } else {
                 let id = slug(key)
                 if ids.contains(id) { id = "${slug(parent(key))}-$id" }

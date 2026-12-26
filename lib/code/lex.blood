@@ -1,4 +1,4 @@
-/// One tokenizer for TypeScript, JavaScript, JSX and Python. Tokens are byte ranges, so nothing is copied.
+/// One tokenizer for TypeScript, JavaScript, JSX and Python. Blood has its own in `names.blood`. Tokens are byte ranges, so nothing is copied.
 namespace atlas.code
 
 @derive(Copy, Eq)

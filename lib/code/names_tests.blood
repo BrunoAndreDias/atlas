@@ -1,0 +1,145 @@
+namespace atlas.code
+
+priv fn file(path: str, text: str) -> Source { Source { path: path.clone(), bytes: std.bytes.of_str(text) } }
+
+/// Every link between two files, as `from>to names`.
+priv fn wired(move files: Vec<Source>) -> str needs { std.tasks.Tasks } {
+    let r = build("a", "/a", Tree { sources: move files }, atlas.notes.Notes {})
+    let rows = r.wires.map() { w => "${r.files[w.from].path}>${r.files[w.to].path} ${std.text.join(w.uses, "+")}" }
+    rows.sort()
+    std.text.join(rows, "|")
+}
+
+/// What `code`, in the namespace `shop.app`, uses of a file that declares `Cart`, `Cart.total`, `price`, `MAX` and `cart`.
+priv fn takes(code: str) -> str needs { std.tasks.Tasks } {
+    let lib = "namespace shop.app\npub struct Cart { n: u64 }\npub fn Cart.total(c: Cart) -> u64 { c.n }\npub fn price(n: u64) -> u64 { n }\npub const MAX: u64 = 3\npub fn cart() {}"
+    let got = wired(move [file("app/a.blood", "namespace shop.app\n$code"), file("app/lib.blood", lib)])
+    got.replace("app/a.blood>app/lib.blood ", "")
+}
+
+test "a blood name links by its namespace, and bare inside its own" {
+    provide { std.tasks.PoolTasks } {
+        let store = "namespace shop.store\npub struct Row { n: u64 }\npub fn Row.new() -> Row { Row { n: 1 } }\npub fn load() -> Row { Row.new() }"
+        let main = "namespace shop\npub fn main() { let a = shop.store.load(); let b = store.Row.new(); std.sys.Stdio.eprintln(\"x\") }"
+        std.test.assert_eq("wires", wired(move [file("main.blood", main), file("store/s.blood", store)]), "main.blood>store/s.blood load+Row.new")
+        // `store.load` means nothing outside `shop`.
+        std.test.assert_eq("sibling", wired(move [file("ui/u.blood", "namespace shop.ui\nfn f() { store.load() }"), file("store/s.blood", store)]), "")
+        std.test.assert_eq("none", wired([file("a.blood", "namespace app\nfn f() { g() }"), file("b.blood", "pub fn g() {}")]), "a.blood>b.blood g")
+        // One file can hold more than one namespace.
+        std.test.assert_eq("two", wired(move [file("a.blood", "namespace one\nfn f() { g() }\nnamespace two\nfn h() { g() }"), file("b.blood", "namespace two\npub fn g() {}")]), "a.blood>b.blood g")
+    }
+}
+test "blood names are found in types, values, strings and patterns" {
+    provide { std.tasks.PoolTasks } {
+        for row in [
+            ("fn f(c: Cart) {}", "Cart"),
+            ("fn f() -> Vec<Cart> { [] }", "Cart"),
+            ("fn f() { price(2) }", "price"),
+            ("fn f(xs: Vec<u64>) { xs.map(price) }", "price"),
+            ("fn f() -> u64 { MAX }", "MAX"),
+            ("fn f() { for i in 0..MAX {} }", "MAX"),
+            ("fn f(old: Cart) { Cart { n: 1, ..old } }", "Cart"),
+            ("fn f() { Cart.total(x) }", "Cart.total"),
+            ("impl Show for Cart {}", "Cart"),
+            ("fn f() { match n { 1 => price, _ => 0 } }", "price"),
+            ("fn f() { match n {\n1 => price\nx => x\n} }", "price"),
+            ("fn f() { match n { x if x > MAX => 1, _ => 0 } }", "MAX"),
+            ("fn f() { if x is .None { price(1) } }", "price"),
+            ("fn f() { if x is .None { price(1) } else { 2 } }", "price"),
+            ("enum K { One { c: Cart }, Two(u64) }", "Cart"),
+            ("fn f() { let q = b\"one\ntwo\"; price(1) }", "price"),
+            ("fn f() -> str { \"a $$$${price} $$MAX\" }", "MAX"),
+            ("fn f() -> str { \"a $${g(\"}\", price(1))} b\" }", "price"),
+            ("fn f() -> str { \"one\ntwo $${price(1)}\" }", "price"),
+            ("fn f() { let q = '\"'; price(1) }", "price"),
+            ("fn f() { let q = '\\''; price(1) }", "price"),
+            ("fn f() { let q = b\"$${\"; price(1) }", "price"),
+            ("fn f() { let q = r#\"a \"b\" $${ \"#; price(1) }", "price"),
+            ("fn f() { let q = r##\"a\"# \"##; price(1) }", "price"),
+        ] { std.test.assert_eq(row.0, takes(row.0), row.1) }
+    }
+}
+test "what only looks like a blood name links nothing" {
+    provide { std.tasks.PoolTasks } {
+        for code in [
+            "// price(1)\nfn f() {}",
+            "fn f() -> str { \"price(1) Cart\" }",
+            "fn f() -> str { r#\"$${price(1)}\"# }",
+            "fn f(x: X) { x.price(); x.cart }",
+            "fn f() { .Cart }",
+            "fn f(price: u64 -> u64) { price(1) }",
+            "fn f() { let cart = 1; g(cart) }",
+            "fn f() { let (a, cart) = g(); h(cart) }",
+            "fn f() { for cart in xs { g(cart) } }",
+            "fn f() { if g() is .Some(cart) { h(cart) } }",
+            "fn f() { match g() { .Some(cart) => h(cart), .None => 0 } }",
+            "fn f() { xs.map() { cart => h(cart) } }",
+            "fn f() { xs.sort_by() { price, cart => h(cart, price) } }",
+            "fn f() { let Tree { price } = t; g(price) }",
+            "fn f() { if g() is Shape.Dot(cart) { h(cart) } }",
+            "fn f() { if g() is .Dot { cart, .. } { h(cart) } }",
+            "fn f() { match g() { .Some(cart) if cart > 0 => h(cart), .None => 0 } }",
+            "fn f() { match g() { cart if cart > 0 => h(cart), price => h(price) } }",
+            "enum K { Cart, MAX { n: u64 } }",
+            "fn f() { Row { price: 1 } }",
+            "test \"inside\" { price(1) }",
+        ] { std.test.assert_eq(code, takes(code), "") }
+        // A value with the name of the namespace is the value.
+        let store = file("s.blood", "namespace store\npub fn load() {}")
+        std.test.assert_eq("value", wired(move [file("a.blood", "namespace a\nfn f(store: Store) { store.load() }"), store]), "")
+    }
+}
+test "blood declarations are listed, and priv ones are not exported" {
+    let src = "namespace a\n@derive(Copy, Eq)\npriv struct A { n: u64 }\npub enum B { One }\nfn c() {}\npub fn A.go(a: A) {}\npub linear struct D {}\npub extern service E { fn op() }\nconst F: u64 = 1\ntest \"t\" {}"
+    let rows = facts_of(.Blood, std.bytes.of_str(src)).symbols.map() { s => "${s.line} ${s.kind} ${s.name}${if s.exported { "" } else { " hidden" }}" }
+    std.test.assert_eq("symbols", std.text.join(rows, "|"), "3 type A hidden|4 type B|5 function c|6 function A.go|7 type D|8 type E|9 const F")
+}
+test "of two blood programs with the same names, each uses its own" {
+    provide { std.tasks.PoolTasks } {
+        let main = "namespace demo\npub fn main() { help() }"
+        let help = "namespace demo\npub fn help() {}"
+        std.test.assert_eq("wires", wired(move [file("one/help.blood", help), file("one/main.blood", main), file("two/help.blood", help), file("two/main.blood", main)]), "one/main.blood>one/help.blood help|two/main.blood>two/help.blood help")
+    }
+}
+test "a blood repository is read from disk, with a box for each folder of a package" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        for d in ["/r/lib/cart", "/r/lib/store", "/r/pkg/one", "/r/pkg/two"] { std.sys.Fs.make_dir_all(d)? }
+        std.sys.write_text("/r/package.blood", "Package {\n    name: \"shop.app\"\n    deps: [Dep { name: \"shop\", source: .Path { path: \"lib\" } }, Dep { name: \"ui\", source: .Blood }]\n}")?
+        std.sys.write_text("/r/workspace.blood", "Workspace { members: [\".\", \"lib\"] }")?
+        std.sys.write_text("/r/lib/package.blood", "Package { name: \"shop\" }")?
+        std.sys.write_text("/r/pkg/one/package.blood", "Package { name: \"one\" }")?
+        std.sys.write_text("/r/pkg/two/package.blood", "Package { name: \"two\" }")?
+        std.sys.write_text("/r/main.blood", "namespace shop\npub fn main() { shop.cart.show() }")?
+        std.sys.write_text("/r/lib/cart/c.blood", "namespace shop.cart\npub fn show() { shop.store.load() }")?
+        std.sys.write_text("/r/lib/cart/c_tests.blood", "namespace shop.cart")?
+        std.sys.write_text("/r/lib/cart/c_spec.blood", "namespace shop.cart")?
+        std.sys.write_text("/r/lib/cart/tests.blood", "namespace shop.cart")?
+        std.sys.write_text("/r/lib/store/s.blood", "namespace shop.store\npub fn load() {}")?
+        std.sys.write_text("/r/pkg/one/a.blood", "namespace one")?
+        std.sys.write_text("/r/pkg/two/b.blood", "namespace two")?
+        std.sys.write_text("/r/pkg/two/test_run.blood", "namespace two")?
+        std.sys.write_text("/r/pkg/x.ts", "export const x = 1")?
+        let tree = read("/r")?
+        assert tree.tests == 3 && tree.outside.is_empty()
+        let r = build("shop", "/r", move tree, atlas.notes.Notes {})
+        let rows = r.boxes.map() { b => "${b.id} ${b.files.len()}" }
+        std.test.assert_eq("boxes", std.text.join(rows, "|"), "cart 1|store 1|root 1|one 1|two 2|pkg 1")
+        let links = r.links.map() { l => "${l.from}>${l.to}" }
+        links.sort()
+        std.test.assert_eq("links", std.text.join(links, "|"), "cart>store|root>cart")
+    }
+}
+test "a blood package from git links two repositories, and one of Blood's own or of npm does not" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        for d in ["/a", "/b", "/c"] { std.sys.Fs.make_dir_all(d)? }
+        std.sys.write_text("/a/package.blood", "Package { name: \"app\", deps: [Dep { source: .Git { url: \"u\", tag: \"v1\" }, name: \"shop.kit\" }, Dep { name: \"ui\", source: .Blood }] }")?
+        std.sys.write_text("/a/main.blood", "namespace app\npub fn main() { shop.kit.cart.Row.new(); ui.show() }")?
+        std.sys.write_text("/b/package.blood", "Package { name: \"shop.kit\" }")?
+        std.sys.write_text("/b/k.blood", "namespace shop.kit.cart\npub struct Row {}")?
+        std.sys.write_text("/c/package.json", "{\"name\":\"ui\"}")?
+        std.sys.write_text("/c/i.ts", "export const show = 1")?
+        let repos = ["a", "b", "c"].to_vec().map() { n => build(n, "/$n", read("/$n") ?? Tree {}, atlas.notes.Notes {}) }
+        let rows = across(repos).map() { l => "${l.from}>${l.to} ${std.text.join(l.uses, "+")}" }
+        std.test.assert_eq("across", std.text.join(rows, "|"), "a:root>b: Row.new")
+    }
+}

@@ -446,7 +446,7 @@ priv fn settle(mut repo: Repo, layout: Layout) {
             let any = vague && starts.any({ s => s.is_empty() || s == "/" })
             let may: Vec<u64> = []
             if !any { for i in 0..repo.files.len() {
-                if i != k && from.ends_with(".py") == repo.files[i].path.ends_with(".py") && names[i].any({ n => starts.any({ s => fits(s, rest, n) }) }) { may.push(i) }
+                if i != k && lang_of(from) == lang_of(repo.files[i].path) && names[i].any({ n => starts.any({ s => fits(s, rest, n) }) }) { may.push(i) }
             } }
             if any || !may.is_empty() { unsure.push(Unsure { file: k, line: c.line, text: c.text.clone(), any, may: move may }) }
         }
