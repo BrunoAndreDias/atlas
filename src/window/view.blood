@@ -1119,14 +1119,22 @@ priv fn find(mut v: ui.View<Msg>, l: Look, s: State, w: f32) {
     }
 }
 
-/// Says under the tabs why a project was not added.
+/// Says under the tabs why projects were not added, a line for each.
 priv fn notice(mut v: ui.View<Msg>, l: Look, text: str, w: f32) {
     let shell = pill(mut v, l)
     let ink = type_of(mut v, 13.0, ui.FACE_SEMIBOLD, l.ink)
+    let font = ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+    let wide: f32 = 0.0
+    for line in text.lines() { wide = std.num.max(wide, v.measure_text(line, font) + 1.0) }
+    // The margins, the padding, the icon and the space after it.
+    let room = std.num.min(wide, w - 64.0 - 26.0 - 24.0)
     v.row("notice-layer", ui.Box { w: .Fixed { pt: w }, h: .Hug, pad: ui.Insets { left: 32.0, top: 60.0, right: 32.0, bottom: 0.0 } }) { mut v =>
         v.row("notice", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets.xy(13.0, 11.0), style: shell }) { mut v =>
             v.icon("i", "exclamationmark.triangle", ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { pt_size: 13.0, weight: 1u8, tint: .Color { color: l.tint(MUTUAL, 1.0) } })
-            v.text("t", text, ink)
+            v.col("lines", ui.Box { w: .Hug, h: .Hug, gap: 4.0 }) { mut v =>
+                let i: u64 = 0
+                for line in text.lines() { v.text_box("line$i", line, .Fixed { pt: room }, .Hug, ink); i += 1 }
+            }
         }
     }
 }

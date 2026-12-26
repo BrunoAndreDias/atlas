@@ -1163,7 +1163,10 @@ test "several picked projects show on the overview, and closing the folder windo
         tell(mut s, .Picked { folders: [] })
         assert repo_of(s) == "one" && s.nav.repos.len() == 1 && s.notice.is_empty()
         tell(mut s, .Picked { folders: ["/r/two", "/r/three"] })
+        settle(mut s)
         assert s.nav.place() is .World && s.nav.repos.len() == 3
+        // All of it, with no project ringed or dimmed.
+        assert came(s).is_none() && camera(s).z == 1.0 && s.pointed.is_empty()
     }
 }
 test "a folder that cannot be added says why and stays off the map" {
@@ -1172,13 +1175,22 @@ test "a folder that cannot be added says why and stays off the map" {
         show(mut s, .Repo { repo: "one" }, .None)
         settle(mut s)
         tell(mut s, .Picked { folders: ["/other/one", "/r/papers"] })
-        std.test.assert_eq("notice", s.notice, "one was not added: another project on the map has that name. papers was not added: it has no code that Atlas reads.")
+        std.test.assert_eq("notice", s.notice, "one was not added: another project on the map has that name.\npapers was not added: it has no code that Atlas reads.")
         std.test.assert_eq("saved", std.sys.Fs.read_text("/h/repos")?, "/r/one\n")
         // Pointing at things keeps it, and Escape closes it before it leaves the screen.
         tell(mut s, .Leave)
         assert !s.notice.is_empty()
         tell(mut s, .Back)
         assert s.notice.is_empty() && repo_of(s) == "one"
+        // The Mac takes One and one for one name, and so do the saved notes.
+        std.sys.Fs.make_dir_all("/other/One")?
+        std.sys.write_text("/other/One/a.ts", "export const a = 1")?
+        assert atlas.store.add("/h", "/other/One")?.is_none()
+        tell(mut s, .Picked { folders: ["/other/One"] })
+        assert s.notice.starts_with("One was not added") && s.nav.repos.len() == 1
+        // The same folder in other letters is the project on the map.
+        tell(mut s, .Picked { folders: ["/R/One"] })
+        assert repo_of(s) == "one" && s.notice.is_empty()
         // The others picked with it are still added.
         tell(mut s, .Picked { folders: ["/r/papers", "/r/two"] })
         assert repo_of(s) == "two" && s.notice.starts_with("papers")

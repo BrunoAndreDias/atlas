@@ -296,13 +296,18 @@ priv fn add(mut s: State, folders: [str]) needs { std.sys.Fs, std.tasks.Tasks } 
     for folder in folders {
         match added(s.home, folder) { .Ok(name) => names.push(move name), .Err(why) => refused.push(move why) }
     }
-    s.notice = std.text.join(refused, " ")
+    s.notice = std.text.join(refused, "\n")
+    // An open search would lie over the notice.
+    if !folders.is_empty() { close_search(mut s) }
     if names.is_empty() { return }
     s.stamp = atlas.store.stamp(s.home)
     s.age = 0
     refresh(mut s)
-    close_search(mut s)
-    if names.len() == 1 { s.nav.show(atlas.map.front(s.nav.repos, names[0]), .None) } else { s.nav.show(.World, .None) }
+    if names.len() == 1 { s.nav.show(atlas.map.front(s.nav.repos, names[0]), .None); return }
+    // The whole overview, not the neighbours of the project that was open, so that the new ones are in sight.
+    s.nav.show(.World, .None)
+    s.nav.fit()
+    s.pointed = ""
 }
 
 /// The name `folder` has on the map from now on, or why it cannot be there.
@@ -310,8 +315,8 @@ priv fn added(home: str, folder: str) -> Result<str, str> needs { std.sys.Fs, st
     let root = std.path.normalize(folder)
     let name = atlas.code.name_of(root)
     for p in atlas.store.places(home) {
-        if p.root == root { return .Ok(name) }
-        if p.name == name { return .Err("$name was not added: another project on the map has that name.") }
+        if atlas.store.same(p.root, root) { return .Ok(p.name) }
+        if atlas.store.same(p.name, name) { return .Err("$name was not added: another project on the map has that name.") }
     }
     // The window has no way to take a project off the map, so a folder picked by mistake stays out.
     let empty = try { atlas.code.read(root)?.sources.is_empty() } catch { std.sys.IoError { .. } => { return .Err("$name was not added: Atlas cannot read that folder.") } }
