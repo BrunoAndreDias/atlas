@@ -6,7 +6,7 @@ A Mac app that draws how your repositories work and how they call each other. It
 
 ## Build
 
-Atlas is built with Blood 0.0.22, a pre-alpha release. `workspace.blood` pins that version, and `blood` downloads it if you have another one.
+Atlas is built with Blood 0.0.23, a pre-alpha release. `workspace.blood` pins that version, and `blood` downloads it if you have another one.
 
 ```sh
 git clone https://github.com/BrunoAndreDias/atlas.git
