@@ -69,7 +69,7 @@ priv const HOLDERS: [str; 11] = ["src", "apps", "packages", "services", "libs", 
 /// The folders on the way to a Blood package that have no Blood file of their own, such as `pkg` or a `lib` with a folder for each namespace.
 priv fn blood_holders(repo: Repo, packages: [Alias]) -> Set<str> {
     let direct: Set<str> = Set.new()
-    for f in repo.files { direct.insert(parent(f.path)) }
+    for f in repo.files { if f.path.ends_with(".blood") { direct.insert(parent(f.path)) } }
     let out: Set<str> = Set.new()
     for p in packages {
         if !p.from.starts_with(BLOOD) { continue }
@@ -79,12 +79,12 @@ priv fn blood_holders(repo: Repo, packages: [Alias]) -> Set<str> {
     out
 }
 
-/// Folder that decides which box a file starts in. A folder in `holders` only holds others. A folder in `deep` is too big for one box, so its subfolders get their own.
+/// Folder that decides which box a file starts in. A folder in `holders` only holds others, for a Blood file. A folder in `deep` is too big for one box, so its subfolders get their own.
 priv fn group_of(path: str, deep: Set<str>, holders: Set<str>) -> str {
     let parts = path.split("/")
     let n: u64 = 0
     // Anything right under `modules` or `features` is a box, even when it is called `services`.
-    while n + 1 < parts.len() && (has(HOLDERS, parts[n]) || holders.contains(std.text.join(parts.slice(0, n + 1), "/"))) {
+    while n + 1 < parts.len() && (has(HOLDERS, parts[n]) || path.ends_with(".blood") && holders.contains(std.text.join(parts.slice(0, n + 1), "/"))) {
         n += 1
         if parts[n - 1] == "modules" || parts[n - 1] == "features" { break }
     }

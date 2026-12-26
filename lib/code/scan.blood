@@ -34,10 +34,11 @@ priv fn lang_of(path: str) -> Option<Lang> {
 }
 
 priv fn is_test(name: str) -> bool {
-    name.contains(".test.") || name.contains(".spec.") || name.contains("_test.") || name.contains("_tests.") || name.starts_with("test_") || name == "conftest.py" || name.ends_with("_spec.blood") || name == "tests.blood"
+    if name.ends_with(".blood") { return name.ends_with("_tests.blood") || name.ends_with("_spec.blood") || name == "tests.blood" }
+    name.contains(".test.") || name.contains(".spec.") || name.contains("_test.") || name.contains("_tests.") || name.starts_with("test_") || name == "conftest.py"
 }
 
-priv fn is_config(name: str) -> bool { name.contains(".config.") || name.ends_with("rc.js") || name.ends_with("rc.cjs") }
+priv fn is_config(name: str) -> bool { name.contains(".config.") && !name.ends_with(".blood") || name.ends_with("rc.js") || name.ends_with("rc.cjs") }
 
 /// Whole folders the root `.gitignore` leaves out. File patterns are not needed: they rarely match source code.
 priv fn ignored_dirs(root: str) -> Set<str> needs { std.sys.Fs } {

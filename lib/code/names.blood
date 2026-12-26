@@ -59,6 +59,13 @@ priv fn blood_raw_end(d: [u8], at: u64, to: u64) -> Option<u64> {
     .Some(to)
 }
 
+/// Just past the `"` that closes the byte string at `at`, which may run over lines and holds no code.
+priv fn blood_bytes_end(d: [u8], at: u64, to: u64) -> u64 {
+    let i = at + 1
+    while i < to { if d[i] == '\\' { i += 2 } else if d[i] == '"' { return i + 1 } else { i += 1 } }
+    to
+}
+
 priv fn blood(d: [u8]) -> Vec<Token> {
     let out: Vec<Token> = Vec.with_capacity(d.len() / 5 + 8)
     blood_range(d, 0, d.len(), 1, mut out)
@@ -81,7 +88,7 @@ priv fn blood_range(d: [u8], from: u64, to: u64, first_line: u64, mut out: Vec<T
             while i < to && blood_ident(d[i]) { i += 1 }
             let w = d[s..i]
             let end: Option<u64> = if w == b"r" || w == b"br" { blood_raw_end(d, i, to) }
-                else if w == b"b" && i < to && d[i] == '"' { .Some(quoted_end(d, i, to) ?? to) }
+                else if w == b"b" && i < to && d[i] == '"' { .Some(blood_bytes_end(d, i, to)) }
                 else { .None }
             if end is .Some(e) {
                 out.push(Token { kind: .Str, start: s, end: e, line })
@@ -168,12 +175,15 @@ priv fn read_blood(d: [u8], t: [Token], mut f: Facts) {
                 back -= 1
                 if word(d, t, back) == b"priv" { hidden = true }
             }
-            f.declares.push("$space.$name")
+            f.declares.push(within_space(space, name))
             f.symbols.push(Symbol { name, kind, line: t[at].line, exported: !hidden })
         }
-        mentions(d, t, at + 1, end, space, mut seen, mut f)
+        mentions(d, t, at + 1, end, space, w == b"enum", mut seen, mut f)
     }
 }
+
+/// The full name of `name`, declared or written in the namespace `space`.
+priv fn within_space(space: str, name: str) -> str { if space.is_empty() { name.clone() } else { "$space.$name" } }
 
 /// Adds the plain names between tokens `from` and `to`, which a pattern or a list of parameters gives a value.
 priv fn bind_all(d: [u8], t: [Token], from: u64, to: u64, mut bound: Set<str>) {
@@ -196,25 +206,44 @@ priv fn bound_in(d: [u8], t: [Token], from: u64, to: u64) -> Set<str> {
     // The open brackets, each with whether it is round.
     let open: Vec<(u64, bool)> = []
     let last: Option<u64> = .None
+    // Between the `if` of a match arm and its `=>`.
+    let guard = false
     for i in from..to {
         let w = word(d, t, i)
         if t[i].kind == .Punct {
             if one_of(w, ["{", "(", "["]) { open.push((i, w == b"(")) }
             else if one_of(w, ["}", ")", "]"]) { last = if open.is_empty() { .None } else { .Some(open[open.len() - 1].0) }; if !open.is_empty() { open.truncate(open.len() - 1) } }
             else if w == b">" && word(d, t, i - 1) == b"=" && t[i - 1].end == t[i].start {
-                // `x =>`, `a, b =>` and `.Some(x) =>`.
-                let k = i - 1
-                if one_of(word(d, t, k - 1), [")", "}"]) { if last is .Some(o) { bind_all(d, t, o, k, mut bound) } }
-                else { while k > from && (is_kind(t, k - 1, .Ident) || word(d, t, k - 1) == b",") { k -= 1; bind_all(d, t, k, k + 1, mut bound) } }
+                if guard { guard = false; continue }
+                // `.Some(x) =>`, the `{ a, b =>` of a closure, and the `x =>` of an arm, which may follow the value of another arm.
+                let end = i - 1
+                if one_of(word(d, t, end - 1), [")", "}"]) { if last is .Some(o) { bind_all(d, t, o, end, mut bound) }; continue }
+                let k = end
+                while k > from && (is_kind(t, k - 1, .Ident) || word(d, t, k - 1) == b",") { k -= 1 }
+                bind_all(d, t, if k > 0 && word(d, t, k - 1) == b"{" { k } else { end - 1 }, end, mut bound)
             }
             continue
         }
         if t[i].kind != .Ident { continue }
+        // The guard of an arm stands on the line of its pattern, right after it.
+        if w == b"if" && i > from && t[i - 1].line == t[i].line {
+            if one_of(word(d, t, i - 1), [")", "}"]) { if last is .Some(o) { bind_all(d, t, o, i, mut bound); guard = true } }
+            else if t[i - 1].kind == .Ident && !one_of(word(d, t, i - 1), ["else", "return", "break"]) { bind_all(d, t, i - 1, i, mut bound); guard = true }
+            continue
+        }
         if w == b"let" || w == b"for" || w == b"is" {
             let k = i + 1
             while one_of(word(d, t, k), ["mut", "move"]) { k += 1 }
-            if word(d, t, k) == b"." { k += 2 } else if is_kind(t, k, .Ident) && w != b"is" { bind_all(d, t, k, k + 1, mut bound); continue }
-            if one_of(word(d, t, k), ["(", "{"]) { bind_all(d, t, k, closing(d, t, k, to), mut bound) }
+            // `.Some(x)`, `Shape.Dot(x)` and `Tree { files }` name a type before what they bind.
+            let first = k
+            if word(d, t, k) == b"." { k += 1 }
+            if is_kind(t, k, .Ident) { k = chain(d, t, k).1 }
+            let opens = word(d, t, k) == b"(" || word(d, t, k) == b"{"
+            if !opens { if w != b"is" { bind_all(d, t, first, k, mut bound) }; continue }
+            let end = closing(d, t, k, to)
+            // In `if x is .None { .. }` the braces are the block.
+            if w == b"is" && word(d, t, k) == b"{" && !one_of(word(d, t, end + 1), ["{", "&", "|"]) { continue }
+            bind_all(d, t, k, end, mut bound)
             continue
         }
         if !open.is_empty() && open[open.len() - 1].1 && word(d, t, i + 1) == b":" { bind_all(d, t, i, i + 1, mut bound) }
@@ -222,10 +251,16 @@ priv fn bound_in(d: [u8], t: [Token], from: u64, to: u64) -> Set<str> {
     bound
 }
 
-priv fn mentions(d: [u8], t: [Token], from: u64, to: u64, space: str, mut seen: Set<str>, mut f: Facts) {
+priv fn mentions(d: [u8], t: [Token], from: u64, to: u64, space: str, variants: bool, mut seen: Set<str>, mut f: Facts) {
     let bound = bound_in(d, t, from, to)
     let i = from
+    let depth: u64 = 0
     while i < to {
+        if t[i].kind == .Punct {
+            if one_of(word(d, t, i), ["{", "(", "["]) { depth += 1 } else if one_of(word(d, t, i), ["}", ")", "]"]) && depth > 0 { depth -= 1 }
+        }
+        // A variant of an enum is new, and only what it holds is a mention.
+        if variants && depth == 1 { i += 1; continue }
         // `.Some` is a part of something else, and `..old` is not.
         let member = i > 0 && word(d, t, i - 1) == b"." && !(i > 1 && word(d, t, i - 2) == b"." && t[i - 2].end == t[i - 1].start)
         if t[i].kind != .Ident || member { i += 1; continue }
@@ -247,7 +282,7 @@ priv fn declared(all: Map<str, Vec<u64>>, m: Mention) -> Option<(str, Vec<u64>)>
         let k = parts.len()
         while k > 0 {
             let name = std.text.join(parts.slice(0, k), ".")
-            let full = if own_space { "${m.space}.$name" } else { name.clone() }
+            let full = if own_space { within_space(m.space, name) } else { name.clone() }
             if all.get_cloned(full) is .Some(files) { return .Some((move name, move files)) }
             k -= 1
         }
@@ -319,6 +354,7 @@ priv fn blood_package(d: [u8]) -> (str, Vec<str>) {
     let outside: Vec<str> = []
     let depth: u64 = 0
     let dep = ""
+    let git = false
     for i in 0..t.len() {
         let w = word(d, t, i)
         if t[i].kind == .Punct { if w == b"{" { depth += 1 } else if w == b"}" && depth > 0 { depth -= 1 } }
@@ -326,8 +362,9 @@ priv fn blood_package(d: [u8]) -> (str, Vec<str>) {
         if w == b"name" && word(d, t, i + 1) == b":" && is_kind(t, i + 2, .Str) {
             if depth == 1 { name = literal(d, t[i + 2]) } else { dep = literal(d, t[i + 2]) }
         }
-        if w == b"Dep" { dep = "" }
-        if w == b"source" && word(d, t, i + 3) == b"Git" && !dep.is_empty() { outside.push(dep.clone()) }
+        if w == b"Dep" { dep = ""; git = false }
+        if w == b"source" && word(d, t, i + 3) == b"Git" { git = true }
+        if git && !dep.is_empty() { outside.push(move dep); dep = "" }
     }
     (name, outside)
 }
