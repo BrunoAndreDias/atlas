@@ -1,0 +1,333 @@
+/// Reads Blood. It has no imports: code names a thing by its namespace, or bare inside its own.
+/// So a file says what it declares and mentions, and the links come once every file is read.
+namespace atlas.code
+
+/// A dotted name in the code, as written in the namespace `space`.
+pub struct Mention { space: str, name: str, line: u64 }
+
+/// The front of a Blood package's name, so that it is never taken for a JavaScript package of the same name.
+priv const BLOOD: str = "blood:"
+
+priv fn blood_ident(b: u8) -> bool { is_ident(b) && b != '$' }
+
+/// Just past the `"` that closes the string at `at`, which may run over lines and hold code in `${ }`.
+priv fn blood_string_end(d: [u8], at: u64, to: u64) -> u64 {
+    let i = at + 1
+    while i < to {
+        if d[i] == '\\' { i += 2 } else if d[i] == '"' { return i + 1 } else if d[i] == '$' && i + 1 < to && d[i + 1] == '$' { i += 2 }
+        else if d[i] == '$' && i + 1 < to && d[i + 1] == '{' { i = blood_hole_end(d, i + 2, to) } else { i += 1 }
+    }
+    to
+}
+
+/// Just past the `}` that closes a hole whose code starts at `at`.
+priv fn blood_hole_end(d: [u8], at: u64, to: u64) -> u64 {
+    let depth: u64 = 1
+    let i = at
+    while i < to {
+        if d[i] == '"' { i = blood_string_end(d, i, to); continue }
+        if d[i] == '\'' { i = blood_char_end(d, i, to); continue }
+        if d[i] == '{' { depth += 1 } else if d[i] == '}' { depth -= 1 }
+        i += 1
+        if depth == 0 { return i }
+    }
+    to
+}
+
+/// Just past a character such as `'{'` or `'\''`.
+priv fn blood_char_end(d: [u8], at: u64, to: u64) -> u64 {
+    let i = if at + 1 < to && d[at + 1] == '\\' { at + 3 } else { at + 2 }
+    while i < to && i < at + 14 { if d[i] == '\'' { return i + 1 }; i += 1 }
+    at + 1
+}
+
+/// Just past the raw string whose first `#` or `"` is at `at`, or `.None` when none starts there.
+priv fn blood_raw_end(d: [u8], at: u64, to: u64) -> Option<u64> {
+    let i = at
+    while i < to && d[i] == '#' { i += 1 }
+    let marks = i - at
+    if i >= to || d[i] != '"' { return .None }
+    i += 1
+    while i < to {
+        if d[i] == '"' {
+            let k: u64 = 0
+            while k < marks && i + 1 + k < to && d[i + 1 + k] == '#' { k += 1 }
+            if k == marks { return .Some(i + 1 + marks) }
+        }
+        i += 1
+    }
+    .Some(to)
+}
+
+priv fn blood(d: [u8]) -> Vec<Token> {
+    let out: Vec<Token> = Vec.with_capacity(d.len() / 5 + 8)
+    blood_range(d, 0, d.len(), 1, mut out)
+    out
+}
+
+priv fn blood_range(d: [u8], from: u64, to: u64, first_line: u64, mut out: Vec<Token>) {
+    let i = from
+    let line = first_line
+    while i < to {
+        let b = d[i]
+        if b == '\n' { line += 1; i += 1; continue }
+        if b <= ' ' { i += 1; continue }
+        if b == '/' && i + 1 < to && d[i + 1] == '/' {
+            while i < to && d[i] != '\n' { i += 1 }
+            continue
+        }
+        let s = i
+        if blood_ident(b) {
+            while i < to && blood_ident(d[i]) { i += 1 }
+            let w = d[s..i]
+            let end: Option<u64> = if w == b"r" || w == b"br" { blood_raw_end(d, i, to) }
+                else if w == b"b" && i < to && d[i] == '"' { .Some(quoted_end(d, i, to) ?? to) }
+                else { .None }
+            if end is .Some(e) {
+                out.push(Token { kind: .Str, start: s, end: e, line })
+                while i < e { if d[i] == '\n' { line += 1 }; i += 1 }
+            } else { out.push(Token { kind: .Ident, start: s, end: i, line }) }
+            continue
+        }
+        if b == '\'' {
+            i = blood_char_end(d, i, to)
+            out.push(Token { kind: if i > s + 1 { .Str } else { .Punct }, start: s, end: i, line })
+            continue
+        }
+        if b == '"' {
+            let e = blood_string_end(d, i, to)
+            out.push(Token { kind: .Str, start: s, end: e, line })
+            i += 1
+            while i < e {
+                if d[i] == '\n' { line += 1; i += 1 } else if d[i] == '\\' || (d[i] == '$' && i + 1 < e && d[i + 1] == '$') { i += 2 }
+                else if d[i] == '$' && i + 1 < e && d[i + 1] == '{' {
+                    let h = blood_hole_end(d, i + 2, e)
+                    blood_range(d, i + 2, h - 1, line, mut out)
+                    while i < h { if d[i] == '\n' { line += 1 }; i += 1 }
+                } else if d[i] == '$' && i + 1 < e && is_ident_start(d[i + 1]) {
+                    let k = i + 1
+                    while k < e && blood_ident(d[k]) { k += 1 }
+                    out.push(Token { kind: .Ident, start: i + 1, end: k, line })
+                    i = k
+                } else { i += 1 }
+            }
+            i = e
+            continue
+        }
+        out.push(Token { kind: .Punct, start: i, end: i + 1, line })
+        i += 1
+    }
+}
+
+/// What the word that starts a declaration makes, as in `Symbol`.
+priv fn blood_kind(w: [u8]) -> Option<str> {
+    if w == b"fn" { return .Some("function") }
+    if w == b"const" || w == b"static" { return .Some("const") }
+    if one_of(w, ["struct", "enum", "trait", "type", "service", "layer"]) { .Some("type") } else { .None }
+}
+
+/// The dotted name that starts at token `i`, as in `atlas.code.Repo`, and the token after it.
+priv fn chain(d: [u8], t: [Token], i: u64) -> (str, u64) {
+    let out = own(word(d, t, i))
+    let k = i + 1
+    while word(d, t, k) == b"." && is_kind(t, k + 1, .Ident) && t[k].start == t[k - 1].end && t[k + 1].start == t[k].end {
+        out.push(".")
+        out.push(own(word(d, t, k + 1)))
+        k += 2
+    }
+    (out, k)
+}
+
+priv fn read_blood(d: [u8], t: [Token], mut f: Facts) {
+    // Where each top-level item starts.
+    let starts: Vec<u64> = []
+    let depth: u64 = 0
+    for i in 0..t.len() {
+        let w = word(d, t, i)
+        if t[i].kind == .Punct {
+            if one_of(w, ["{", "(", "["]) { depth += 1 } else if one_of(w, ["}", ")", "]"]) && depth > 0 { depth -= 1 }
+        } else if t[i].kind == .Ident && depth == 0 && !(i > 0 && word(d, t, i - 1) == b".") {
+            let named = (w == b"namespace" || blood_kind(w).is_some()) && is_kind(t, i + 1, .Ident)
+            if named || w == b"impl" || (w == b"test" && is_kind(t, i + 1, .Str)) { starts.push(i) }
+        }
+    }
+    let space = ""
+    let seen: Set<str> = Set.new()
+    for n in 0..starts.len() {
+        let at = starts[n]
+        let end = if n + 1 < starts.len() { starts[n + 1] } else { t.len() }
+        let w = word(d, t, at)
+        if w == b"namespace" { space = chain(d, t, at + 1).0; continue }
+        // Atlas does not read tests, also when they are beside the code.
+        if w == b"test" { continue }
+        if blood_kind(w) is .Some(kind) {
+            let name = chain(d, t, at + 1).0
+            let hidden = false
+            let back = at
+            while back > 0 && t[back - 1].kind == .Ident && one_of(word(d, t, back - 1), ["pub", "priv", "extern", "linear", "shareable"]) {
+                back -= 1
+                if word(d, t, back) == b"priv" { hidden = true }
+            }
+            f.declares.push("$space.$name")
+            f.symbols.push(Symbol { name, kind, line: t[at].line, exported: !hidden })
+        }
+        mentions(d, t, at + 1, end, space, mut seen, mut f)
+    }
+}
+
+/// Adds the plain names between tokens `from` and `to`, which a pattern or a list of parameters gives a value.
+priv fn bind_all(d: [u8], t: [Token], from: u64, to: u64, mut bound: Set<str>) {
+    for i in from..to { if is_kind(t, i, .Ident) && !(i > 0 && word(d, t, i - 1) == b".") { bound.insert(own(word(d, t, i))) } }
+}
+
+/// The token that closes the bracket at `open`, or `to`.
+priv fn closing(d: [u8], t: [Token], open: u64, to: u64) -> u64 {
+    let depth: u64 = 0
+    for i in open..to {
+        if t[i].kind != .Punct { continue }
+        if one_of(word(d, t, i), ["{", "(", "["]) { depth += 1 } else if one_of(word(d, t, i), ["}", ")", "]"]) { depth -= 1; if depth == 0 { return i } }
+    }
+    to
+}
+
+/// The names that hold a value somewhere in one item. A value can have the name of a function or a namespace, and then it is the value that is meant.
+priv fn bound_in(d: [u8], t: [Token], from: u64, to: u64) -> Set<str> {
+    let bound: Set<str> = Set.new()
+    // The open brackets, each with whether it is round.
+    let open: Vec<(u64, bool)> = []
+    let last: Option<u64> = .None
+    for i in from..to {
+        let w = word(d, t, i)
+        if t[i].kind == .Punct {
+            if one_of(w, ["{", "(", "["]) { open.push((i, w == b"(")) }
+            else if one_of(w, ["}", ")", "]"]) { last = if open.is_empty() { .None } else { .Some(open[open.len() - 1].0) }; if !open.is_empty() { open.truncate(open.len() - 1) } }
+            else if w == b">" && word(d, t, i - 1) == b"=" && t[i - 1].end == t[i].start {
+                // `x =>`, `a, b =>` and `.Some(x) =>`.
+                let k = i - 1
+                if one_of(word(d, t, k - 1), [")", "}"]) { if last is .Some(o) { bind_all(d, t, o, k, mut bound) } }
+                else { while k > from && (is_kind(t, k - 1, .Ident) || word(d, t, k - 1) == b",") { k -= 1; bind_all(d, t, k, k + 1, mut bound) } }
+            }
+            continue
+        }
+        if t[i].kind != .Ident { continue }
+        if w == b"let" || w == b"for" || w == b"is" {
+            let k = i + 1
+            while one_of(word(d, t, k), ["mut", "move"]) { k += 1 }
+            if word(d, t, k) == b"." { k += 2 } else if is_kind(t, k, .Ident) && w != b"is" { bind_all(d, t, k, k + 1, mut bound); continue }
+            if one_of(word(d, t, k), ["(", "{"]) { bind_all(d, t, k, closing(d, t, k, to), mut bound) }
+            continue
+        }
+        if !open.is_empty() && open[open.len() - 1].1 && word(d, t, i + 1) == b":" { bind_all(d, t, i, i + 1, mut bound) }
+    }
+    bound
+}
+
+priv fn mentions(d: [u8], t: [Token], from: u64, to: u64, space: str, mut seen: Set<str>, mut f: Facts) {
+    let bound = bound_in(d, t, from, to)
+    let i = from
+    while i < to {
+        // `.Some` is a part of something else, and `..old` is not.
+        let member = i > 0 && word(d, t, i - 1) == b"." && !(i > 1 && word(d, t, i - 2) == b"." && t[i - 2].end == t[i - 1].start)
+        if t[i].kind != .Ident || member { i += 1; continue }
+        let (name, next) = chain(d, t, i)
+        let low = !std.text.is_ascii_upper(name.byte(0))
+        let label = word(d, t, next) == b":" || word(d, t, i - 1) == b"fn"
+        if !(low && (label || bound.contains(name.split(".")[0]))) && seen.insert("$space $name") {
+            f.mentions.push(Mention { space: space.clone(), name, line: t[i].line })
+        }
+        i = next
+    }
+}
+
+/// Where a mention leads: the name as declared, with the files that declare it.
+priv fn declared(all: Map<str, Vec<u64>>, m: Mention) -> Option<(str, Vec<u64>)> {
+    let parts = m.name.split(".")
+    // `code.Repo.new` is `new` of a type, a type of `code`, or neither.
+    for own_space in [true, false] {
+        let k = parts.len()
+        while k > 0 {
+            let name = std.text.join(parts.slice(0, k), ".")
+            let full = if own_space { "${m.space}.$name" } else { name.clone() }
+            if all.get_cloned(full) is .Some(files) { return .Some((move name, move files)) }
+            k -= 1
+        }
+    }
+    .None
+}
+
+/// Of several files that declare one name, as two programs in one repository do, the one closest to `from`.
+priv fn closest(files: [File], from: u64, among: [u64]) -> u64 {
+    let a = files[from].path.split("/")
+    let best = among[0]
+    let most: u64 = 0
+    for x in among {
+        if x == from { return x }
+        let b = files[x].path.split("/")
+        let n: u64 = 0
+        while n + 1 < a.len() && n + 1 < b.len() && a[n] == b[n] { n += 1 }
+        if n > most { most = n; best = x }
+    }
+    best
+}
+
+/// The part of a dotted name that says what is meant, without the namespace: `Repo.new` of `atlas.code.Repo.new`.
+priv fn short(name: str) -> str {
+    let parts = name.split(".")
+    let k: u64 = 0
+    while k + 1 < parts.len() && !(!parts[k].is_empty() && std.text.is_ascii_upper(parts[k].byte(0))) { k += 1 }
+    std.text.join(parts.slice(k, parts.len()), ".")
+}
+
+/// Turns what the Blood files mention into imports. The `spec` of one is the path of the file it leads to,
+/// or `blood:shop/cart` for the namespace `shop.cart` of a package in `outside`, which another repository may publish.
+priv fn bind_names(mut repo: Repo, outside: [str]) {
+    let all: Map<str, Vec<u64>> = Map.new()
+    for i in 0..repo.files.len() {
+        for name in repo.files[i].facts.declares {
+            let at = all.get_cloned(name) ?? []
+            if !at.contains(i) { at.push(i) }
+            all.insert(name.clone(), move at)
+        }
+    }
+    for k in 0..repo.files.len() {
+        let found: Vec<Import> = []
+        for m in repo.files[k].facts.mentions {
+            let (spec, name) = if declared(all, m) is .Some(hit) {
+                let at = closest(repo.files, k, hit.1)
+                if at == k { continue }
+                (repo.files[at].path.clone(), short(hit.0))
+            } else {
+                if !outside.any({ p => m.name.starts_with("$p.") }) { continue }
+                let name = short(m.name)
+                let space = m.name[0..m.name.len() - name.len() - 1].clone()
+                ("$BLOOD${space.replace(".", "/")}", name)
+            }
+            let known: Option<u64> = .None
+            for i in 0..found.len() { if found[i].spec == spec { known = .Some(i) } }
+            if known is .Some(i) { if !found[i].names.contains(name) { found[i].names.push(move name) } }
+            else { found.push(Import { spec, names: [move name], line: m.line, used: m.line }) }
+        }
+        for x in move found { repo.files[k].facts.imports.push(move x) }
+    }
+}
+
+/// The name of the package that a `package.blood` describes, and the packages it takes from another repository.
+/// Those that come with Blood itself are left out.
+priv fn blood_package(d: [u8]) -> (str, Vec<str>) {
+    let t = blood(d)
+    let name = ""
+    let outside: Vec<str> = []
+    let depth: u64 = 0
+    let dep = ""
+    for i in 0..t.len() {
+        let w = word(d, t, i)
+        if t[i].kind == .Punct { if w == b"{" { depth += 1 } else if w == b"}" && depth > 0 { depth -= 1 } }
+        if t[i].kind != .Ident { continue }
+        if w == b"name" && word(d, t, i + 1) == b":" && is_kind(t, i + 2, .Str) {
+            if depth == 1 { name = literal(d, t[i + 2]) } else { dep = literal(d, t[i + 2]) }
+        }
+        if w == b"Dep" { dep = "" }
+        if w == b"source" && word(d, t, i + 3) == b"Git" && !dep.is_empty() { outside.push(dep.clone()) }
+    }
+    (name, outside)
+}

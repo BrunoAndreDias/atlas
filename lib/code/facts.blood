@@ -2,7 +2,7 @@
 namespace atlas.code
 
 @derive(Copy, Eq)
-priv enum Lang { Script, Python }
+priv enum Lang { Script, Python, Blood }
 
 /// `used` is the first line that builds or calls what was imported, 0 when none is sure to.
 /// `passes` when it only hands on what it names, as `export { a } from "x"` does.
@@ -35,6 +35,9 @@ pub struct Facts {
     loads: Vec<Load> = []
     /// The outside addresses other files can import from this one.
     offers: Vec<Named> = []
+    /// What a Blood file declares, with its namespace, and the names it uses.
+    declares: Vec<str> = []
+    mentions: Vec<Mention> = []
     lines: u64 = 0
 }
 
@@ -46,6 +49,7 @@ priv fn facts_with(lang: Lang, src: [u8], given: [Named]) -> Facts {
     match lang {
         .Script => { let toks = js(src); script(src, toks, mut f); follow(src, toks, false, given, mut f) }
         .Python => { let toks = python(src); read_python(src, toks, mut f); follow(src, toks, true, given, mut f) }
+        .Blood => read_blood(src, blood(src), mut f)
     }
     for b in src { if b == '\n' { f.lines += 1 } }
     f
