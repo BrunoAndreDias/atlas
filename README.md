@@ -21,6 +21,8 @@ blood build atlas.main --release -o ./atlas
 ./atlas
 ```
 
+"Add project" at the top of the window does the same as `./atlas add`: pick one or more folders.
+
 Point at a repository on the overview to see its ways out: for each outside service, the steps the code takes from a screen or entry file to the file that reaches it. A plain website does not count as a way out, and test files are not read.
 
 Click a repository with a way out and it opens cut open: only the boxes on those steps, with the box that reaches a service showing its files. "See all boxes" shows the whole map. A repository with no way out opens its whole map at once.
@@ -29,7 +31,7 @@ Click a tile to go from all repositories to one, then to a box and its files. Sc
 
 In a repository, each box sits left of the boxes it uses, and light runs from the box that uses to the box it uses, more of it where more names are used. An amber line joins two boxes that use each other. Links that a longer path already shows are hidden until you point at a box.
 
-Click a file and choose "If this changes" to light every file that imports or requests it, directly or through other files. The file stays lit when you go out to the repository. Esc clears it. Atlas does not read test files and can miss a link, so a box without light may still depend on the file.
+Click a file and choose "If this changes" to light every file that uses it, directly or through other files. The file stays lit when you go out to the repository. Esc clears it. Atlas does not read test files and can miss a link, so a box without light may still depend on the file.
 
 The window is dark. The button at the top right switches to light, and Atlas remembers the choice.
 

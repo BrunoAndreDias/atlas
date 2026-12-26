@@ -35,6 +35,10 @@ priv struct State {
     /// The screen a zoom is taking an open search away from, while the map is on its way.
     leaving: Option<atlas.map.Place> = .None
     query: str = ""
+    /// The reader asked for a project. Whoever runs the window lets them pick a folder and answers with `Picked`.
+    picking: bool = false
+    /// Why a picked folder is not on the map. It stays until the reader does something else.
+    notice: str = ""
     /// Seconds since the code was read or found unchanged.
     age: u64 = 0
     /// Seconds since the reader did something.
@@ -69,6 +73,10 @@ pub enum Msg {
     Tick
     Watch
     Rescan
+    /// Pick a folder to put on the map.
+    Add
+    /// The folders picked, none when the reader changed their mind.
+    Picked { folders: Vec<str> }
     /// What the file is.
     About
     /// What depends on the file at `path`, if `repo` is still open.
@@ -281,6 +289,47 @@ priv fn point_again(mut s: State, id: str, service: str) {
     for i in 0..s.nav.repos[r].ways.len() { if s.nav.repos[r].ways[i].service == service { s.route = .Some(i) } }
 }
 
+/// Puts the picked folders on the map and opens the project, or the overview when there are several.
+priv fn add(mut s: State, folders: [str]) needs { std.sys.Fs, std.tasks.Tasks } {
+    let names: Vec<str> = []
+    let refused: Vec<str> = []
+    for folder in folders {
+        match added(s.home, folder) { .Ok(name) => names.push(move name), .Err(why) => refused.push(move why) }
+    }
+    s.notice = std.text.join(refused, "\n")
+    // An open search would lie over the notice.
+    if !folders.is_empty() { close_search(mut s) }
+    if names.is_empty() { return }
+    s.stamp = atlas.store.stamp(s.home)
+    s.age = 0
+    refresh(mut s)
+    if names.len() == 1 { s.nav.show(atlas.map.front(s.nav.repos, names[0]), .None); return }
+    // The whole overview, not the neighbours of the project that was open, so that the new ones are in sight.
+    s.nav.show(.World, .None)
+    s.nav.fit()
+    s.pointed = ""
+}
+
+/// The name `folder` has on the map from now on, or why it cannot be there.
+priv fn added(home: str, folder: str) -> Result<str, str> needs { std.sys.Fs, std.tasks.Tasks } {
+    let root = std.path.normalize(folder)
+    let name = atlas.code.name_of(root)
+    for p in atlas.store.places(home) {
+        if atlas.store.same(p.root, root) { return .Ok(p.name) }
+        if atlas.store.same(p.name, name) { return .Err("$name was not added: another project on the map has that name.") }
+    }
+    // The window has no way to take a project off the map, so a folder picked by mistake stays out.
+    let empty = try { atlas.code.read(root)?.sources.is_empty() } catch { std.sys.IoError { .. } => { return .Err("$name was not added: Atlas cannot read that folder.") } }
+    if empty { return .Err("$name was not added: it has no code that Atlas reads.") }
+    let saved = try { atlas.store.add(home, root)? } catch { std.sys.IoError { .. } => .None }
+    if saved is .Some(n) { .Ok(n) } else { .Err("$name was not added: Atlas could not save its list of projects.") }
+}
+
+/// Whether the reader did something, rather than only moved the pointer.
+priv fn deliberate(m: Msg) -> bool {
+    match m { .Move { .. } | .Leave | .PointRoute { .. } | .Point { .. } => false, _ => true }
+}
+
 priv fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, std.tasks.Tasks } {
     let moves = s.nav.moves()
     land(mut s)
@@ -300,7 +349,13 @@ priv fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, s
                 if edited || atlas.store.code_stamp(s.home) != s.code { refresh(mut s) }
             }
         }
-        other => { s.idle = 0; act(mut s, move other, mut c) }
+        other => {
+            s.idle = 0
+            let told = !s.notice.is_empty()
+            if deliberate(other) { s.notice = "" }
+            // Escape closes the notice before anything on the map.
+            if !(told && other is .Back) { act(mut s, move other, mut c) }
+        }
     }
     follow(mut s)
     if s.nav.moves() != moves { c.after(std.time.millis(s.nav.wait_ms() ?? 1), .Tick) }
@@ -381,6 +436,9 @@ priv fn act(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) needs { std.sys.Fs, 
         .Theme => { s.light = !s.light; atlas.store.keep_theme(s.home, s.light) }
         // While the map moves this waits, as `Watch` does.
         .Rescan => { if s.nav.wait_ms().is_some() { s.stamp = "" } else { refresh(mut s) } }
+        // The Mac's folder window holds everything up while it is open, so it opens after this message is done. The tick brings the window round at once.
+        .Add => { s.picking = true; c.after(std.time.millis(1), .Tick) }
+        .Picked { folders } => add(mut s, folders)
         .About => { if s.chosen is .Some(file) && chose(s) { let path = file.path.clone(); choose(mut s, repo_of(s), path, false) } }
         .Changes { repo, path } => { if repo == repo_of(s) { choose(mut s, repo, path, true) } }
         .Find => { s.searching = true; s.query = ""; s.leaving = .None; c.focus(ui.key("root").child("find-layer").child("find-box").child("find")) }

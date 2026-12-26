@@ -3,7 +3,7 @@ see 135%
 key -
 key 0
 see 100%
-icon plus
+icon plus #2
 see 135%
 icon viewfinder
 see 100%
@@ -35,7 +35,11 @@ shot light.png
 size 900 600
 see Overview
 shot small.png
+# So narrow, the line about the screen gives way to the buttons.
+gone How everything connects
 click shop-web #1
+see Checkout
+size 1440 900
 see How shop-web works
 key -
 see How everything connects

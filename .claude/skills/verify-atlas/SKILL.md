@@ -47,13 +47,14 @@ Each drive gets its own map folder and its own copy of two sample repositories, 
 |---|---|
 | `tile NAME` | Clicks a name drawn on the map: a repository, a box, a file, a service |
 | `click LABEL` | Clicks any other text: a tab, a button, a search result |
-| `icon SYMBOL` | Clicks an icon by its SF Symbol: `plus`, `minus`, `viewfinder` (fit), `arrow.up.left` (out of a box) |
+| `icon SYMBOL` | Clicks an icon by its SF Symbol: `plus #2` (zoom in, after the one of Add project), `minus`, `viewfinder` (fit), `arrow.up.left` (out of a box) |
 | `at X Y` | Clicks a point of the 1440 x 900 window |
 | `point NAME` | Moves the pointer to a tile |
 | `key NAME` | `escape` `enter` `backspace` `up` `down` `left` `right`, `shift+left`, or one character |
 | `type TEXT` | Types into the focused field |
 | `wheel DY [TIMES]` | Scrolls at the pointer. Negative zooms in |
 | `drag DX DY` | Presses at the pointer and pulls |
+| `folders PATH...` | Sets what the Mac's folder window answers the next time `Add project` opens it. No path: closed without picking |
 | `see TEXT`, `gone TEXT` | Fails unless the text is, or is not, on screen |
 | `text` | Prints every text and icon on screen with its place. Start here when a step finds nothing |
 | `shot FILE` | Saves a PNG in the drive's folder |
@@ -70,7 +71,7 @@ The first failed step ends the drive with exit code 1. A name that is on screen 
 - for something saved (notes, theme), also shows the file in `RUN_DIR/<drive>/home`;
 - for a change of looks, has the same steps on `origin/main` as the before picture. From a commit older than `atlas drive`, there is none.
 
-Not covered, so report it as unverified: how smooth a movement looks, the title bar, full screen, and trackpad gestures.
+Not covered, so report it as unverified: the Mac's folder window, how smooth a movement looks, the title bar, full screen, and trackpad gestures.
 
 ## Cleanup
 

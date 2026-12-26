@@ -56,14 +56,22 @@ priv fn header(mut v: ui.View<Msg>, l: Look, s: State) {
     let bar = v.style(ui.Style { bg: .Some(l.paper), border: .Some(l.line), border_w: 0.0 })
     let button = v.style(ui.Style { hover_bg: .Some(l.hover), radius: 8.0 })
     let left: f32 = if s.buttons { BUTTONS } else { 32.0 }
+    let at = match s.nav.place() { .World => "How everything connects", .Out { repo } => "How $repo works", .Repo { repo } => "How $repo works", .Inside { repo, .. } => "How $repo works" }
+    let buttons = [("plus", "Add project"), ("magnifyingglass", "Search"), ("book", "Field notes"), ("arrow.clockwise", "Read code again"), (if s.light { "moon" } else { "sun.max" }, if s.light { "Dark" } else { "Light" })]
+    // A narrow window gives up the line about the screen first, and then the space around the buttons.
+    let font = ui.Font.sized(14.0, ui.FACE_SEMIBOLD)
+    let need = left + 32.0 + 26.0 + 12.0 + v.measure_text("Atlas", ui.Font.sized(20.0, ui.FACE_BOLD)) + 12.0
+    for b in buttons { need += 12.0 + 16.0 + 7.0 + 22.0 + v.measure_text(b.1, font) }
+    let place = need + 12.0 + v.measure_text(at, font) <= v.width()
+    let pad: f32 = if need <= v.width() { 11.0 } else { 5.0 }
     v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: HEAD }, gap: 12.0, align: .Center, pad: ui.Insets { left, top: 0.0, right: 32.0, bottom: 0.0 }, style: bar }) { mut v =>
         v.icon("logo", "square.stack.3d.up.fill", ui.Size { w: 26.0, h: 26.0 }, ui.IconSpec { pt_size: 21.0, weight: 2u8, tint: .Color { color: l.ink } })
         v.text("brand", "Atlas", brand)
-        v.text("where", match s.nav.place() { .World => "How everything connects", .Out { repo } => "How $repo works", .Repo { repo } => "How $repo works", .Inside { repo, .. } => "How $repo works" }, sub)
+        if place { v.text("where", at, sub) }
         v.row("gap", ui.Box { w: .Fill }) { mut _v => }
-        for b in [("magnifyingglass", "Search"), ("book", "Field notes"), ("arrow.clockwise", "Read code again"), (if s.light { "moon" } else { "sun.max" }, if s.light { "Dark" } else { "Light" })] {
-            v.row(b.1, ui.Box { w: .Hug, h: .Hug, gap: 7.0, align: .Center, pad: ui.Insets.xy(11.0, 7.0), style: button }) { mut v =>
-                v.on_click(if b.1 == "Search" { Msg.Find } else if b.1 == "Field notes" { Msg.Notes } else if b.1 == "Read code again" { Msg.Rescan } else { Msg.Theme })
+        for b in buttons {
+            v.row(b.1, ui.Box { w: .Hug, h: .Hug, gap: 7.0, align: .Center, pad: ui.Insets.xy(pad, 7.0), style: button }) { mut v =>
+                v.on_click(if b.1 == "Add project" { Msg.Add } else if b.1 == "Search" { Msg.Find } else if b.1 == "Field notes" { Msg.Notes } else if b.1 == "Read code again" { Msg.Rescan } else { Msg.Theme })
                 v.icon("i", b.0, ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { pt_size: 13.0, weight: 1u8, tint: .Color { color: l.ink } })
                 v.text("t", b.1, sub)
             }
@@ -87,6 +95,7 @@ priv fn stage(mut v: ui.View<Msg>, l: Look, s: State, w: f32, h: f32) {
         corner(mut v, l, s, shown.camera.z, w, h)
         if open > 0.01 { notes(mut v, l, s, full + (SIDE + 40.0) * (1.0 - open), h) }
         if s.nav.repos.is_empty() { empty(mut v, l) }
+        if !s.notice.is_empty() { notice(mut v, l, s.notice, w) }
     }
     v.on_input(|move ev| {
         let x = ev.x
@@ -1080,7 +1089,7 @@ priv fn footer(mut v: ui.View<Msg>, l: Look, s: State) {
         if s.hover is .Some(i) && i < s.nav.scene().tiles.len() { first = ties(s.nav.scene(), i); second = s.nav.scene().tiles[i].sub.clone() }
         else if s.chosen is .Some(c) && lit(s) {
             let n = c.reach.total
-            first = if n == 0 { "No file imports or requests ${atlas.map.short(c.path)}." } else if n == 1 { "1 file depends on ${atlas.map.short(c.path)}." } else { "$n files depend on ${atlas.map.short(c.path)}." }
+            first = if n == 0 { "No file uses ${atlas.map.short(c.path)}." } else if n == 1 { "1 file depends on ${atlas.map.short(c.path)}." } else { "$n files depend on ${atlas.map.short(c.path)}." }
             second = if n == 0 { "The map cannot see every link." } else { "A solid line uses it directly. A dashed line goes through other files." }
         }
         v.text("a", first, strong)
@@ -1110,11 +1119,31 @@ priv fn find(mut v: ui.View<Msg>, l: Look, s: State, w: f32) {
     }
 }
 
+/// Says under the tabs why projects were not added, a line for each.
+priv fn notice(mut v: ui.View<Msg>, l: Look, text: str, w: f32) {
+    let shell = pill(mut v, l)
+    let ink = type_of(mut v, 13.0, ui.FACE_SEMIBOLD, l.ink)
+    let font = ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+    let wide: f32 = 0.0
+    for line in text.lines() { wide = std.num.max(wide, v.measure_text(line, font) + 1.0) }
+    // The margins, the padding, the icon and the space after it.
+    let room = std.num.min(wide, w - 64.0 - 26.0 - 24.0)
+    v.row("notice-layer", ui.Box { w: .Fixed { pt: w }, h: .Hug, pad: ui.Insets { left: 32.0, top: 60.0, right: 32.0, bottom: 0.0 } }) { mut v =>
+        v.row("notice", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets.xy(13.0, 11.0), style: shell }) { mut v =>
+            v.icon("i", "exclamationmark.triangle", ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { pt_size: 13.0, weight: 1u8, tint: .Color { color: l.tint(MUTUAL, 1.0) } })
+            v.col("lines", ui.Box { w: .Hug, h: .Hug, gap: 4.0 }) { mut v =>
+                let i: u64 = 0
+                for line in text.lines() { v.text_box("line$i", line, .Fixed { pt: room }, .Hug, ink); i += 1 }
+            }
+        }
+    }
+}
+
 priv fn empty(mut v: ui.View<Msg>, l: Look) {
     let strong = type_of(mut v, 18.0, ui.FACE_BOLD, l.ink)
     let body = type_of(mut v, 14.0, ui.FACE_REGULAR, l.soft)
     v.col("empty", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
         v.text("a", "No repositories on the map yet", strong)
-        v.text("b", "Run  atlas add ~/code/my-repo  or ask your agent to add one.", body)
+        v.text("b", "Click Add project at the top right, or ask your agent to add one.", body)
     }
 }
