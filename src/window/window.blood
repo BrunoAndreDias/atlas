@@ -25,8 +25,14 @@ priv fn post_frame(mut r: ui.app.Runner<ui.app.Main, Msg>, last: u64) -> u64 nee
     now
 }
 
+/// The project folders the reader picks in the Mac's own folder window. None when they close it.
+priv fn pick_folders() -> Vec<str> needs { ui.desktop.Host } {
+    let ask = ui.desktop.OpenFileOptions { title: .Some("Add projects to Atlas"), prompt: .Some("Add"), can_choose_files: false, can_choose_directories: true, allows_multiple: true }
+    try { ui.desktop.open_files(ask)? ?? [] } catch { _ => [] }
+}
+
 /// Runs until the window closes. With a `picture` path it draws without showing a window, saves one image and stops.
-pub fn open(home: str, start: atlas.map.Place, picture: str, move first: Vec<Msg>) -> u8 needs { ui.WindowHost, std.sys.Fs, std.tasks.Tasks } {
+pub fn open(home: str, start: atlas.map.Place, picture: str, move first: Vec<Msg>) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.tasks.Tasks } {
     let s = begin(home, picture.is_empty())
     let r = if picture.is_empty() { ui.app.Runner.open<ui.app.Main, Msg>() } else { ui.app.Runner.open_headless<ui.app.Main, Msg>() }
     defer r.close()
@@ -47,7 +53,13 @@ pub fn open(home: str, start: atlas.map.Place, picture: str, move first: Vec<Msg
         |s, mut sh| sh.window_with(ui.app.MAIN, "Atlas", spec(s.light)),
         |_id, s, mut v| draw(s, mut v),
         |mut s, move m, mut c| { s.nav.now = std.perf.now_ns(); on(mut s, move m, mut c) }) {
-        if picture.is_empty() { continue }
+        if picture.is_empty() {
+            if s.picking {
+                s.picking = false
+                let _ = r.send(mut s, ui.app.MAIN, Msg.Picked { folders: pick_folders() }, |mut s, move m, mut c| { s.nav.now = std.perf.now_ns(); on(mut s, move m, mut c) })
+            }
+            continue
+        }
         ticked = post_frame(mut r, ticked)
         if s.nav.wait_ms().is_some() { quiet = std.perf.now_ns() }
         if std.perf.now_ns() - quiet > STILL {

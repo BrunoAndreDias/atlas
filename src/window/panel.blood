@@ -204,7 +204,7 @@ priv fn file(mut out: Vec<Line>, r: atlas.code.Repo, f: u64) {
 priv fn changes(mut out: Vec<Line>, r: atlas.code.Repo, x: atlas.map.Reach) {
     if x.total == 0 {
         put(mut out, .Sub, "", "")
-        put(mut out, .Note, "No file imports or requests it in this repository. Test files are not read.", "")
+        put(mut out, .Note, "No file uses it in this repository. Test files are not read.", "")
         return
     }
     put(mut out, .Total, "${x.total}", if x.total == 1 { "file depends on it" } else { "files depend on it" })

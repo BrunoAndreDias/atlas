@@ -5,6 +5,7 @@ What a reader can do in Atlas and how to prove it. Every step runs through `scri
 A file with a flow names it: run it with `scripts/flows.sh "$RUN_DIR" <name>`. When a change alters what a flow expects, change the flow in the same pull request.
 
 - [Overview](overview.md): repositories, the calls between them, pointing at one
+- [Add project](add-project.md): picking a folder to put on the map
 - [Repository](repository.md): cut open to its ways out, or all its boxes
 - [File](file.md): what a file is, and what depends on it
 - [Search](search.md): finding a box, a file or a repository

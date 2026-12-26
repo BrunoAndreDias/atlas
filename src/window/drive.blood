@@ -1,7 +1,7 @@
 /// Drives the real window without showing it, for `.claude/skills/verify-atlas`. Clicks, keys and the wheel go through the queue the Mac fills, and what is on screen is read from the drawn frame.
 namespace atlas.window
 
-priv const HELP: str = "one step per line:\n  tile NAME | click LABEL | icon SYMBOL | at X Y    click it, NAME #2 for the second of that name\n  point NAME                move the pointer to a tile\n  key NAME                  escape enter up down left right, shift+left, or one character\n  type TEXT                 type into the focused field\n  wheel DY [TIMES]          scroll at the pointer, negative zooms in\n  drag DX DY                press at the pointer and pull\n  see TEXT | gone TEXT      fail unless TEXT is, or is not, on screen\n  shot FILE                 save a PNG\n  text                      print what is on screen\n  size W H | wait MS\n"
+priv const HELP: str = "one step per line:\n  tile NAME | click LABEL | icon SYMBOL | at X Y    click it, NAME #2 for the second of that name\n  point NAME                move the pointer to a tile\n  key NAME                  escape enter up down left right, shift+left, or one character\n  type TEXT                 type into the focused field\n  wheel DY [TIMES]          scroll at the pointer, negative zooms in\n  drag DX DY                press at the pointer and pull\n  folders PATH...           what the next folder window answers, nothing is none picked\n  see TEXT | gone TEXT      fail unless TEXT is, or is not, on screen\n  shot FILE                 save a PNG\n  text                      print what is on screen\n  size W H | wait MS\n"
 
 priv const MS: u64 = 1_000_000
 /// Fainter than what the map fades, which can still be read and clicked.
@@ -58,9 +58,15 @@ priv struct Driver {
     x: f32 = 0.0
     y: f32 = 0.0
     ticked: u64 = 0
+    /// Stands in for the Mac's folder window, which would show on the reader's screen.
+    folders: Vec<str> = []
 }
 
 priv fn Driver.turn(mut d: Driver) -> bool needs { ui.WindowHost, std.sys.Fs, std.tasks.Tasks } {
+    if d.s.picking {
+        d.s.picking = false
+        d.tell(.Picked { folders: std.mem.take(mut d.folders) })
+    }
     d.ticked = post_frame(mut d.r, d.ticked)
     d.r.next(mut d.s,
         |s, mut sh| sh.window_with(ui.app.MAIN, "Atlas", spec(s.light)),
@@ -172,7 +178,7 @@ priv fn Driver.word(mut d: Driver, given: str, drawn: bool) -> Result<(f32, f32)
     only(spots, name, nth)
 }
 
-priv fn Driver.step(mut d: Driver, line: str) -> Result<str, str> needs { ui.WindowHost, std.sys.Fs, std.tasks.Tasks } {
+priv fn Driver.step(mut d: Driver, line: str) -> Result<str, str> needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.tasks.Tasks } {
     let (verb, rest) = split(line)
     match verb {
         "tile" => { let (x, y) = d.word(rest, true)?; d.click(x, y)? }
@@ -209,6 +215,7 @@ priv fn Driver.step(mut d: Driver, line: str) -> Result<str, str> needs { ui.Win
             d.post(ui.engine.EV_UP, 0u32, (d.x * 16.0).to_i32(), (d.y * 16.0).to_i32())?
             d.settle(0)?
         }
+        "folders" => { d.folders = []; for f in rest.split(" ") { if !f.is_empty() { d.folders.push(if f.starts_with("/") { f.clone() } else { "${std.sys.Env.var("PWD") ?? ""}/$f" }) } } }
         "see" | "gone" => {
             let found = false
             for w in d.screen().words { if w.text.contains(rest) || same(w.text, rest) { found = true } }

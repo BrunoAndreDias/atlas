@@ -1127,3 +1127,60 @@ test "every 30 seconds the code is read again only when a file changed, and `r` 
         assert s.nav.repos[0].tests == 0
     }
 }
+
+/// A map with `/r/one` on it, and the folders a reader could pick next to it.
+priv fn picking() -> State needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    for d in ["/r/one", "/r/two", "/r/three", "/other/one", "/r/papers"] { std.sys.Fs.make_dir_all(d)? }
+    for d in ["/r/one", "/r/two", "/r/three", "/other/one"] { std.sys.write_text("$d/a.ts", "export const a = 1")? }
+    std.sys.write_text("/r/papers/a.txt", "words")?
+    assert atlas.store.add("/h", "/r/one")?.is_some()
+    let s = State { home: "/h", stamp: atlas.store.stamp("/h") }
+    load(mut s)
+    show(mut s, .World, .None)
+    settle(mut s)
+    s
+}
+test "Add project asks for a folder, and the one picked opens" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let s = picking()?
+        tell(mut s, .Add)
+        assert s.picking
+        tell(mut s, .Picked { folders: ["/r/two"] })
+        assert repo_of(s) == "two" && s.notice.is_empty() && s.nav.repos.len() == 2
+        std.test.assert_eq("saved", std.sys.Fs.read_text("/h/repos")?, "/r/one\n/r/two\n")
+        // The window does not take its own change for an agent's.
+        assert s.stamp == atlas.store.stamp("/h")
+        // One that is there already only opens.
+        tell(mut s, .Picked { folders: ["/r/one"] })
+        assert repo_of(s) == "one" && s.nav.repos.len() == 2
+    }
+}
+test "several picked projects show on the overview, and closing the folder window changes nothing" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let s = picking()?
+        show(mut s, .Repo { repo: "one" }, .None)
+        settle(mut s)
+        tell(mut s, .Picked { folders: [] })
+        assert repo_of(s) == "one" && s.nav.repos.len() == 1 && s.notice.is_empty()
+        tell(mut s, .Picked { folders: ["/r/two", "/r/three"] })
+        assert s.nav.place() is .World && s.nav.repos.len() == 3
+    }
+}
+test "a folder that cannot be added says why and stays off the map" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let s = picking()?
+        show(mut s, .Repo { repo: "one" }, .None)
+        settle(mut s)
+        tell(mut s, .Picked { folders: ["/other/one", "/r/papers"] })
+        std.test.assert_eq("notice", s.notice, "one was not added: another project on the map has that name. papers was not added: it has no code that Atlas reads.")
+        std.test.assert_eq("saved", std.sys.Fs.read_text("/h/repos")?, "/r/one\n")
+        // Pointing at things keeps it, and Escape closes it before it leaves the screen.
+        tell(mut s, .Leave)
+        assert !s.notice.is_empty()
+        tell(mut s, .Back)
+        assert s.notice.is_empty() && repo_of(s) == "one"
+        // The others picked with it are still added.
+        tell(mut s, .Picked { folders: ["/r/papers", "/r/two"] })
+        assert repo_of(s) == "two" && s.notice.starts_with("papers")
+    }
+}

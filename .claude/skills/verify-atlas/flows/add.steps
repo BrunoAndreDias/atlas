@@ -1,0 +1,30 @@
+# The folder window itself is the Mac's and never opens here: `folders` is its answer.
+see 3 files · 3 boxes
+click Add project
+see How everything connects
+gone was not added
+folders code/shop-web/src/cart
+click Add project
+see How cart works
+shot added.png
+click Overview
+see cart
+folders home
+click Add project
+see home was not added: it has no code that Atlas reads.
+shot refused.png
+key escape
+gone was not added
+folders code/shop-web/src/cart
+click Add project
+see How cart works
+folders code/shop-web/src/checkout code/shop-api/src/store
+click Add project
+see How everything connects
+see checkout
+see store
+size 820 560
+see Add project
+gone How everything connects
+see Light
+shot narrow.png
