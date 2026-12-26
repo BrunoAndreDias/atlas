@@ -1,6 +1,7 @@
 This is a Blood package (`package.blood` + `.blood` files).
 Run `blood guide` for syntax/laws, `blood guide std` for typed stdlib signatures, and `blood guide list` for all topics.
 Run `blood check` and `blood test` after edits (both auto-sync disk).
+To release, set the new version in `package.blood`, `lib/package.blood`, `src/agent/mcp.blood` and the README's `tag:`, merge, then run `gh release create vX.Y.Z --target main --generate-notes`. While Atlas is `0.x`, raise the middle number when a `lib/` function, a command, an MCP tool, the notes format or the Blood version changes in a way that breaks users, and the last number for anything else. Never move a published tag.
 Verify a change to the window with `.claude/skills/verify-atlas`. It drives a window that is never shown: do not open `./atlas` or bring it to the front to test it.
 
 Each folder under `lib/` and `src/` is one namespace and one deep module.

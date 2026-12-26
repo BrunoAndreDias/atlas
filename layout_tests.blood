@@ -287,3 +287,21 @@ test "the package other projects depend on stays in lib and needs only files and
     ]
     std.test.assert_eq("found", std.text.join(problems(files), "\n"), "src/map/b.blood: map belongs in lib\nlib/code/a.blood: needs std.sys.Env, which `lib/package.blood` does not ask for\nlib/code/a.blood: lib may not use ui")
 }
+/// The text between `before` and the next quote or backslash. Empty when `before` is missing.
+priv fn quoted_after(text: str, before: str) -> str {
+    let at = try { text.find_from(before, 0)? } catch { std.NotFound => return "" }
+    let d = std.bytes.of_str(text)
+    let from = at + before.len()
+    let end = from
+    while end < d.len() && d[end] != '"' && d[end] != '\\' { end += 1 }
+    text[from..end].clone()
+}
+test "the app, the package, the MCP server and the README give one version" {
+    provide { std.sys.Host } {
+        let app = quoted_after(std.sys.Fs.read_text("package.blood")?, "version: \"")
+        assert !app.is_empty()
+        std.test.assert_eq("lib/package.blood", quoted_after(std.sys.Fs.read_text("lib/package.blood")?, "version: \""), app)
+        std.test.assert_eq("src/agent/mcp.blood", quoted_after(std.sys.Fs.read_text("src/agent/mcp.blood")?, "\\\"version\\\":\\\""), app)
+        std.test.assert_eq("README.md", quoted_after(std.sys.Fs.read_text("README.md")?, "tag: \"v"), app)
+    }
+}

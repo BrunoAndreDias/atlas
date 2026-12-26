@@ -6,7 +6,7 @@ A Mac app that draws how your repositories work and how they call each other. It
 
 ## Build
 
-Blood 0.0.22 is a pre-alpha release, so a newer version may not compile this code.
+Atlas is built with Blood 0.0.22, a pre-alpha release. `workspace.blood` pins that version, and `blood` downloads it if you have another one.
 
 ```sh
 git clone https://github.com/BrunoAndreDias/atlas.git
@@ -76,11 +76,11 @@ A link between two repositories needs a route or package name written in the cod
 
 ## Use it in another Blood project
 
-The code that reads repositories is a package of its own, in `lib/`. It brings no window and needs only to read files and run tasks. Add it to your `package.blood` with the commit you want, then run `blood pkg lock`:
+The code that reads repositories is a package of its own, in `lib/`. It brings no window and needs only to read files and run tasks. Add it to your `package.blood` with the version you want, then run `blood pkg lock`:
 
 ```blood
 deps: [
-    Dep { name: "atlas", source: .Git { url: "https://github.com/BrunoAndreDias/atlas.git", rev: "COMMIT", path: "lib" }, caps: [.Fs, .Scheduler] }
+    Dep { name: "atlas", source: .Git { url: "https://github.com/BrunoAndreDias/atlas.git", tag: "v0.1.0", path: "lib" }, caps: [.Fs, .Scheduler] }
 ]
 ```
 
@@ -90,6 +90,8 @@ This prints how many files depend on one file, directly or through other files:
 let repo = atlas.code.build("shop", folder, atlas.code.read(folder)?, atlas.notes.read(""))
 if repo.file_at("src/cart/price.ts") is .Some(f) { std.sys.Stdio.eprintln("${atlas.map.walk(repo, f).total}") }
 ```
+
+The app and this package share one version. While it is `0.x`, a new middle number (`0.2.0`) can break your code and a new last number (`0.1.1`) does not. The [releases](https://github.com/BrunoAndreDias/atlas/releases) say what changed.
 
 ## Test
 
